@@ -1,38 +1,50 @@
-# 显卡兼容与运行库检查
+# 显卡兼容
 
-支持范围以实测记录为准。此版本锁定 Windows x64、Python 3.11、PyTorch 2.11.0。Linux 桌面、Python 3.12/3.14 和其他平台尚未完整验收，不承诺开箱可用。
+[返回使用文档](README.md)
 
-| GPU 类别 | 环境策略 | 训练数值策略 | 验证边界 |
-|---|---|---|---|
-| Maxwell 5.x，如 M40 | CUDA 12.6 legacy wheel | FP32、数学注意力、非 fused AdamW | 策略测试；M40 实机仍需预检 |
-| Pascal 6.x | CUDA 12.6 legacy wheel | FP32 保守路径 | 未实机测试 |
-| Volta 7.0 | CUDA 12.6 legacy wheel | 支持时使用 FP16，后端自动降级 | 未实机测试 |
-| Turing 7.5 | CUDA 12.8 wheel | FP16，按可用后端选择 | 未实机测试 |
-| Ampere / Ada 8.x | CUDA 12.8 wheel | 支持时 BF16 / TF32 | 未实机测试 |
-| Blackwell，如 RTX 5070 Laptop | CUDA 12.8 wheel | 支持时 BF16 / TF32 | 本机实际检查 |
+当前环境固定使用 Windows 64 位、Python 3.11 和 PyTorch 2.11.0。安装脚本按显卡计算能力选择 CUDA 版本。
 
-这里的“策略”不是每个型号都已训练成功。M40 不支持 BF16、TF32 或 Flash Attention；启用某个 PyTorch 后端开关也不代表所有 GPU 都能执行该后端。未来架构若不在 wheel 内核范围内，预检必须失败，不能直接宣称所有 N 卡通用。
+| 显卡架构 | PyTorch 安装包 | 数值计算方式 | 实测情况 |
+| --- | --- | --- | --- |
+| Maxwell 5.x，例如 M40 | CUDA 12.6 | FP32、数学注意力后端、普通 AdamW | 已做选择策略测试，尚无 M40 实机记录 |
+| Pascal 6.x | CUDA 12.6 | FP32 | 尚未实机测试 |
+| Volta 7.0 | CUDA 12.6 | 支持时使用 FP16 | 尚未实机测试 |
+| Turing 7.5 | CUDA 12.8 | FP16 | 尚未实机测试 |
+| Ampere / Ada 8.x | CUDA 12.8 | 支持时使用 BF16 / TF32 | 尚未实机测试 |
+| Blackwell，例如 RTX 5070 Laptop | CUDA 12.8 | 支持时使用 BF16 / TF32 | 已完成本机运行检查 |
 
-CUDA cubin 对同一主版本的后续次版本可兼容，因此 `sm_50` 可以覆盖 M40 的 `sm_52`。预检不逐字要求 `sm_52`，但会检查架构范围并实际执行前向、反向和同步，而不只调用 `is_available()`。
+M40 不支持 BF16、TF32 和 Flash Attention。脚本会使用旧架构对应的计算方式，并在目标机器上执行实际前向、反向和同步检查。驱动由用户安装，脚本不修改系统驱动。
 
-## 检查命令
+架构检查允许同一主版本的兼容内核，例如使用 `sm_50` 覆盖 M40 的 `sm_52`。如果安装包没有可用内核，运行检查会报错并停止配置。
 
-```powershell
+## 已完成的检查
+
+- Windows 云端全新 CPU 环境：依赖安装、`pip check`、独立检查器、191 项回归测试（3 项跳过）及 CPU 诊断通过。
+- RTX 5070 Laptop：基线 CUDA 前向与反向、权重加载、音频特征提取、Qt/QML 和中文字体检查通过。
+- 完整部署包：解压到新目录后，配置库导入和上述本机运行诊断通过；使用的是已有 Python 依赖环境。
+- 已完成单首完整生成及独立规则检查，该次使用了预先提供的段落标签。
+
+全新 NVIDIA 环境的一键安装、辅助模型首次下载、其他显卡及 Python 3.12/3.14 尚未完成整套实机验证。机器记录见 [compatibility-summary.json](../checks/compatibility-summary.json)。
+
+## 手动检查
+
+在项目根目录打开 PowerShell：
+
+~~~powershell
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe tools\doctor.py --require-cuda --output checks\doctor.local.json
+~~~
+
+诊断覆盖 Python、PyTorch、CUDA 内核、基线模型、音频解码、Qt、独立检查器和配置库状态。添加 `--download-models` 可以检查音频辅助模型下载。
+
+运行回归测试：
+
+~~~powershell
 .\.venv\Scripts\python.exe -m unittest discover -s work -p "test_*.py"
-```
+~~~
 
-检查包括 Python、torch 与 CUDA 构建、可用内核、基线前向/反向、权重严格加载、音频解码、Qt 运行库、独立检查器和 400ms 策略、资源包是否就绪。`--download-models` 另检查结构辅助权重。缺配置库时会明确记录未就绪，不能把“环境可运行”当成“可以生成”。
+## 运行依赖
 
-完整生成还依赖音频格式、BPM、偏移、类型、定数附近的配置覆盖和逐谱验收。环境检查通过不保证所有歌曲可成功生成。
+PyTorch 与 torchaudio 使用相同版本及 CUDA 构建。其余依赖包括 NumPy、SciPy、librosa、SoundFile 和 PySide6。音频结构分析还使用独立的辅助权重及推理兼容代码，具体见[第三方依赖](THIRD_PARTY_NOTICES.md)。
 
-## 依赖分层
-
-- 系统：NVIDIA 驱动、Windows 与 Python 自带/配套运行库；脚本不自动改显卡驱动。
-- PyTorch：先从官方 CUDA index 安装匹配的 torch/torchaudio，再安装其余依赖，避免覆盖。
-- Python 与 Qt：NumPy、SciPy、librosa、SoundFile、PySide6 等；通过实际导入和界面加载验证。
-- 结构组件：保留使用中的 Python 兼容实现，包括推理型 NATTEN 接口和有限 torchaudio I/O 适配。这些不等于完整 NATTEN CUDA 扩展或完整 torchaudio API。
-- 独立检查器：固定上游提交，首次从所有者仓库获取；不把未确认许可的源码直接当自有代码发布。
-
-官方安装依据：[PyTorch 旧版本构建表](https://pytorch.org/get-started/previous-versions/)。CUDA 12.6 与旧架构维护边界见 [PyTorch 发布维护说明](https://dev-discuss.pytorch.org/t/notice-cuda-12-6-wheels-will-no-longer-be-published-from-pytorch-2-15-drops-maxwell-pascal-volta/3432)。当前选择的是已固定版本，不追随最新 torch 自动升级。
+安装包依据：[PyTorch 版本表](https://pytorch.org/get-started/previous-versions/)、[CUDA 12.6 旧架构维护说明](https://dev-discuss.pytorch.org/t/notice-cuda-12-6-wheels-will-no-longer-be-published-from-pytorch-2-15-drops-maxwell-pascal-volta/3432)。

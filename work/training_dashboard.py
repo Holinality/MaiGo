@@ -27,7 +27,7 @@ import mct_v4_dashboard
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "output-5070"
-CONFIG_PATH = ROOT / "config_5070_8gb.json"
+CONFIG_PATH = ROOT / "configs" / "default.json"
 HTML_PATH = Path(__file__).with_name("training_dashboard.html")
 ASSET_DIR = Path(__file__).with_name("assets")
 STARTED_AT = time.time()
@@ -355,7 +355,7 @@ def update_config(changes: dict) -> dict:
     shutil.copy2(CONFIG_PATH, backup)
     atomic_json(CONFIG_PATH, current)
     CONFIG = current
-    append_control_log("训练参数已更新（旧配置保存在 config_5070_8gb.json.bak）")
+    append_control_log("训练参数已更新；旧配置备份：" + str(backup.relative_to(ROOT)))
     return {"ok": True, "config": editable_config()}
 
 

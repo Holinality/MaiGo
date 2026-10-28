@@ -1,23 +1,29 @@
-# 私有仓库与发布
+# 仓库与版本发布
 
-本次发布仓库为 [Holinality/MCT](https://github.com/Holinality/MCT)，由所有者创建并确认为 **Private**。源码与资源按下面的范围分开管理；不要为方便下载而改成公开。
+[返回使用文档](README.md)
 
-项目简介：
+仓库地址：[Holinality/MCT](https://github.com/Holinality/MCT)。当前为私有仓库，协作者需要获得访问邀请。
 
-> 面向舞萌 / maimai 的音频条件配置规划与 simai 生成工具。提供 Audio/Fit、标准/DX、D8 变换及独立规则检查；当前分发为配置规划器基线。
+## 文件放在哪里
 
-## 内容划分
+| 位置 | 内容 |
+| --- | --- |
+| Code | 源码、界面、安装脚本、文档、测试与小型基线权重 |
+| Releases | `MCT_baseline_assets_0.4.3.zip` 配置库，或已带该资源的完整部署包 |
+| 使用者本机 | Python 环境、辅助权重、检查器、训练数据、切片缓存、日志和导出文件 |
 
-普通 Git：源码、Qt/QML 与网页 GUI、部署脚本、文档、测试、第三方许可与小型基线权重。
+目前的[基线预览版](https://github.com/Holinality/MCT/releases/tag/v0.4.3-baseline-preview)提供独立配置库。GitHub 自动生成的 Source code ZIP 只包含该标签对应的源码。
 
-私有 Release：`MCT_baseline_assets_0.4.3.zip` 推理配置库。它含参考配置片段，但不含音频特征训练数据；未经确认不要公开分发。运行时下载的结构模型、分轨权重和检查器也不进入提交。
+## 发布前检查
 
-不提交 `.venv`、原始音频、完整谱面数据集、切片、数据库、日志、视频、密钥、局域网地址或运行态配置。`.gitignore` 是防线，不是检查的替代。
+在项目根目录运行 `python tools/release_audit.py`，检查待提交文件。当前分发的模型清单应只有 `models/baseline/planner.pt`，配置库的摘要记录在 `models/baseline/library.json`。
 
-推送前执行 `python tools/release_audit.py`，核对模型清单仅有 `models/baseline/planner.pt`，再检查 `git diff --cached`。资源 ZIP 与文件摘要见 `models/baseline/library.json`。
+训练资料、切片、虚拟环境、日志和密钥不进入源码提交。配置库仍含参考谱面片段，分发范围需与素材授权一致。
 
-## 仓库访问与协作
+## 更新版本
 
-协作者通过仓库邀请取得访问，Release 资源也维持同样的私有范围。新设备在 GitHub 连接中只授权需要的仓库。不要把 token 写进 remote URL、脚本、README 或截图。
+源码更新提交到分支；打包完成后创建对应标签和 Release，填写变更说明，再上传资源附件。已发布标签用于记录该版源码。只改首页说明时，更新分支即可。
 
-此目录尚未获得一个对所有内容通用的开源许可证；私有不等于素材可以任意再分发。决定公开前，重新确认自有代码许可、第三方代码、辅助模型和配置素材的权利，不能简单把所有文件统称 MIT。
+GitHub 连接、仓库邀请和 Release 下载均使用各自的账号权限。凭据交给 GitHub 登录流程管理，避免写入脚本和仓库地址。
+
+项目尚未选定覆盖自有代码的公开许可证。第三方组件的原始许可见[第三方依赖](THIRD_PARTY_NOTICES.md)。

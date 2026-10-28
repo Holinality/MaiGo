@@ -1,19 +1,50 @@
-# 部署排错
+# 常见问题
 
-**找不到 `py -3.11`**：先安装 Python 3.11 x64 与 Python Launcher。此脚本负责项目环境，不偷偷改系统 Python 或显卡驱动。
+[返回使用文档](README.md)
 
-**CUDA 不可用 / no kernel image / cuDNN 不支持架构**：查看 `setup.log` 中 GPU 能力和 wheel。M40/Pascal 使用 cu126 legacy；50 系使用包含 Blackwell 的构建。不要从任意教程安装另一个 torch 覆盖。检查驱动是否足够运行所选 CUDA。
+## 找不到 `py -3.11`
 
-**pip check 通过，仍有 ImportError 或 DLL 错误**：依赖元数据通过不等于二进制可用。运行 doctor，看实际 torch、SoundFile、PySide6 与模型测试。不要跨机器直接复制 `.venv`，也不要混装不同 CUDA 的 torch/torchaudio。
+安装 Python 3.11 64 位，并选择安装 Python Launcher。环境脚本只配置项目依赖，Python 和显卡驱动需要事先准备。
 
-**资源库未就绪、生成按钮不可点**：下载配套私有 Release 资源 ZIP，放根目录重跑环境脚本，或执行 `python tools/import_assets.py 路径`。只含权重不能替代配置库。导入器不覆盖未知非空目录，不忽略摘要错误。
+## CUDA 不可用，或提示 `no kernel image`
 
-**第一次结构分析很久**：分轨和歌曲结构是生成前处理，不是 Transformer 训练。可以提前下载辅助权重，或提供人工确认的 JSON/CSV/LAB 段落标签。不能因服务能启动就认定模型文件已经下载完毕。
+查看根目录的 `setup.log`，确认检测出的显卡和 CUDA 安装包。M40、Pascal 使用 CUDA 12.6，50 系显卡使用包含 Blackwell 内核的版本。同时检查 NVIDIA 驱动是否支持所选 CUDA 版本。
 
-**启动时已有端口 / 打开了另一个项目后台**：关闭旧实例，或设置 `MCT_PORT` 再启动。新发布版会核对服务根目录，防止把当前 GUI 接到别的 MCT 副本。运行在不同端口时，网页也要使用相同端口。
+## 出现 `ImportError` 或 DLL 加载错误
 
-**Fit 提示 BPM 不一致**：Fit 保留原谱时间轴，手填 BPM 不能当作重写原谱变速的方式。核对源谱 `first` 和 BPM 控制。Audio 的自动估计可能半速/倍速，需要人工复核。
+先运行[环境诊断](COMPATIBILITY.md#手动检查)，查看是 PyTorch、SoundFile、Qt 还是其他组件加载失败。换电脑后重新运行环境配置脚本；虚拟环境 `.venv` 不适合直接跨机器复制。
 
-**候选被拒绝 / 达到重试上限**：查看 `composition.json` 和独立检查报告。定数范围缺候选、速度不兼容、碰撞、持续动作或分布偏离都可能导致失败。失败不是成功，也不会自动删 Slide 或跳过检查器。保留日志用于复现，但不要把个人绝对路径和歌曲上传到仓库。
+## 提示配置库未就绪，生成按钮不可用
 
-**基线只有十几万参数，为什么项目名有 Transformer**：这是项目名称与发布模型的区别。默认基线是 MLP 规划器加检索；本发布版不带 Transformer 权重。不要拿实验模型的参数量替默认基线宣传。
+把配套的 `MCT_baseline_assets_0.4.3.zip` 放在项目根目录，重新运行 `一键配置环境.cmd`。也可以手动导入：
+
+~~~powershell
+.\.venv\Scripts\python.exe tools\import_assets.py .\MCT_baseline_assets_0.4.3.zip
+~~~
+
+如果提示摘要不匹配，重新下载当前版本的资源包。遇到已有非空目录冲突时，先备份原配置库再处理。
+
+## 第一次生成等待较久
+
+程序可能正在下载辅助权重，或进行分轨和歌曲结构分析。进度与错误信息会记录在日志中。已确认歌曲段落时，也可以导入 JSON、CSV 或 LAB 标签。
+
+## 提示端口被占用，或界面连接了另一份 MCT
+
+关闭旧实例后重试，或设置其他端口启动：
+
+~~~powershell
+$env:MCT_PORT='5071'
+.\启动MCT.cmd
+~~~
+
+网页界面需要使用相同的端口。
+
+## Fit 提示 BPM 不一致
+
+Fit 沿用原谱时间轴。核对原谱的 BPM 控制和 `first` 偏移；通常可以将界面的 BPM 留空。Audio 模式出现半速或倍速识别时，可手动指定 BPM。
+
+## 生成达到重试上限
+
+查看输出目录中的 `composition.json` 和检查报告。候选不足、BPM 不合适、配置衔接困难或碰撞都可能导致失败。可根据报告调整定数、模式或原谱后重试。
+
+反馈问题时，附上模式、定数、BPM、检查点名称和相关报错。分享日志前检查其中的个人路径与歌曲信息。

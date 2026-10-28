@@ -1,6 +1,6 @@
 ﻿param([int]$GpuIndex=0,[string]$BankPackage='',[switch]$SkipModelDownload)
 $ErrorActionPreference='Stop'
-$repoRoot=Split-Path -Parent $MyInvocation.MyCommand.Path
+$repoRoot=Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location -LiteralPath $repoRoot
 Start-Transcript -LiteralPath (Join-Path $repoRoot 'setup.log') -Force | Out-Null
 try {

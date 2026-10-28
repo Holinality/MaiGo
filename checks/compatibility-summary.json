@@ -130,11 +130,26 @@
       "policy": "MaiMuriDX strict: zero static/dynamic findings; not a guarantee of playability"
     }
   },
-  "ci_workflow_executed": false,
+  "ci_workflow_executed": true,
   "limitations": [
     "One real host GPU only; policy cases are not GPU hardware tests",
     "Full-song run used supplied section labels",
-    "Inference library contains reference chart fragments, no training audio features",
-    "Private GitHub upload needs repository access"
-  ]
+    "Inference library contains reference chart fragments, no training audio features"
+  ],
+  "clean_windows_cpu_ci": {
+    "passed": true,
+    "tests": 191,
+    "skipped": 3,
+    "head_sha": "305130990f0816a9d5ac5d6376a697fc5e10999f",
+    "url": "https://github.com/Holinality/MCT/actions/runs/40618723784"
+  },
+  "layout_revision_checks": {
+    "passed": true,
+    "unit_tests": 191,
+    "skipped": 0,
+    "markdown_local_links": 36,
+    "powershell_syntax": true,
+    "installer_root": true,
+    "dashboard_config_path": true
+  }
 }
