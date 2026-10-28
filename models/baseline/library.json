@@ -1,0 +1,21 @@
+{
+  "schema": "mct-baseline-inference-library-v1",
+  "archive": "MCT_baseline_assets_0.4.3.zip",
+  "archive_sha256": "4f24f70e3557661d9bb7c1750d42a42e3a8748bc1ba3e6dff2f029618ef2a688",
+  "archive_bytes": 62432131,
+  "phrase_count": 423825,
+  "contains_training_audio_features": false,
+  "contains_chart_fragments": true,
+  "files": [
+    {
+      "path": "manifest.json",
+      "bytes": 86967,
+      "sha256": "ad3e4e7cd28489d1f0fe9f2254825df84be7b56d4a09a45331c19ac00a6601b5"
+    },
+    {
+      "path": "phrases.sqlite",
+      "bytes": 366739456,
+      "sha256": "0c4ed9beb9649e966e3a34d03deb6f4f4ac1f8eab7f5c6e69eac5802abe39d83"
+    }
+  ]
+}

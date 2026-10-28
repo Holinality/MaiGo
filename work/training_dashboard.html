@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" href="/assets/mct-logo.svg" type="image/svg+xml">
+  <title>MCT 0.4.3 Preview · 控制台</title>
+  <style>
+    :root{--bg:#0c0e13;--side:#11141b;--panel:#151923;--panel2:#1a1f2b;--line:#252b39;--text:#f3f5f8;--muted:#8e97a8;--blue:#6388ff;--cyan:#45cbd5;--green:#55d79a;--amber:#f5b85c;--red:#ff7185;--radius:14px}
+    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-size:14px}
+    .app{min-height:100vh;display:grid;grid-template-columns:224px 1fr}.sidebar{position:fixed;inset:0 auto 0 0;width:224px;background:var(--side);border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column;z-index:4}
+    .brand{display:flex;align-items:center;gap:11px;padding:2px 9px 24px}.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(145deg,#7394ff,#7d5cff);display:grid;place-items:center;font-weight:800;box-shadow:0 8px 24px #5875ff35}.brand b{font-size:15px}.brand small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+    .nav-label{color:#5f687a;font-size:10px;text-transform:uppercase;letter-spacing:.16em;padding:12px 12px 7px}.nav a{display:flex;align-items:center;gap:11px;color:#aeb6c5;text-decoration:none;padding:10px 12px;border-radius:9px;margin:2px 0;transition:.18s}.nav a:hover,.nav a.active{color:#fff;background:#202637}.nav i{width:7px;height:7px;border-radius:50%;background:#596172}.nav a.active i{background:var(--blue);box-shadow:0 0 0 4px #6388ff1d}
+    .side-foot{margin-top:auto;border:1px solid var(--line);border-radius:11px;padding:12px;background:#151922}.side-state{display:flex;align-items:center;gap:8px;font-size:12px}.dot{width:8px;height:8px;border-radius:50%;background:var(--amber)}.dot.run{background:var(--green);box-shadow:0 0 0 5px #55d79a18}.side-foot small{display:block;color:var(--muted);margin-top:7px;line-height:1.5}
+    main{grid-column:2;padding:0 32px 42px;max-width:1600px;width:100%;margin:auto}.topbar{height:78px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);margin-bottom:27px}.title h1{font-size:20px;margin:0 0 4px;letter-spacing:-.02em}.title p{margin:0;color:var(--muted);font-size:12px}.sync{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:12px}.pulse{width:7px;height:7px;border-radius:50%;background:var(--green);animation:pulse 2s infinite}@keyframes pulse{50%{box-shadow:0 0 0 6px transparent}0%{box-shadow:0 0 0 0 #55d79a55}}
+    section{scroll-margin-top:24px;margin-bottom:22px}.section-head{display:flex;justify-content:space-between;align-items:end;margin:0 0 12px}.section-head h2{font-size:14px;margin:0}.section-head span{color:var(--muted);font-size:11px}
+    .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:13px}.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 40px #00000018}.metric{padding:17px 18px;min-height:112px;position:relative;overflow:hidden}.metric:after{content:"";position:absolute;width:82px;height:82px;border-radius:50%;right:-30px;top:-36px;background:var(--glow,#6388ff);filter:blur(25px);opacity:.12}.label{color:var(--muted);font-size:11px;margin-bottom:12px}.value{font-size:25px;font-weight:650;letter-spacing:-.04em}.sub{color:var(--muted);font-size:11px;margin-top:7px}.good{color:var(--green)}.blue{color:#91a9ff}.amber{color:var(--amber)}
+    .grid-2{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr);gap:13px}.panel{padding:18px}.panel-title{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}.panel-title b{font-size:13px}.tag{font-size:10px;color:#9eabbd;background:#202635;border:1px solid #2a3243;padding:4px 8px;border-radius:99px}
+    .progress-top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}.progress-top strong{font-size:18px}.progress-top span{font-size:11px;color:var(--muted)}.track{height:7px;border-radius:8px;background:#252a35;overflow:hidden}.fill{height:100%;width:0;background:linear-gradient(90deg,var(--blue),#8974ff);border-radius:8px;transition:width .5s}.progress-meta{display:flex;justify-content:space-between;color:var(--muted);font-size:10px;margin-top:7px}
+    canvas{width:100%;height:195px;margin-top:18px;display:block}.quick-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.quick{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:13px}.quick span{display:block;color:var(--muted);font-size:10px;margin-bottom:7px}.quick strong{font-size:16px;font-weight:600}.bars{display:grid;gap:18px}.bar-head{display:flex;justify-content:space-between;font-size:11px;margin-bottom:7px}.bar-head span:first-child{color:#c5cad4}.bar-head span:last-child{color:var(--muted)}.bar{height:6px;background:#272c37;border-radius:10px;overflow:hidden}.bar>i{display:block;height:100%;border-radius:10px;background:var(--blue);transition:width .5s}.bar.cyan>i{background:var(--cyan)}.bar.green>i{background:var(--green)}
+    .info-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.info{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:13px}.info span{display:block;color:var(--muted);font-size:10px;margin-bottom:6px}.info strong{font-size:13px;font-weight:550;word-break:break-word}.model-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.checkpoint{display:flex;align-items:center;justify-content:space-between;padding:11px 0;border-top:1px solid var(--line)}.checkpoint:first-child{border-top:0}.ck-left b{font-size:12px}.ck-left small{color:var(--muted);display:block;margin-top:4px}.ck-right{text-align:right;color:#bdc5d1;font-size:11px}.empty{color:var(--muted)}
+    .status-pill{display:inline-flex;align-items:center;gap:7px;padding:5px 9px;border-radius:99px;background:#f5b85c14;color:var(--amber);border:1px solid #f5b85c32;font-size:10px}.status-pill.run{color:var(--green);background:#55d79a12;border-color:#55d79a2c}
+    .control-row{display:flex;gap:9px;flex-wrap:wrap}.btn{appearance:none;border:1px solid var(--line);background:#202634;color:#dce2ec;border-radius:9px;padding:9px 15px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:.18s}.btn:hover:not(:disabled){transform:translateY(-1px);border-color:#3d4960;background:#272e3f}.btn.primary{background:var(--blue);border-color:var(--blue);color:white}.btn.warn{color:var(--amber)}.btn.danger{color:var(--red)}.btn:disabled{opacity:.35;cursor:not-allowed}.control-note{color:var(--muted);font-size:11px;line-height:1.6;margin-top:11px}.form-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.field{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 11px}.field label{display:block;color:var(--muted);font-size:10px;margin-bottom:7px}.field input[type=number]{width:100%;border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:14px}.switches{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}.switch{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);padding:10px;border-radius:9px;color:#c9d0db;font-size:11px}.switch input{accent-color:var(--blue)}.log{height:230px;overflow:auto;white-space:pre-wrap;word-break:break-all;background:#0d1016;border:1px solid var(--line);border-radius:10px;padding:13px;color:#aeb8c8;font:11px/1.65 "Cascadia Mono",Consolas,monospace}.toast{position:fixed;right:22px;bottom:22px;z-index:10;background:#202634;border:1px solid #344057;border-radius:10px;padding:12px 15px;box-shadow:0 12px 35px #0008;opacity:0;transform:translateY(10px);pointer-events:none;transition:.2s}.toast.show{opacity:1;transform:none}.toast.error{border-color:#ff718566;color:#ff9bab}
+    .path-row{display:flex;gap:8px}.path-row input,.gen-select{min-width:0;flex:1;background:#11151d;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:9px 10px;outline:none;font:12px inherit}.path-row input:focus,.gen-select:focus{border-color:#536da9}.generate-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px}.gen-field label{display:block;color:var(--muted);font-size:10px;margin-bottom:6px}.gen-log{height:270px}.mode-note{padding:10px 12px;border-radius:9px;background:#6388ff0d;border:1px solid #6388ff26;color:#aab9e8;font-size:11px;line-height:1.55;margin-top:10px}
+    @media(max-width:1050px){.metrics{grid-template-columns:1fr 1fr}.grid-2{grid-template-columns:1fr}.model-grid,.form-grid{grid-template-columns:1fr 1fr}}
+    @media(max-width:720px){.app{display:block}.sidebar{position:static;width:auto;height:auto;display:block;padding:15px}.nav,.nav-label,.side-foot{display:none}.brand{padding:0}.topbar{height:auto;padding:22px 0}.sync{display:none}main{padding:0 16px 30px}.metrics{grid-template-columns:1fr 1fr}.info-grid,.model-grid{grid-template-columns:1fr 1fr}.value{font-size:21px}}
+    main,.card,.field,.panel{min-width:0}.mode-note,.control-note{overflow-wrap:anywhere}
+    @media(max-width:720px){.generate-grid,.switches{grid-template-columns:1fr}.section-head{gap:8px}.section-head span{text-align:right}}
+    @media(max-width:420px){.form-grid,.info-grid,.model-grid{grid-template-columns:1fr}.metrics{grid-template-columns:1fr}.topbar p{overflow-wrap:anywhere}.control-row .btn{flex:1 1 120px}}
+    :root{--bg:#090b10;--side:#0d1017;--panel:#121722;--panel2:#171d29;--line:#242b38;--blue:#6c7cff;--radius:12px}
+    body{background:radial-gradient(circle at 74% -10%,#536cff12,transparent 34%),var(--bg)}
+    .app{grid-template-columns:248px 1fr}.sidebar{width:248px;padding:18px 14px;background:#0d1017ef;backdrop-filter:blur(18px)}
+    .brand{padding:5px 8px 20px}.logo{width:42px;height:42px;border-radius:13px;padding:5px;background:linear-gradient(145deg,#fff3,#6c7cff22);border:1px solid #ffffff24}.logo img{display:block;width:100%;height:100%}.preview-badge{display:inline-flex;margin-top:6px;padding:3px 7px;border:1px solid #7e8cff40;border-radius:99px;color:#aeb8ff;background:#6c7cff12;font-size:9px}
+    .nav a{min-height:40px;border:1px solid transparent}.nav a:hover,.nav a.active{background:#191f2c;border-color:#252d3d}.side-foot{background:#121722}
+    main{padding:0 34px 48px;max-width:1640px}.topbar{height:72px;margin-bottom:24px;position:sticky;top:0;z-index:3;background:#090b10dc;backdrop-filter:blur(18px)}.sync{padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:#111620}
+    .release-hero{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:22px 24px;margin-bottom:13px;overflow:hidden;position:relative;background:linear-gradient(120deg,#171e31,#111722 65%)}.release-hero:after{content:"MCT";position:absolute;right:28px;top:-20px;font-size:92px;font-weight:800;color:#7887ff0a}.release-copy,.release-tags{position:relative;z-index:1}.eyebrow{font-size:10px;color:#8e9cff;text-transform:uppercase;letter-spacing:.16em;margin-bottom:7px}.release-copy h2{font-size:21px;margin:0 0 7px}.release-copy p{color:var(--muted);margin:0;font-size:11px}.release-tags{display:flex;gap:7px;flex-wrap:wrap}.release-tags span{padding:6px 9px;border-radius:8px;border:1px solid #30384a;background:#111620;color:#abb4c5;font-size:10px}.release-tags .accent{color:#b8c1ff;border-color:#6576ff55;background:#6576ff12}
+    .v3-layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(320px,.75fr);gap:13px}.v3-control{grid-row:span 2}.v3-stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.v3-stat{padding:13px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)}.v3-stat span{display:block;color:var(--muted);font-size:10px;margin-bottom:6px}.v3-stat strong{font-size:17px}.v3-progress-caption{display:flex;justify-content:space-between;color:var(--muted);font-size:10px;margin:15px 0 7px}.v3-detail{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);color:var(--muted);font-size:10px;line-height:1.7;overflow-wrap:anywhere}.v3-log-card{grid-column:2}.v3-log-card .log{height:300px}.panel-kicker{font-size:9px;letter-spacing:.13em;text-transform:uppercase;color:#70798a;margin-bottom:5px}.panel-heading{font-size:13px;font-weight:650}.mode-note.compact{margin:12px 0 13px;background:#171d29;border-color:#283146;color:#aeb6c7}.action-bar{padding-top:14px;margin-top:14px;border-top:1px solid var(--line)}
+    details#legacy{margin-top:22px}details#legacy>summary{cursor:pointer;list-style:none;font-weight:650;color:#aeb6c5}details#legacy>summary:after{content:"展开";float:right;color:var(--muted);font-size:10px;font-weight:400}details#legacy[open]>summary:after{content:"收起"}details#legacy>section:first-of-type{margin-top:22px}
+    @media(max-width:1120px){.v3-layout{grid-template-columns:1fr}.v3-control{grid-row:auto}.v3-log-card{grid-column:auto}.v3-log-card .log{height:230px}}
+    @media(max-width:720px){.app{display:block}.sidebar{position:sticky;top:0;width:auto;padding:9px 12px;display:block;z-index:8}.brand{padding:0 2px 8px}.brand small,.preview-badge,.nav-label,.side-foot{display:none}.nav{display:flex;overflow-x:auto;gap:5px;padding-bottom:1px;scrollbar-width:none}.nav::-webkit-scrollbar{display:none}.nav a{font-size:10px;padding:7px 10px;min-height:32px;white-space:nowrap;margin:0}.nav a i{display:none}.topbar{position:static}.release-hero{align-items:flex-start;flex-direction:column;padding:18px}.sync{display:none}}
+    /* pastel anime-inspired refresh: airy, soft, still a readable console */
+    :root{--bg:#0d101a;--side:#111522;--panel:#171c2a;--panel2:#1d2333;--line:#2b3347;--text:#f7f7ff;--muted:#9ca7bc;--blue:#92a1ff;--cyan:#79dbe8;--green:#78ddb7;--amber:#ffd083;--red:#ff92ad}
+    body:before,body:after{content:"";position:fixed;pointer-events:none;z-index:-1}body:before{inset:0;background:linear-gradient(115deg,#dceefa,#edf4ff 53%,#e9e8f8);opacity:1}body:after{display:none}
+    .sidebar{background:linear-gradient(180deg,#131827f5,#0e121df5)}.logo{background:linear-gradient(145deg,#a897ff,#718cff);box-shadow:0 10px 28px #8c7dff38}.nav a.active{background:linear-gradient(90deg,#917fff20,#72dccc0d);border-color:#8179dc55}.nav a.active i{background:#a89cff;box-shadow:0 0 0 4px #9d8fff1a}
+    .card{background:linear-gradient(145deg,#191f2eea,#151a27ed);box-shadow:0 14px 42px #05071330;backdrop-filter:blur(12px)}.release-hero{background:linear-gradient(120deg,#222741e8,#171d2de8 60%,#182930dc);border-color:#3a4160}.release-hero:before{content:"✦  🍑";position:absolute;right:19%;top:13px;color:#d7ceff66;font-size:18px;letter-spacing:.5em}.release-tags .accent{color:#e3ddff;border-color:#aa98ff55;background:#a28cff15}
+    .resource-shell{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(300px,.8fr);gap:13px}.resource-card{overflow:hidden;position:relative}.resource-card:after{content:"✧";position:absolute;right:18px;top:10px;color:#a7b0ff25;font-size:34px}.gauge-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.gauge{display:grid;justify-items:center;gap:8px;padding:16px 8px 12px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(180deg,#202638,#1b2130)}.gauge-ring{--value:0;--color:var(--blue);width:94px;height:94px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--color) calc(var(--value)*1%),#30374a 0);position:relative;transition:background .45s ease;box-shadow:0 8px 24px #0003}.gauge-ring:before{content:"";position:absolute;inset:9px;border-radius:50%;background:#1a2030;box-shadow:inset 0 0 0 1px #ffffff09}.gauge-ring strong{position:relative;z-index:1;font-size:18px;font-weight:700}.gauge>b{font-size:11px}.gauge>small{color:var(--muted);font-size:9px;text-align:center;min-height:24px;line-height:1.4}.hardware-info .info{background:linear-gradient(145deg,#202638,#1b2130)}
+    #hardware{scroll-margin-top:86px}.topbar+#hardware{margin-top:0}.section-head h2{font-size:15px}.status-pill.run{color:#9aebca;background:#78ddb712;border-color:#78ddb735}.btn.primary{background:linear-gradient(135deg,#899aff,#9987ee);border-color:#9d9aff}.bar>i,.fill{background:linear-gradient(90deg,#91a3ff,#b499ff)}
+    @media(max-width:1100px){.resource-shell{grid-template-columns:1fr}.gauge-grid{grid-template-columns:repeat(4,1fr)}}
+    @media(max-width:760px){.gauge-grid{grid-template-columns:1fr 1fr}.gauge-ring{width:88px;height:88px}.resource-shell{grid-template-columns:1fr}.hardware-info .info-grid{grid-template-columns:1fr 1fr}}
+    /* light compatibility console; native desktop app is the primary UI */
+    :root{--bg:#f7f8ff;--side:#f2f4ff;--panel:#ffffffde;--panel2:#f5f6fd;--line:#dfe3f1;--text:#31364b;--muted:#7c849b;--blue:#7888e9;--cyan:#58c6d2;--green:#55c99b;--amber:#d99b45;--red:#e8698d}
+    body{background:#edf4ff;color:var(--text)}body:before{background:linear-gradient(115deg,#dceefa,#edf4ff 53%,#e9e8f8);opacity:1}
+    .sidebar{background:linear-gradient(180deg,#f7f8fff5,#eef1fcf2);border-color:#dce1ef}.brand b,.title h1,.section-head h2,.panel-title b,.panel-heading{color:#30364c}.brand small,.nav-label{color:#818aa1}.nav a{color:#667087}.nav a:hover,.nav a.active{color:#465071;background:linear-gradient(90deg,#8e82ed16,#68cec614);border-color:#cbccef}.side-foot{background:#ffffffc9}.topbar{background:#f8f9fff2!important;border-color:#dfe3f1;box-shadow:0 8px 24px #737ba50d}.sync,.tag{background:#ffffffb8}.card{background:linear-gradient(145deg,#fffffff0,#f8f9fff0);box-shadow:0 14px 38px #6e77a616}.release-hero{background:linear-gradient(120deg,#f1effff0,#f7fbfff0 58%,#edfdf8e8);border-color:#dedcf3}.release-copy p,.v3-detail,.control-note,.mode-note{color:#707991}.field,.switch,.v3-stat,.gauge,.hardware-info .info,.quick,.info{background:#f6f7fddc}.path-row input,.gen-select{background:#fff;color:#384057}.log{background:#252a3b;color:#dfe5f2;border-color:#30364a}.gauge-ring:before{background:#fafbff}.btn{background:#f1f3fb;color:#4e5871}.btn.primary{color:#fff}.status-pill{background:#fff8e9}.toast{background:#fff;color:#41485d}
+    .topbar{background:#f8f9ff82!important;backdrop-filter:blur(24px) saturate(1.35);-webkit-backdrop-filter:blur(24px) saturate(1.35);border:1px solid #ffffff70;border-top:0;border-radius:0 0 16px 16px}.sidebar{background:linear-gradient(180deg,#f7f8ffdb,#eef1fcd2);backdrop-filter:blur(20px)}.card{background:linear-gradient(145deg,#ffffffc9,#f8f9ffc2);backdrop-filter:blur(18px) saturate(1.18)}.sync,.tag{background:#f5f7ffa8;border-color:#dce1ef}.logo{background:#ffffffa0;border-color:#d9ddef;box-shadow:0 8px 24px #8390c724}.preview-badge{background:#eeeffcd1;color:#6873c8;border-color:#d9dcf4}.gauge,.field,.switch,.v3-stat,.hardware-info .info,.quick,.info{background:#f8f9ffc4}.gauge-ring{background:conic-gradient(var(--color) calc(var(--value)*1%),#e4e7f2c9 0);box-shadow:0 8px 24px #8790b31a}.track,.bar{background:#e5e8f2c9}.log,.gen-log,pre.log{background:#fafbffe0;color:#566078;border-color:#dfe3ef;box-shadow:inset 0 1px 5px #7e89ad0a}.path-row input,.gen-select,.field input,select,option{background:#fbfcffdb!important;color:#3f485f!important}.mode-note{background:#f0f2ffca;border-color:#dce1f6}.mode-note.compact{background:#f4f5fbc4;border-color:#e0e3ee;color:#626c83}.release-hero{background:linear-gradient(120deg,#f1efffc7,#f7fbffc2 58%,#edfdf8ae)}.btn:hover:not(:disabled){background:#e8ebf7;border-color:#cdd3e5}.btn.danger{background:#fff2f6d8}.btn.warn{background:#fff8ebd8}.v3-detail{background:transparent}.toast{border-color:#dfe3ee;box-shadow:0 12px 35px #7580a62a}details#legacy{background:#ffffffbd}canvas{background:transparent}
+    .toast{max-width:min(520px,calc(100vw - 44px));white-space:normal;overflow-wrap:anywhere;line-height:1.5;backdrop-filter:blur(18px)}
+    :root{--radius:22px;--spring:cubic-bezier(.16,1,.3,1);--bounce:cubic-bezier(.34,1.56,.64,1)}
+    .card,.panel,details#legacy{border-radius:22px;border-color:#ffffff9c;box-shadow:0 14px 38px #737da014,inset 0 1px 0 #ffffffc7;transition:transform .42s var(--spring),box-shadow .42s var(--spring),background-color .42s var(--spring)}
+    .field,.switch,.v3-stat,.gauge,.hardware-info .info,.quick,.info,.mode-note,.path-row input,.gen-select,.log{border-radius:17px;backdrop-filter:blur(13px) saturate(1.15);-webkit-backdrop-filter:blur(13px) saturate(1.15);box-shadow:inset 0 1px 0 #ffffffb8;transition:transform .34s var(--spring),border-color .34s var(--spring),box-shadow .34s var(--spring),background-color .34s var(--spring)}
+    .gauge:hover,.field:hover,.v3-stat:hover,.info:hover,.quick:hover{transform:translateY(-3px);border-color:#cbd0ef;box-shadow:0 12px 28px #7580aa17,inset 0 1px 0 #fff}.card:hover{box-shadow:0 18px 48px #727ba31c,inset 0 1px 0 #fff}
+    .btn,.nav a,.tag,.sync,.preview-badge{transition:transform .28s var(--bounce),box-shadow .36s var(--spring),background-color .36s var(--spring),border-color .36s var(--spring)}.btn:hover:not(:disabled){transform:translateY(-2px) scale(1.015);box-shadow:0 9px 20px #7783b31c}.btn:active:not(:disabled){transform:translateY(0) scale(.97)}
+    .gauge-ring,.bar>i,.fill{transition:width .65s var(--spring),background .65s var(--spring),transform .45s var(--bounce)}.gauge:hover .gauge-ring{transform:scale(1.045) rotate(1.5deg)}.logo{transition:transform .55s var(--bounce),filter .45s var(--spring)}.brand:hover .logo{transform:translateY(-2px) rotate(-4deg) scale(1.06);filter:saturate(1.15)}
+    .release-hero:before{animation:soft-float 4.8s cubic-bezier(.45,.05,.35,.95) infinite}.pulse{animation:pulse-soft 2.2s cubic-bezier(.45,.05,.35,.95) infinite}@keyframes soft-float{0%,100%{transform:translateY(0) rotate(-2deg)}48%{transform:translateY(-7px) rotate(3deg)}}@keyframes pulse-soft{0%,100%{box-shadow:0 0 0 0 #55c99b48;transform:scale(1)}52%{box-shadow:0 0 0 7px transparent;transform:scale(.86)}}
+    @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+    html,body{max-width:100%;overflow-x:clip}main,section,.grid-2,.v3-layout,.resource-shell,.generate-grid,.form-grid,.gauge-grid{min-width:0}img,svg,canvas,select,input,pre{max-width:100%}
+    input[type=number]{appearance:textfield;-moz-appearance:textfield;font-variant-numeric:tabular-nums}input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+    .field input[type=number]{height:28px;padding:0!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;color:#394158!important;font-size:15px;font-weight:600}.field:focus-within{border-color:#aeb6ea;box-shadow:0 10px 24px #7884b619,inset 0 1px 0 #fff}.gen-select[type=number],#runtimeHours{height:42px;border:1px solid #d9deed!important;border-radius:14px!important;padding:8px 11px!important;background:#fbfcffe0!important;outline:none}.gen-select[type=number]:focus,#runtimeHours:focus{border-color:#aab3e9!important;box-shadow:0 0 0 4px #8895e817}
+    .path-row{min-width:0}.path-row input{width:0}.control-row{align-items:center}.control-row .btn{white-space:nowrap}.v3-detail,.control-note,.mode-note,.log{overflow-wrap:anywhere}.panel-title{gap:8px}.panel-title .tag{max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    @media(max-width:560px){main{padding-left:12px;padding-right:12px}.topbar{padding-left:4px;padding-right:4px}.title h1{font-size:17px}.release-copy h2{font-size:18px}.release-tags{gap:5px}.release-tags span{font-size:9px}.v3-stat-grid,.gauge-grid{grid-template-columns:1fr 1fr}.control-row .btn{flex:1 1 132px}.panel{padding:14px}.gauge{padding-left:4px;padding-right:4px}}
+    /* golden-ratio rhythm: 5 / 8 / 13 / 21 / 34 */
+    .panel{padding:21px}.grid-2,.v3-layout,.resource-shell,.metrics{gap:13px}.form-grid,.info-grid,.model-grid,.quick-grid,.v3-stat-grid,.gauge-grid{gap:13px}.panel-title{margin-bottom:13px}.section-head{margin-bottom:13px}.section-head h2{letter-spacing:-.01em}
+    .btn{padding:8px 13px;border-radius:13px;min-height:34px}.control-row{gap:8px}.tag,.preview-badge,.release-tags span{padding:5px 8px;border-radius:13px}.nav a{padding:8px 13px;border-radius:13px;gap:13px}.sync{padding:8px 13px;border-radius:13px}
+    .field{padding:10px 16px;min-height:76px}.field label{margin-bottom:8px}.v3-stat{padding:13px 21px;min-height:76px}.info,.quick{padding:13px 16px;min-height:68px}.switch{padding:8px 13px;gap:8px}.mode-note{padding:10px 16px}.path-row{gap:8px}.path-row input,.gen-select{padding:8px 13px;min-height:42px}
+    .gauge{padding:21px 13px 13px;gap:8px;min-height:183px}.gauge-ring{width:89px;height:89px}.release-hero{padding:21px 34px}.release-tags{gap:8px}.v3-progress-caption{margin:21px 0 8px}.v3-detail{margin-top:13px;padding-top:13px}.action-bar{margin-top:21px;padding-top:13px}
+    @media(max-width:560px){.panel{padding:13px}.release-hero{padding:21px}.v3-stat{padding:13px}.gauge{min-height:170px;padding:16px 8px 13px}.control-row{gap:8px}}
+    .metric{overflow:clip;contain:paint}.metric:after{right:-18px}.resource-card{overflow:clip}
+    @media(max-width:1100px) and (min-width:721px){.gauge-grid{grid-template-columns:1fr 1fr}.gauge{min-height:170px}.resource-shell{grid-template-columns:1fr}.hardware-info .info-grid{grid-template-columns:repeat(3,1fr)}}
+    .topbar{height:78px;margin:13px 0 26px;padding:0 21px;border:1px solid #ffffff8c!important;border-radius:22px!important;overflow:hidden}.title{min-width:0;padding-right:21px}.title h1{white-space:nowrap}.title p{display:block;max-width:min(62vw,760px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sync{flex:0 0 auto;margin-right:0}.section-head{padding:0 8px;min-height:29px}.section-head>span{max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    @media(max-width:720px){.topbar{height:auto;min-height:74px;margin:13px 0 21px;padding:13px 16px}.title{padding-right:0}.title p{max-width:100%;white-space:normal;line-height:1.45}.section-head{padding:0 5px}}
+    .resource-shell{grid-template-columns:minmax(0,1.55fr) minmax(300px,.8fr)}.hardware-info{order:2}.resource-card{order:1}.release-tags span{background:#f5f6ffc2!important;color:#59637c!important;border-color:#d8dcef!important;box-shadow:inset 0 1px 0 #fff}.release-tags span.accent{color:#6d70c9!important;background:#efedffd1!important;border-color:#d7d1fa!important}
+    @media(max-width:1100px){.resource-shell{grid-template-columns:1fr}.resource-card{order:1}.hardware-info{order:2}}
+    .hardware-badges{display:flex;justify-content:flex-end;gap:8px;min-width:0;max-width:78%}.hardware-badges .tag,.hardware-badges .cpu-tag{display:block;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#ffffffb8!important;color:#687188!important;border-color:#ffffffd9!important;box-shadow:0 5px 15px #7883a80d,inset 0 1px 0 #fff}
+    @media(max-width:620px){.resource-card .panel-title{align-items:flex-start;flex-direction:column}.hardware-badges{justify-content:flex-start;max-width:100%;width:100%}.hardware-badges .tag{max-width:50%}}
+    @property --value{syntax:'<number>';inherits:false;initial-value:0}.sidebar{background:linear-gradient(180deg,#f7f8ffa6,#eef1fca6);backdrop-filter:blur(28px) saturate(1.22);-webkit-backdrop-filter:blur(28px) saturate(1.22);box-shadow:10px 0 38px #7781a812}.gauge-ring{transition:--value .82s cubic-bezier(.16,1,.3,1),transform .45s var(--bounce),box-shadow .45s var(--spring)}.gauge-ring:after{content:"";position:absolute;inset:-5px;border-radius:50%;border:1px solid color-mix(in srgb,var(--color) 35%,transparent);opacity:.35;animation:ring-breathe 3.4s cubic-bezier(.45,.05,.35,.95) infinite}@keyframes ring-breathe{0%,100%{transform:scale(.96);opacity:.16}50%{transform:scale(1.045);opacity:.42}}
+    /* V4 light glass: alpha belongs to surfaces, never to text or controls. */
+    :root{--blue:#5eabe0;--text:#28445f;--muted:#587089}
+    body:before{background:linear-gradient(115deg,#dceefa,#edf4ff 53%,#e9e8f8);opacity:1}
+    .sidebar{background:#eaf4ff3d;backdrop-filter:blur(18px) saturate(1.12);-webkit-backdrop-filter:blur(18px) saturate(1.12)}
+    .card,.release-hero{background:linear-gradient(145deg,#ffffff70,#f3f8ff59);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+    .topbar{background:#ffffff4d!important}.quick,.info,.field,.gauge,.hardware-info .info{background:#f5faff66!important}
+    .path-row input,.gen-select,input[type=number],#v4Checkpoint{background:#f5faff80;color:#28445f;border:1px solid #c9dfef;border-radius:16px}
+    #v4Checkpoint{padding:12px 16px;min-height:46px}.btn.primary{background:linear-gradient(135deg,#64afe1,#7fafe6);border-color:#8fc3e8}
+    /* Higher-contrast secondary copy on transparent V4 surfaces. */
+    :root{--muted:#46566b}
+    .mode-note,.control-note,.label,.sub,.title p,.gen-field label,.field label,.quick span,.info span,.gauge small,.side-foot small,.nav-label{color:#46566b!important}
+    input::placeholder,textarea::placeholder{color:#59687b!important;opacity:1}
+  </style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><div class="logo"><img src="/assets/mct-logo.svg" alt="MCT"></div><div><b>MCT Console</b><small>Mai Chart Transformer</small><span class="preview-badge">0.4.3 · PREVIEW</span></div></div>
+    <div class="nav-label">Workspace</div>
+    <nav class="nav"><a class="active" href="#model-overview"><i></i>模型概览</a><a href="#hardware"><i></i>系统资源</a><a href="#syntax-v3"><i></i>训练工作台</a><a href="#generate"><i></i>谱面生成 / 修改</a></nav>
+    <div class="side-foot"><div class="side-state"><i id="sideDot" class="dot"></i><span id="sideState">等待数据</span></div><small id="sideDetail">正在连接本地训练服务…</small></div>
+  </aside>
+  <main>
+    <header class="topbar"><div class="title"><h1>MCT 控制台</h1><p id="modelName">Mai Chart Transformer · 0.4.3 Preview</p></div><div class="sync"><i class="pulse"></i><span id="lastSync">实时数据连接中</span></div></header>
+
+    <section id="model-overview">
+      <div class="card release-hero"><div class="release-copy"><div class="eyebrow">MCT / V4 Training workspace</div><h2>Mai Chart Transformer 0.4.3</h2><p>多尺度音频与全曲配置学习 · 标准 / DX · Fit 前后文衔接</p></div><div class="release-tags"><span class="accent">Preview</span><span id="v4HeroParams">— Transformer</span><span>0.4.3 · 待实训验收</span></div></div>
+    </section>
+
+    <section id="syntax-v3">
+      <div class="card panel" style="margin-bottom:20px">
+        <div class="panel-title"><b>MCT 0.4.3 · 官谱配置学习</b><span id="v4State" class="tag">正在连接</span></div>
+        <p class="mode-note">V4 联合生成：Transformer 学习音频、标准 / DX 类型、定数与段落规划；官谱配置模型保留连续配置与衔接，两者共同通过严格无理验收。</p>
+        <div class="gen-field"><label>官谱目录</label><div class="path-row"><input id="v4Source"><button class="btn" onclick="pickFile('output','v4Source')">选择目录</button></div></div>
+        <div class="gen-field"><label>已有音频缓存目录</label><div class="path-row"><input id="v4Cache"><button class="btn" onclick="pickFile('output','v4Cache')">选择缓存</button></div></div>
+        <div class="generate-grid" style="margin-top:12px">
+          <div class="gen-field"><label title="过多会过拟合；过少可能欠拟合">训练轮数</label><input id="v4Epochs" type="number" value="15" min="1" max="100"></div>
+          <div class="gen-field"><label title="每个计算批次的窗口数；增大提高吞吐并增加显存">Transformer Batch</label><input id="v4Batch" type="number" value="4" min="1" max="8"></div>
+          <div class="gen-field"><label title="累计多个批次再更新；等效 Batch 为 Batch × 梯度累积">梯度累积</label><input id="v4Accum" type="number" value="8" min="1" max="64"></div>
+          <div class="gen-field"><label title="数据加载进程数；过大占用更多内存，0 在训练进程加载">加载进程</label><input id="v4Workers" type="number" value="2" min="0" max="8"></div>
+          <div class="gen-field"><label title="过大可能震荡；过小收敛慢">学习率</label><input id="v4Lr" type="number" value="0.0003" min="0.000001" step="0.0001" max="0.01"></div>
+          <div class="gen-field"><label title="0 不限时；更小会更早停止，可能未完成轮数">时限（小时）</label><input id="v4Hours" type="number" value="8" min="0" max="72"></div>
+          <div class="gen-field"><label title="增大覆盖更多反例但检查更慢；减小可能使泛化评估不稳定">无理标签原片段数</label><input id="v4Audit" type="number" value="256" min="256" max="4096"></div>
+          <div class="gen-field"><label title="权重衰减：增大约束更强，过大欠拟合；过小可能过拟合">Weight decay</label><input id="v4Decay" type="number" value="0.01" min="0" max="1" step="0.001"></div>
+          <div class="gen-field"><label title="梯度范数上限：过大可能不稳定；过小收敛慢">梯度裁剪</label><input id="v4Clip" type="number" value="1" min="0.01" max="100" step="0.1"></div>
+        </div>
+        <div class="control-row" style="margin:16px 0">
+          <label class="mode-note"><input id="v4Enhanced" type="checkbox" disabled> 强化配置规划与长音记忆（新增模块需后训练）</label>
+          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">0.4.3 多尺度重切片并训练</button>
+          <button class="btn" id="v4TransformerUpgrade" onclick="v4Action('transformer-upgrade')">复用旧缓存升级并训练</button>
+          <button class="btn" id="v4Transformer" onclick="v4Action('transformer')">从零训练 Transformer</button>
+          <button class="btn primary" id="v4Finetune" onclick="v4Action('transformer-finetune')">用现有缓存后训练</button>
+          <button class="btn" id="v4Save" onclick="v4Action('save')">保存参数</button>
+          <button class="btn" id="v4Build" onclick="v4Action('build')">构建配置库</button>
+          <button class="btn" id="v4Both" onclick="v4Action('both')">构建并训练规划器</button>
+          <button class="btn" id="v4Train" onclick="v4Action('train')">复用配置库训练</button>
+          <button class="btn" id="v4Pause" onclick="v4Action('pause')">暂停</button>
+          <button class="btn" id="v4Resume" onclick="v4Action('resume')">继续</button>
+          <button class="btn danger" id="v4Stop" onclick="v4Action('stop')">停止任务</button>
+        </div>
+        <label for="v4Checkpoint">Transformer 断点续训（总轮数包含已完成的轮数）</label>
+        <div class="control-row"><select id="v4Checkpoint" style="min-width:0;flex:1" onchange="refresh()"><option value="">选择已保存的检查点</option></select><button class="btn primary" id="v4ContinueCheckpoint" onclick="v4Action('transformer-resume')" disabled>从检查点续训</button></div>
+        <p class="mode-note">后训练可选择上方 0.4.3 检查点；留空优先接着当前素材已完成的后训练模型，否则使用已有预训练模型。启动消息会显示实际初始模型；复用已校验缓存，重置优化器并降低学习率。</p>
+        <p id="v4Saved" class="mode-note"></p>
+        <p class="mode-note">Transformer 实验训练：独立 38.3M 事件模型，Batch 1 × 累积 8；续训恢复模型、优化器和批次进度，不重新切片。从零训练会另建任务，旧权重保留。实验检查点尚未通过生成验收，不替换当前模型。</p>
+        <div id="v4Metrics" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:16px 0"></div>
+        <div style="padding:20px;border:1px solid #ffffff88;border-radius:20px;background:#ffffff60"><div id="v4ProgressText">等待任务</div><div class="bar" style="height:26px;margin-top:12px"><i id="v4Bar"></i></div><p id="v4PhaseText"></p></div>
+        <p id="v4Ready" class="mode-note">规划器训练完成不等于整谱质量验收完成。</p>
+        <pre id="v4Log" class="log" style="height:160px"></pre>
+      </div>
+      <details hidden><summary style="cursor:pointer;padding:14px">旧 V3 训练与对照（展开）</summary>
+      <div class="section-head"><h2>训练工作台</h2><span id="v3State" class="status-pill">未运行</span></div>
+      <div class="v3-layout"><div class="card panel v3-control">
+        <div class="panel-kicker">Training configuration</div><div class="panel-heading">数据与学习参数</div>
+        <div class="mode-note compact">当前采用连续结构计划监督，并非离散 configuration code。完整动态无理由独立整谱验收；新缓存与旧版权重严格隔离。</div>
+        <form id="v3Form" onsubmit="saveV3(event)">
+          <div class="gen-field" style="margin:12px 0"><label>官谱目录</label><div class="path-row"><input id="v3Source" name="source" type="text"></div></div>
+          <div class="form-grid">
+            <div class="field"><label>Batch</label><input name="batch_size" type="number" min="1" max="8"></div>
+            <div class="field"><label>梯度累积</label><input name="gradient_accumulation" type="number" min="1" max="64"></div>
+            <div class="field"><label>总轮数</label><input name="epochs" type="number" min="1" max="100"></div>
+            <div class="field"><label>学习率</label><input name="learning_rate" type="number" min="0.0000001" max="0.01" step="0.000001"></div>
+            <div class="field"><label>切片长度（秒）</label><input name="window_seconds" type="number" min="2" max="30"></div>
+            <div class="field"><label>切片最多 tokens</label><input name="max_tokens" type="number" min="64" max="4096"></div>
+            <div class="field"><label>加载线程</label><input name="num_workers" type="number" min="0" max="8"></div>
+            <div class="field"><label>训练时限（小时，0 不限）</label><input name="hours" type="number" min="0" max="72"></div>
+            <div class="field"><label>Weight decay</label><input name="weight_decay" type="number" min="0" max="1" step="0.001"></div>
+            <div class="field"><label>梯度裁剪</label><input name="clip_grad_norm" type="number" min="0.01" max="100" step="0.1"></div>
+          </div>
+          <label class="switch" style="margin:10px 0"><input name="compile" type="checkbox">可选 torch.compile（需要可用 Triton；未验证时保持关闭）</label>
+          <button class="btn" type="submit">保存 V3 参数</button>
+        </form>
+        <div class="control-row action-bar">
+          <button class="btn" data-v3-start onclick="v3Action('cache')">重新切片</button>
+          <button class="btn primary" data-v3-start onclick="v3Action('both')">切片并训练</button>
+          <button class="btn" data-v3-start onclick="v3Action('train')">使用新缓存训练</button>
+          <button class="btn" data-v3-start onclick="v3Action('benchmark')">GPU 实测</button>
+          <button class="btn" data-v3-start onclick="v3Action('checkpoint_resume')">检查点续训</button>
+          <button class="btn" id="v3Pause" onclick="v3Action('pause')">暂停</button>
+          <button class="btn" id="v3Resume" onclick="v3Action('resume')">继续</button>
+          <button class="btn danger" id="v3Stop" onclick="v3Action('stop')">保存并停止</button>
+        </div>
+        <p class="control-note">暂停/停止在歌曲或优化器步边界生效。切片中停止会保留未完成缓存供排查，下次重新切片使用新目录。GPU 训练自动使用 AMP、BF16（支持时）、TF32、Fused AdamW 与 SDPA 自动后端；不使用未经验证的 FP8。</p>
+      </div><aside class="card panel v3-status"><div class="panel-kicker">Live telemetry</div><div class="panel-title"><b>运行概览</b><span class="tag">2 秒刷新</span></div><div class="v3-stat-grid"><div class="v3-stat"><span>阶段</span><strong id="v3Stage">待启动</strong></div><div class="v3-stat"><span>Epoch</span><strong id="v3Epoch">0 / 0</strong></div><div class="v3-stat"><span>训练速度</span><strong id="v3Speed">—</strong></div><div class="v3-stat"><span>预计剩余</span><strong id="v3Eta">—</strong></div><div class="v3-stat"><span>当前损失</span><strong id="v3Loss">—</strong></div><div class="v3-stat"><span>峰值显存</span><strong id="v3Vram">—</strong></div></div><div class="v3-progress-caption"><span id="v3Batch">Batch 0 / 0</span><span id="v3Percent">0%</span></div><div class="bar"><i id="v3Bar"></i></div><div id="v3Progress" class="v3-detail">等待任务</div><div id="v3Paths" class="v3-detail"></div></aside><div class="card panel v3-log-card"><div class="panel-title"><b>任务日志</b><span class="tag">v3 worker</span></div><pre id="v3Log" class="log">尚无任务日志。</pre></div></div>
+      </details>
+    </section>
+    <section id="overview">
+      <div class="section-head"><h2>旧版 V2 运行总览</h2><span id="statusPill" class="status-pill">● 等待</span></div>
+      <div class="metrics">
+        <div class="card metric" style="--glow:#6388ff"><div class="label">当前 Epoch</div><div class="value blue"><span id="epoch">—</span><small id="epochs" style="font-size:13px;color:var(--muted)"></small></div><div class="sub" id="batchText">尚无训练进度</div></div>
+        <div class="card metric" style="--glow:#55d79a"><div class="label">训练损失</div><div class="value good" id="loss">—</div><div class="sub" id="update">Optimizer update —</div></div>
+        <div class="card metric" style="--glow:#45cbd5"><div class="label">训练速度</div><div class="value" id="speed">—</div><div class="sub" id="sampleSpeed">— samples/s</div></div>
+        <div class="card metric" style="--glow:#f5b85c"><div class="label">本 Epoch 预计剩余</div><div class="value amber" id="eta">—</div><div class="sub" id="elapsed">已运行 —</div></div>
+      </div>
+    </section>
+
+    <section id="control">
+      <div class="section-head"><h2>训练控制</h2><span id="processText">未运行</span></div>
+      <div class="grid-2">
+        <div class="card panel"><div class="panel-title"><b>进程操作</b><span class="tag">本机控制</span></div><div class="control-row"><button id="startBtn" class="btn primary" onclick="control('start')">启动训练</button><button id="pauseBtn" class="btn warn" onclick="control('pause')">暂停</button><button id="resumeBtn" class="btn" onclick="control('resume')">继续</button><button id="stopBtn" class="btn danger" onclick="control('stop')">停止</button></div><div class="path-row" style="margin-top:12px;max-width:330px"><input id="runtimeHours" type="number" min="0.25" max="72" step="0.25" value="8" title="最长运行小时数"><button id="deadlineBtn" class="btn" onclick="setDeadline()">设置运行时限</button></div><div class="control-note" id="deadlineText">启动前自动执行 RTX 5070 预检。暂停会保留内存与显存状态；停止后，当前未完成 epoch 的批次不会保存，下次从最近完整检查点继续。</div></div>
+        <div class="card panel"><div class="panel-title"><b>实时日志</b><span class="tag">training_console.log</span></div><pre id="log" class="log">尚无训练日志。</pre></div>
+      </div>
+    </section>
+
+    <section id="generate">
+      <div class="section-head"><h2>谱面生成 / 修改 · MCT 0.4.3</h2><span id="genState">未运行</span></div>
+      <div class="mode-note"><label>谱面引擎 <select id="genEngine" class="gen-select" onchange="selectEngine()"><option value="v4" selected>V4 配置规划器 · 基线</option></select></label><p id="engineNote"></p></div>
+      <div class="grid-2">
+        <div class="card panel"><div class="panel-title"><b>输入与生成参数</b><span class="tag">Audio / Fit</span></div>
+          <div class="gen-field"><label>音频文件</label><div class="path-row"><input id="genAudio" placeholder="选择 MP3 / WAV / FLAC…"><button class="btn" onclick="pickFile('audio','genAudio')">浏览</button></div></div>
+          <div class="gen-field" style="margin-top:10px"><label>原谱面（仅 Fit 模式需要）</label><div class="path-row"><input id="genChart" placeholder="选择 maidata.txt…"><button class="btn" onclick="pickFile('chart','genChart')">浏览</button></div></div>
+          <div class="gen-field" style="margin-top:10px"><label>输出目录</label><div class="path-row"><input id="genOutput" placeholder="留空则写入 output-5070/generated/时间戳"><button class="btn" onclick="pickFile('output','genOutput')">浏览</button></div></div>
+          <div class="gen-field" style="margin-top:10px"><label>段落标注 JSON / CSV / LAB（可选）</label><div class="path-row"><input id="genSections" placeholder="留空自动识别；生成后可编辑 section-labels-used.json"><button class="btn" onclick="pickFile('sections','genSections')">浏览</button></div></div>
+          <div class="generate-grid" style="margin-top:12px">
+            <div class="gen-field"><label>模式</label><select id="genMode" class="gen-select"><option value="audio">纯音频生成</option><option value="fit">Fit：保留原采音</option></select></div>
+            <div class="gen-field"><label>检查点（不自动替换）</label><select id="genCheckpoint" class="gen-select" onchange="refresh()"><option value="">请选择训练检查点</option></select></div>
+            <div class="gen-field"><label>谱面类型 · Transformer 条件</label><select id="genChartType" class="gen-select"><option value="dx">DX · 含 Touch</option><option value="standard">标准 · 无 Touch</option></select></div>
+            <div class="gen-field"><label>难度槽</label><select id="genDifficulty" class="gen-select"><option value="2">BASIC</option><option value="3">ADVANCED</option><option value="4">EXPERT</option><option value="5" selected>MASTER</option><option value="6">Re:MASTER</option></select></div>
+          </div><div class="generate-grid" style="margin-top:10px">
+            <div class="gen-field"><label>定数 · 控制配置强度</label><input id="genLevel" class="gen-select" type="number" min="1" max="15.9" step="0.1" value="12.0"></div><div class="gen-field"><label>BPM · 每分钟节拍</label><input id="genBpm" class="gen-select" type="number" min="0" step="0.001" placeholder="留空自动识别"></div><div class="gen-field"><label>乐曲偏移 first · 秒</label><input id="genOffset" type="number" step="0.001" min="-3600" max="3600" placeholder="留空自动识别 / 读取原谱"></div>
+          </div>
+          <div class="mode-note">Fit 模式只重新配置键位和手法，输出时间点逐项沿用原谱面。训练运行时需先暂停，避免生成任务争抢 GPU。</div>
+          <div class="control-row" style="margin-top:13px"><button id="genStartBtn" class="btn primary" onclick="startGenerate()">开始生成</button><button id="genStopBtn" class="btn danger" onclick="stopGenerate()">停止生成</button></div>
+        </div>
+        <div class="card panel"><div class="panel-title"><b>生成日志</b><span id="genOutputText" class="tag">尚无输出</span></div><pre id="genLog" class="log gen-log">尚无生成日志。</pre></div>
+      </div>
+    </section>
+
+    <section id="training">
+      <div class="section-head"><h2>训练进度</h2><span>每 2 秒自动刷新</span></div>
+      <div class="grid-2">
+        <div class="card panel"><div class="panel-title"><b>Loss 趋势</b><span class="tag">实时</span></div><div class="progress-top"><strong id="percent">0%</strong><span id="batchDetail">0 / 0 batches</span></div><div class="track"><div id="progressFill" class="fill"></div></div><div class="progress-meta"><span>Epoch 起点</span><span>Epoch 完成</span></div><canvas id="chart"></canvas></div>
+        <div class="card panel"><div class="panel-title"><b>即时指标</b><span class="tag">BF16 AMP</span></div><div class="quick-grid"><div class="quick"><span>学习率</span><strong id="lr">—</strong></div><div class="quick"><span>训练显存</span><strong id="trainVram">—</strong></div><div class="quick"><span>Batch / 秒</span><strong id="batchSpeed">—</strong></div><div class="quick"><span>进度新鲜度</span><strong id="freshness">—</strong></div></div></div>
+      </div>
+    </section>
+
+    <section id="hardware">
+      <div class="section-head"><h2>系统资源</h2><span id="hostname">本机</span></div>
+      <div class="resource-shell">
+        <div class="card panel resource-card"><div class="panel-title"><b>实时占用</b><div class="hardware-badges"><span id="cpuName" class="tag cpu-tag">CPU</span><span id="gpuName" class="tag">NVIDIA GPU</span></div></div><div class="gauge-grid">
+          <div class="gauge"><div id="gpuUtil" class="gauge-ring" style="--color:#9ba8ff"><strong id="gpuUtilText">—</strong></div><b>GPU 核心</b><small>瞬时计算负载</small></div>
+          <div class="gauge"><div id="gpuMem" class="gauge-ring" style="--color:#79dbe8"><strong id="gpuMemPercent">—</strong></div><b>GPU 显存</b><small id="gpuMemText">—</small></div>
+          <div class="gauge"><div id="cpu" class="gauge-ring" style="--color:#78ddb7"><strong id="cpuText">—</strong></div><b>CPU</b><small>1 秒平滑负载</small></div>
+          <div class="gauge"><div id="ram" class="gauge-ring" style="--color:#f0a8d0"><strong id="ramPercent">—</strong></div><b>系统内存</b><small id="ramText">—</small></div>
+        </div></div>
+        <div class="card panel hardware-info"><div class="panel-title"><b>硬件详情</b><span class="tag" id="driver">Driver —</span></div><div class="info-grid">
+          <div class="info"><span>GPU 温度</span><strong id="temperature">—</strong></div><div class="info"><span>GPU 功耗</span><strong id="power">—</strong></div><div class="info"><span>核心频率</span><strong id="clock">—</strong></div>
+          <div class="info"><span>CPU 核心</span><strong id="cores">—</strong></div><div class="info"><span>磁盘占用</span><strong id="disk">—</strong></div><div class="info"><span>Python</span><strong id="python">—</strong></div>
+        </div></div>
+      </div>
+    </section>
+
+    <section id="model">
+      <div class="section-head"><h2>模型与数据</h2><span id="profile">RTX 5070 Laptop</span></div>
+      <div class="grid-2">
+        <div class="card panel"><div class="panel-title"><b>MCT Transformer（显示实际检查点版本）</b><span id="params" class="tag">— parameters</span></div><div class="model-grid">
+          <div class="info"><span>d_model</span><strong id="dmodel">—</strong></div><div class="info"><span>Attention Heads</span><strong id="heads">—</strong></div><div class="info"><span>Encoder Layers</span><strong id="encoder">—</strong></div><div class="info"><span>Decoder Layers</span><strong id="decoder">—</strong></div>
+          <div class="info"><span>Feed Forward</span><strong id="dimff">—</strong></div><div class="info"><span>Precision</span><strong id="precision">—</strong></div><div class="info"><span>训练样本</span><strong id="trainSamples">—</strong></div><div class="info"><span>验证样本</span><strong id="valSamples">—</strong></div>
+        </div></div>
+        <div class="card panel"><div class="panel-title"><b>检查点</b><span id="cacheTotal" class="tag">缓存 —</span></div><div id="checkpoints" class="empty">读取中…</div></div>
+      </div>
+    </section>
+
+    <section id="settings">
+      <div class="section-head"><h2>学习参数</h2><span id="settingsLock">停止训练后可修改</span></div>
+      <div class="card panel">
+        <div class="panel-title"><b>训练超参数</b><span id="effectiveBatch" class="tag">等效 Batch —</span></div>
+        <form id="configForm" onsubmit="saveConfig(event)"><div class="form-grid">
+          <div class="field"><label>Batch Size</label><input data-section="training" data-key="batch_size" type="number" min="1" max="32" step="1"></div>
+          <div class="field"><label>梯度累积</label><input data-section="training" data-key="gradient_accumulation" type="number" min="1" max="128" step="1"></div>
+          <div class="field"><label>总 Epoch</label><input data-section="training" data-key="epochs" type="number" min="1" max="100" step="1"></div>
+          <div class="field"><label>学习率</label><input data-section="training" data-key="learning_rate" type="number" min="0.0000001" max="1" step="0.000001"></div>
+          <div class="field"><label>Weight Decay</label><input data-section="training" data-key="weight_decay" type="number" min="0" max="1" step="0.001"></div>
+          <div class="field"><label>DataLoader Workers</label><input data-section="training" data-key="num_workers" type="number" min="0" max="16" step="1"></div>
+          <div class="field"><label>梯度裁剪</label><input data-section="training" data-key="clip_grad_norm" type="number" min="0.01" max="100" step="0.1"></div>
+          <div class="field"><label>早停耐心值</label><input data-section="training" data-key="early_stopping_patience" type="number" min="1" max="50" step="1"></div>
+        </div><div class="switches">
+          <label class="switch"><input data-section="hardware" data-key="allow_amp" type="checkbox">AMP 混合精度</label><label class="switch"><input data-section="hardware" data-key="allow_bfloat16" type="checkbox">优先 BF16</label><label class="switch"><input data-section="hardware" data-key="fused_adamw" type="checkbox">Fused AdamW</label>
+          <label class="switch"><input data-section="hardware" data-key="allow_flash_attention" type="checkbox">Flash SDPA</label><label class="switch"><input data-section="hardware" data-key="allow_mem_efficient_attention" type="checkbox">Memory Efficient SDPA</label><label class="switch"><input data-section="hardware" data-key="allow_cudnn_attention" type="checkbox">cuDNN Attention</label>
+        </div><div class="control-row" style="margin-top:14px"><button id="saveConfigBtn" class="btn primary" type="submit">保存参数</button><span class="control-note" style="margin:6px 0 0">保存时自动备份上一版配置；新参数在下次启动训练时生效。</span></div></form>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toast" class="toast"></div>
+<script>
+const $=id=>document.getElementById(id), history=[];let historyLoaded=false,configLoaded=false,token='';
+const num=(v,d=1)=>v==null?'—':Number(v).toFixed(d), compact=v=>v==null?'—':Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:2}).format(v);
+function duration(s){if(s==null||!isFinite(s))return '—';s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h}时 ${m}分`:`${m}分 ${s%60}秒`}
+function size(b){if(!b)return '—';return b>1073741824?`${(b/1073741824).toFixed(2)} GB`:`${(b/1048576).toFixed(1)} MB`}
+function setBar(id,value){$(id).style.width=`${Math.min(100,Math.max(0,value||0))}%`}
+function setGauge(id,value){$(id).style.setProperty('--value',Math.min(100,Math.max(0,value||0)))}
+function draw(){const c=$('chart'),dpr=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;c.width=w*dpr;c.height=h*dpr;const x=c.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,h);x.strokeStyle='#252b39';x.lineWidth=1;for(let i=0;i<4;i++){let y=12+i*(h-30)/3;x.beginPath();x.moveTo(0,y);x.lineTo(w,y);x.stroke()}if(history.length<2)return;const vals=history.map(v=>v.loss),lo=Math.min(...vals),hi=Math.max(...vals),span=Math.max(.001,hi-lo);x.beginPath();history.forEach((v,i)=>{const px=i/(history.length-1)*w,py=12+(hi-v.loss)/span*(h-30);i?x.lineTo(px,py):x.moveTo(px,py)});x.strokeStyle='#7896ff';x.lineWidth=2;x.stroke();x.lineTo(w,h-18);x.lineTo(0,h-18);x.closePath();const g=x.createLinearGradient(0,0,0,h);g.addColorStop(0,'#6388ff35');g.addColorStop(1,'#6388ff00');x.fillStyle=g;x.fill()}
+function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||{};
+  renderV4(d);renderV3(d.v3||{},t.state!=='stopped'||d.generation?.state==='running'||!!d.v4?.active);
+  if(!historyLoaded&&d.history?.length){d.history.forEach(v=>history.push({loss:Number(v.loss),update:v.update}));historyLoaded=true;draw()}
+  $('modelName').textContent=`${m.name} · ${g.name||m.profile||'NVIDIA GPU'}`;$('lastSync').textContent=`已同步 ${d.timestamp.slice(11)}`;
+  token=d.control_token||token;const running=t.state==='running',paused=t.state==='paused';$('sideDot').className=`dot ${running?'run':''}`;$('sideState').textContent=running?'训练运行中':paused?'训练已暂停':'训练已停止';$('sideDetail').textContent=running?`Epoch ${t.epoch} · Batch ${t.batch.toLocaleString()}`:paused?'进程已挂起，显存状态保留':'可修改参数或启动训练';$('statusPill').className=`status-pill ${running?'run':''}`;$('statusPill').textContent=running?'● 运行中':paused?'● 已暂停':'● 已停止';
+  $('epoch').textContent=t.epoch||'—';$('epochs').textContent=t.epochs?` / ${t.epochs}`:'';$('batchText').textContent=t.batches?`Batch ${t.batch.toLocaleString()} / ${t.batches.toLocaleString()}`:'尚无训练进度';$('loss').textContent=num(t.loss,4);$('update').textContent=`Optimizer update ${t.update??'—'}`;$('speed').textContent=t.batches_per_second?`${num(t.batches_per_second,2)} b/s`:'—';$('sampleSpeed').textContent=`${num(t.samples_per_second,1)} samples/s`;$('eta').textContent=duration(t.eta_seconds);$('elapsed').textContent=`已运行 ${duration(t.elapsed_seconds)}`;
+  $('percent').textContent=`${num(t.progress_percent,1)}%`;$('batchDetail').textContent=`${t.batch.toLocaleString()} / ${t.batches.toLocaleString()} batches`;$('progressFill').style.width=`${t.progress_percent}%`;$('lr').textContent=t.lr?Number(t.lr).toExponential(3):'—';$('trainVram').textContent=t.gpu_memory_gb?`${num(t.gpu_memory_gb,2)} GB`:'—';$('batchSpeed').textContent=num(t.batches_per_second,2);$('freshness').textContent=t.age_seconds==null?'—':`${Math.round(t.age_seconds)} 秒前`;
+  if(t.loss!=null){const last=history.at(-1);if(!last||last.update!==t.update){history.push({loss:Number(t.loss),update:t.update});if(history.length>90)history.shift();draw()}}
+  const gpuMemPercent=g.memory_total_mb?g.memory_used_mb/g.memory_total_mb*100:0;
+  $('hostname').textContent=`${s.hostname} · ${s.os}`;$('cpuName').textContent=s.cpu_name||'CPU';$('gpuName').textContent=g.name||'未检测到 GPU';$('driver').textContent=`Driver ${g.driver||'—'}`;$('gpuUtilText').textContent=`${num(g.utilization,0)}%`;$('gpuMemPercent').textContent=`${num(gpuMemPercent,0)}%`;$('gpuMemText').textContent=`${num((g.memory_used_mb||0)/1024,1)} / ${num((g.memory_total_mb||0)/1024,1)} GB`;$('cpuText').textContent=`${num(s.cpu_percent,0)}%`;$('ramPercent').textContent=`${num(s.memory_percent,0)}%`;$('ramText').textContent=`${num(s.memory_used_gb,1)} / ${num(s.memory_total_gb,1)} GB`;setGauge('gpuUtil',g.utilization);setGauge('gpuMem',gpuMemPercent);setGauge('cpu',s.cpu_percent);setGauge('ram',s.memory_percent);
+  $('temperature').textContent=g.temperature_c==null?'—':`${num(g.temperature_c,0)} °C`;$('power').textContent=g.power_w==null?'—':`${num(g.power_w,1)} / ${num(g.power_limit_w,0)} W`;$('clock').textContent=g.clock_mhz==null?'—':`${num(g.clock_mhz,0)} MHz`;$('cores').textContent=`${s.cpu_cores||'—'}C / ${s.cpu_threads||'—'}T`;$('disk').textContent=`${num(s.disk_percent,0)}% · ${num(s.disk_total_gb-s.disk_used_gb,0)} GB 空闲`;$('python').textContent=s.python;
+  $('profile').textContent=m.profile||'';$('params').textContent=m.parameters?`${(m.parameters/1e6).toFixed(2)}M parameters`:'— parameters';$('dmodel').textContent=m.d_model;$('heads').textContent=m.nhead;$('encoder').textContent=m.encoder_layers;$('decoder').textContent=m.decoder_layers;$('dimff').textContent=m.dim_ff;$('precision').textContent=(m.precision||'').toUpperCase();$('trainSamples').textContent=(data.splits?.train||0).toLocaleString();$('valSamples').textContent=(data.splits?.validation||0).toLocaleString();$('cacheTotal').textContent=`缓存 ${(data.samples||0).toLocaleString()}`;
+  $('checkpoints').innerHTML=d.checkpoints.map(c=>`<div class="checkpoint"><div class="ck-left"><b>${c.name}</b><small>${c.missing?'尚未生成':c.modified.replace('T',' ')}</small></div><div class="ck-right">${c.missing?'—':size(c.size_bytes)}</div></div>`).join('');
+  $('processText').textContent=t.pid?`PID ${t.pid} · ${running?'运行中':'已暂停'}`:'未运行';$('startBtn').disabled=!t.can_start;$('pauseBtn').disabled=!t.can_pause;$('resumeBtn').disabled=!t.can_resume;$('stopBtn').disabled=!t.can_stop;
+  $('deadlineBtn').disabled=!t.pid;$('deadlineText').textContent=t.deadline?`运行时限至 ${t.deadline.replace('T',' ')}，剩余 ${duration(t.deadline_remaining_seconds)}；到点未完成将自动暂停。`:'启动前自动执行 RTX 5070 预检。暂停保留显存状态；停止会丢弃未完成 epoch 的批次。';
+  const locked=t.state!=='stopped';document.querySelectorAll('#configForm input').forEach(x=>x.disabled=locked);$('saveConfigBtn').disabled=locked;$('settingsLock').textContent=locked?'训练运行期间参数已锁定':'停止训练后可修改';
+  if(!configLoaded&&d.config){document.querySelectorAll('#configForm input').forEach(x=>{const v=d.config[x.dataset.section]?.[x.dataset.key];if(x.type==='checkbox')x.checked=!!v;else x.value=v??''});configLoaded=true;updateEffectiveBatch()}
+  const log=$('log'),nearBottom=log.scrollHeight-log.scrollTop-log.clientHeight<35;if(d.log!=null&&log.textContent!==d.log){log.textContent=d.log;if(nearBottom)log.scrollTop=log.scrollHeight}
+  const gen=d.generation||{},genRunning=gen.state==='running',gr=gen.result||{};
+  const accepted=gen.output_ready&&gr.passed===true;
+  $('genState').textContent=genRunning?`运行中 · PID ${gen.pid}`:(accepted?'独立检测通过':({cancelled:'已取消',failed:'生成失败',interrupted:'任务异常中断',rejected:'验收未通过',idle:'尚未开始'})[gen.state]||'未运行 / 未验收');
+  const transformer=$('genEngine').value==='v4-transformer',choice=$('genCheckpoint'),oldChoice=choice.value;
+  const items=transformer?(d.v4?.generation_checkpoints||[]):[{path:'latest',label:'当前引擎最新检查点'}],sig=JSON.stringify(items.map(x=>[x.path,x.label,x.capabilities]));
+  if(choice.dataset.signature!==sig){choice.replaceChildren(new Option('请选择训练检查点',''));for(const item of items)choice.add(new Option(item.label,item.path));choice.value=transformer?oldChoice:'latest';choice.dataset.signature=sig}
+  choice.disabled=genRunning;$('genChartType').disabled=genRunning||!transformer;
+  const selectedItem=items.find(x=>x.path===choice.value),requestedCapability=`${$('genChartType').value}:${$('genMode').value}:d${$('genDifficulty').value}`;
+  const certified=!transformer||!!selectedItem?.capabilities?.includes(requestedCapability);
+  $('genStartBtn').disabled=genRunning||running||!!d.v3?.active||!!d.v4?.active||(transformer?(!choice.value||!certified):!d[$('genEngine').value]?.checkpoint);$('genStopBtn').disabled=!genRunning;
+  if(transformer&&choice.value&&!certified&&!genRunning)$('genState').textContent=`未认证：${requestedCapability}，不能启动`;
+  $('genOutputText').textContent=gen.error|| (gr.playability?`MaiMuriDX 静态 ${gr.static_count??'未完成'} / 动态 ${gr.dynamic_count??'未完成'} · ${gr.checkpoint||'检查点未记录'}`:(gen.output_ready?'旧输出未通过独立验收':'尚无已验收输出'));
+  const gl=$('genLog'),genNearBottom=gl.scrollHeight-gl.scrollTop-gl.clientHeight<35;if(gen.log!=null&&gl.textContent!==gen.log){gl.textContent=gen.log;if(genNearBottom)gl.scrollTop=gl.scrollHeight}
+  const vp=d.v3?.progress||{};
+  $('modelName').textContent='Mai Chart Transformer · 0.4.3 Preview · '+(g.name||'RTX 5070');
+  $('sideDot').className='dot '+(d.v4?.active?'run':'');
+  $('sideState').textContent='V4 · '+$('v4State').textContent;
+  const v4p=d.v4?.progress||{};
+  $('sideDetail').textContent=`${d.v4?.view?.stage||'待启动'} · ${v4p.batch||0}/${v4p.batches||0}`;
+  const ov=d.v4?.overview||{},vm=ov.model||{},vd=ov.data||{};
+  $('v4HeroParams').textContent=vm.parameters?`${(vm.parameters/1e6).toFixed(2)}M Transformer`:'— Transformer';
+  $('params').textContent=vm.parameters?`${vm.parameters.toLocaleString()} parameters`:'— parameters';
+  for(const [id,key] of Object.entries({dmodel:'d_model',heads:'nhead',encoder:'encoder_layers',decoder:'decoder_layers',dimff:'dim_ff',precision:'precision'}))$(id).textContent=vm[key]??'—';
+  $('profile').textContent=vm.profile||'V4';
+  $('trainSamples').textContent=vd.splits?.train?.toLocaleString()??'—';$('valSamples').textContent=vd.splits?.validation?.toLocaleString()??'—';
+  $('cacheTotal').textContent='V4 · 独立检查点';
+  $('checkpoints').textContent=(vm.checkpoint||'尚无 V4 Transformer 训练检查点')+'\n'+(vm.generation_note||'等待 V4 信息');
+  if($('genEngine').value==='v3'&&!d.v3?.checkpoint&&!genRunning)$('genState').textContent='等待 V3 检查点 · 历史日志不代表本次结果';
+}
+function selectEngine(){const engine=$('genEngine').value;$('engineNote').textContent=engine==='v4-transformer'?'0.4.3 链路：全曲音频规划与官谱配置检索；Audio 默认限制 4/8/12/16/24 分网格与静音尾；Fit 保留原采音并预看后段。旧版检查点仍可明确选择，须通过整谱验收。':engine==='v4'?'配置规划器单独运行：用于与 Transformer 联合模型对照。':'V3 旧模型对照，不加载 V4 权重。';$('genStartBtn').disabled=true;refresh()}
+let v4Loaded=false,v4LearningSupported=false;
+const v4Fields={v4Epochs:'epochs',v4Batch:'batch_size',v4Accum:'gradient_accumulation',v4Workers:'num_workers',v4Lr:'learning_rate',v4Hours:'hours',v4Audit:'audit_samples',v4Decay:'weight_decay',v4Clip:'grad_clip'};
+function renderV4(d){
+ v4LearningSupported=!!d.v4?.learning_profiles;$('v4Enhanced').disabled=!!d.v4?.active||!v4LearningSupported;if(!v4Loaded)$('v4Enhanced').checked=(d.v4?.config?.learning_profile||'plan-sustain-v1')==='plan-sustain-v1';
+ const v=d.v4||{},p=v.progress||{},detail=v.view||{},busy=!!v.active,other=!!d.v3?.active||!!d.generation?.active||['running','paused'].includes(d.training?.state);
+ if(!v4Loaded&&d.v3?.config){$('v4Source').value=v.config?.source||d.v3.config.source||'';$('v4Cache').value=v.config?.cache||d.v3.config.cache||'';for(const [id,key] of Object.entries(v4Fields)){if(v.config?.[key]!==undefined)$(id).value=v.config[key]}v4Loaded=true}
+ ['v4Source','v4Cache',...Object.keys(v4Fields)].forEach(id=>$(id).disabled=busy);
+ const picker=$('v4Checkpoint'),selected=picker.value,choices=v.transformer_checkpoints||[],signature=JSON.stringify(choices.map(x=>[x.path,x.label]));
+ if(picker.dataset.signature!==signature){picker.replaceChildren(new Option('选择已保存的检查点',''));for(const item of choices)picker.add(new Option(item.label,item.path));picker.value=selected;picker.dataset.signature=signature}
+ picker.disabled=busy;$('v4ContinueCheckpoint').disabled=busy||other||!picker.value;
+ $('v4Saved').textContent=p.checkpoint?`最近安全保存：${p.saved_updates} 次更新 · ${p.checkpoint}`:'续训不会回退到从头训练；检查点不兼容时会明确报错。';
+ $('v4State').textContent=busy?(p.state==='paused'?'已暂停':'运行中'):({complete:'已完成',failed:'失败',stopped:'已停止',interrupted:'异常中断'})[p.state]||'未运行';
+ ['v4Build','v4Both','v4TransformerBoth'].forEach(id=>$(id).disabled=busy||other);$('v4TransformerUpgrade').disabled=busy||other||!v.upgrade_cache_ready;$('v4TransformerUpgrade').title=v.upgrade_cache_reason||'';$('v4Transformer').disabled=busy||other||!v.semantic_cache_ready;$('v4Transformer').title=v.cache_reason||'';$('v4Finetune').disabled=busy||other||!v.semantic_cache_ready||!(v.transformer_checkpoints||[]).some(x=>x.schema==='mct-context-event-transformer-0.4.3-multiscale');$('v4Finetune').title=v.cache_reason||'';$('v4Save').disabled=busy;$('v4Train').disabled=busy||other||!v.bank;$('v4Pause').disabled=!busy||p.state==='paused';$('v4Resume').disabled=!busy||p.state!=='paused';$('v4Stop').disabled=!busy;
+ $('v4ProgressText').textContent=p.error||`总训练进度 ${Math.round((detail.total||0)*100)}% · Epoch ${p.epoch||0}/${p.epochs||$('v4Epochs').value}`;
+ setBar('v4Bar',100*(detail.total||0));$('v4PhaseText').textContent=`${detail.stage||'等待'} · ${p.batch||0}/${p.batches||0} · 当前阶段 ${Math.round((detail.batch||0)*100)}%`;
+ const metrics=$('v4Metrics');metrics.replaceChildren();for(const item of detail.metrics||[]){const card=document.createElement('div');card.style.cssText='padding:16px;border-radius:18px;background:#ffffff70;border:1px solid #d8e8f788';const label=document.createElement('div'),value=document.createElement('strong');label.textContent=item.label;value.textContent=item.value;value.style.cssText='display:block;margin-top:8px;font-size:20px';card.append(label,value);metrics.append(card)}
+ $('v4Ready').textContent=`生成检查点：${v.checkpoint||'未就绪'} · 当前任务：${v.job_folder||'—'}。风险验证不等于整谱可玩性；BF16/FP16 AMP、TF32、Fused AdamW。`;
+ const log=$('v4Log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<35,text=v.log||JSON.stringify(p,null,2);if(log.textContent!==text){log.textContent=text;if(bottom)log.scrollTop=log.scrollHeight}
+}
+async function v4Action(action){try{const data=['build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'].includes(action)?{source:$('v4Source').value,cache:$('v4Cache').value,...Object.fromEntries(Object.entries(v4Fields).map(([id,key])=>[key,Number($(id).value)]))}:{};if(data.source&&v4LearningSupported)data.learning_profile=$('v4Enhanced').checked?'plan-sustain-v1':'audio-context-v1';if(action==='transformer-resume'||action==='transformer-finetune')data.checkpoint=$('v4Checkpoint').value;const result=await post('/api/v4/'+action,data);notify(result.message||'0.4.3 操作已提交');await refresh()}catch(e){notify(e.message,true)}}
+function notify(message,error=false){const t=$('toast');t.textContent=message;t.className=`toast show ${error?'error':''}`;clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.className='toast',3200)}
+async function post(path,data={}){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':token},body:JSON.stringify(data)});const value=await r.json();if(!r.ok||!value.ok)throw new Error(value.error||'操作失败');return value}
+async function control(action){if(action==='stop'&&!confirm('停止会丢弃当前尚未完成 epoch 的批次进度，但不会删除已有检查点。确认停止？'))return;['startBtn','pauseBtn','resumeBtn','stopBtn'].forEach(id=>$(id).disabled=true);try{await post(`/api/control/${action}`);notify({start:'训练已启动',pause:'训练已暂停',resume:'训练已继续',stop:'训练已停止'}[action]);await refresh()}catch(e){notify(e.message,true);await refresh()}}
+async function setDeadline(){try{await post('/api/control/deadline',{hours:Number($('runtimeHours').value)});notify('运行时限已设置');await refresh()}catch(e){notify(e.message,true)}}
+async function pickFile(kind,target){try{const v=await post('/api/pick',{kind});if(v.path)$(target).value=v.path}catch(e){notify(e.message,true)}}
+async function startGenerate(){const engine=$('genEngine').value;const data={engine,chart_type:$('genChartType').value,audio:$('genAudio').value,source:$('genChart').value,output:$('genOutput').value,sections:$('genSections').value,mode:$('genMode').value,checkpoint:$('genCheckpoint').value,difficulty:Number($('genDifficulty').value),level:Number($('genLevel').value),bpm:$('genBpm').value,offset:$('genOffset').value};$('genStartBtn').disabled=true;try{await post('/api/generate/start',data);notify(engine.toUpperCase()+' 谱面任务已启动');await refresh()}catch(e){notify(e.message,true);await refresh()}}
+async function stopGenerate(){if(!confirm('确认停止当前谱面生成任务？'))return;try{await post('/api/generate/stop');notify('谱面生成已停止');await refresh()}catch(e){notify(e.message,true)}}
+function updateEffectiveBatch(){const b=document.querySelector('[data-key="batch_size"]'),a=document.querySelector('[data-key="gradient_accumulation"]');$('effectiveBatch').textContent=`等效 Batch ${(Number(b.value)||0)*(Number(a.value)||0)}`}
+async function saveConfig(event){event.preventDefault();const data={training:{},hardware:{}};document.querySelectorAll('#configForm input').forEach(x=>{data[x.dataset.section][x.dataset.key]=x.type==='checkbox'?x.checked:Number(x.value)});try{const v=await post('/api/config',data);configLoaded=false;notify('训练参数已保存');await refresh()}catch(e){notify(e.message,true)}}
+async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw 0;render(await r.json())}catch(e){$('lastSync').textContent='连接中断，正在重试…'}}
+async function refreshSystem(){try{const r=await fetch('/api/system',{cache:'no-store'});if(!r.ok)return;const d=await r.json(),g=d.gpu||{},s=d.system||{},gpuMemPercent=g.memory_total_mb?g.memory_used_mb/g.memory_total_mb*100:0;$('hostname').textContent=`${s.hostname} · ${s.os}`;$('cpuName').textContent=s.cpu_name||'CPU';$('gpuName').textContent=g.name||'未检测到 GPU';$('driver').textContent=`Driver ${g.driver||'—'}`;$('gpuUtilText').textContent=`${num(g.utilization,0)}%`;$('gpuMemPercent').textContent=`${num(gpuMemPercent,0)}%`;$('gpuMemText').textContent=`${num((g.memory_used_mb||0)/1024,1)} / ${num((g.memory_total_mb||0)/1024,1)} GB`;$('cpuText').textContent=`${num(s.cpu_percent,0)}%`;$('ramPercent').textContent=`${num(s.memory_percent,0)}%`;$('ramText').textContent=`${num(s.memory_used_gb,1)} / ${num(s.memory_total_gb,1)} GB`;setGauge('gpuUtil',g.utilization);setGauge('gpuMem',gpuMemPercent);setGauge('cpu',s.cpu_percent);setGauge('ram',s.memory_percent);$('temperature').textContent=g.temperature_c==null?'—':`${num(g.temperature_c,0)} °C`;$('power').textContent=g.power_w==null?'—':`${num(g.power_w,1)} / ${num(g.power_limit_w,0)} W`;$('clock').textContent=g.clock_mhz==null?'—':`${num(g.clock_mhz,0)} MHz`;$('cores').textContent=`${s.cpu_cores||'—'}C / ${s.cpu_threads||'—'}T`;$('disk').textContent=`${num(s.disk_percent,0)}% · ${num(s.disk_total_gb-s.disk_used_gb,0)} GB 空闲`;$('python').textContent=s.python}catch(e){}}
+let v3Loaded=false;
+function renderV3(v,legacyBusy){const p=v.progress||{},c=v.config||{};if(!v3Loaded&&v.config){for(const x of $('v3Form').elements){if(!x.name)continue;if(x.type==='checkbox')x.checked=!!c[x.name];else x.value=c[x.name]??''}v3Loaded=true}
+  for(const x of $('v3Form').elements)x.disabled=!!v.active;
+  document.querySelectorAll('[data-v3-start]').forEach(x=>x.disabled=!!v.active||legacyBusy);
+  $('v3Pause').disabled=!v.active||p.state==='paused';$('v3Resume').disabled=!v.active||p.state!=='paused';$('v3Stop').disabled=!v.active;
+  const names={running:'运行中',paused:'已暂停',completed:'已完成',stopped:'已停止',failed:'失败',interrupted:'意外中断'};
+  $('v3State').textContent=names[p.state]||'未运行';
+  const percent=p.batches?100*(p.batch||0)/p.batches:0;
+  $('v3Stage').textContent=p.stage||'待启动';$('v3Epoch').textContent=`${p.epoch||0} / ${p.epochs||c.epochs||0}`;$('v3Speed').textContent=p.tokens_per_second?`${num(p.tokens_per_second,0)} tok/s`:'—';$('v3Eta').textContent=duration(p.eta_seconds);$('v3Loss').textContent=num(p.loss,4);$('v3Vram').textContent=p.gpu_memory_gb?`${num(p.gpu_memory_gb,2)} GB`:'—';$('v3Batch').textContent=`Batch ${(p.batch||0).toLocaleString()} / ${(p.batches||0).toLocaleString()}`;$('v3Percent').textContent=`${num(percent,1)}%`;
+  $('v3Progress').textContent=`已用 ${duration(p.elapsed_seconds)} · 模型 ${p.parameters?(p.parameters/1e6).toFixed(2)+'M':'34.14M'}${p.error?' · 错误：'+p.error:''}`;
+  setBar('v3Bar',percent);
+  $('v3Paths').textContent=`缓存：${c.cache||'尚未创建'} · 训练 ${v.cache?.splits?.train||0} / 验证 ${v.cache?.splits?.validation||0} 窗口 · 输出：${v.folder||'—'} · 检查点：${v.checkpoint||'—'}${p.loss_parts?' · 联合损失 '+JSON.stringify(p.loss_parts):''}${v.benchmark?.kernels?' · 实测算子：'+v.benchmark.kernels.join(', '):''}`;
+  $('v3Log').textContent=v.log||'';
+  if(v.cache?.constraint_policy)$('v3Paths').textContent+=` · 训练约束 ${v.cache.constraint_policy} · 负标签 ${v.cache.forbidden_tokens||0} · 官谱冲突豁免 ${v.cache.constraint_exemptions||0}`;
+  if(p.stage==='cache'){$('v3Speed').textContent=`${p.samples||0} 窗口`;$('v3Loss').textContent=`错 ${p.failures||0} / 排 ${p.excluded||0}`;$('v3Progress').textContent+=` · 切片问题详见缓存 issues.jsonl`;}
+}
+async function saveV3(e){e.preventDefault();const data={};for(const x of $('v3Form').elements){if(!x.name)continue;data[x.name]=x.type==='checkbox'?x.checked:x.type==='number'?Number(x.value):x.value}try{await post('/api/v3/config',data);v3Loaded=false;notify('V3 参数已保存');await refresh()}catch(e){notify(e.message,true)}}
+async function v3Action(action){if(['cache','both'].includes(action)&&!confirm('将读取官谱创建独立新缓存，不覆盖旧数据。'+(action==='both'?'切片完成后将自动开始训练。':'')+'确认？'))return;try{const r=await post('/api/v3/'+action);notify(r.message||'V3 任务已提交');await refresh()}catch(e){notify(e.message,true)}}
+for(const id of ['overview','control','training','model','settings']){$(id).hidden=true}
+document.querySelector('.topbar').after($('model-overview'));$('model-overview').after($('hardware'));document.title='MCT 0.4.3 Preview · 控制台';document.querySelector('h1').textContent='MCT 控制台';
+document.querySelectorAll('.nav a').forEach(a=>a.onclick=()=>{document.querySelectorAll('.nav a').forEach(x=>x.classList.remove('active'));a.classList.add('active')});document.querySelectorAll('#configForm input').forEach(x=>x.addEventListener('input',updateEffectiveBatch));window.addEventListener('resize',draw);selectEngine();refreshSystem();setInterval(refresh,2000);setInterval(refreshSystem,1000);
+</script>
+</body>
+</html>

@@ -1,0 +1,140 @@
+{
+  "date": "2026-10-28",
+  "status": "private-release-candidate",
+  "model": "V4 configuration planner baseline",
+  "parameters": 142705,
+  "only_included_checkpoint": "models/baseline/planner.pt",
+  "unit_tests": {
+    "passed": true,
+    "count": 191
+  },
+  "actual_host": {
+    "passed": true,
+    "python": "3.11.9",
+    "torch": "2.11.0+cu128",
+    "cuda_runtime": "12.8",
+    "actual_device": "cuda",
+    "actual_gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "capability": [
+      12,
+      0
+    ],
+    "policy": {
+      "torch": "2.11.0",
+      "cuda_wheel": "cu128",
+      "amp_allowed": true,
+      "fused_optimizer": true,
+      "tf32": true,
+      "capability": [
+        12,
+        0
+      ],
+      "legacy": false
+    },
+    "library_ready": true,
+    "checks": [
+      "baseline-forward-backward",
+      "baseline-checkpoint-load",
+      "independent-checker-400ms",
+      "audio-decode-and-80d-features",
+      "qt-qml-native-runtime"
+    ],
+    "qt": "6.11.2",
+    "pyside": "6.11.2",
+    "soundfile": "0.14.0",
+    "libsndfile": "1.2.2",
+    "librosa": "0.11.0",
+    "numpy": "2.4.6",
+    "cjk_font_available": true,
+    "full_song_quality_certified": false
+  },
+  "nvidia_policy_cases_tested": [
+    "5.2",
+    "6.1",
+    "7.0",
+    "7.5",
+    "8.6",
+    "8.9",
+    "12.0"
+  ],
+  "m40_hardware_tested": false,
+  "clean_environment_install_tested": false,
+  "dependency_resolution_dry_run_passed": true,
+  "full_qml_loaded": true,
+  "baseline_full_song": {
+    "passed": true,
+    "baseline_only": true,
+    "transformer_loaded": false,
+    "provided_sections": true,
+    "database_group_and_sample_equivalence": true,
+    "removed_training_columns": true,
+    "seconds": 144.8590000000113,
+    "attempts": 16,
+    "metrics": {
+      "vector": [
+        0.8194951243521452,
+        0.9767422176315622,
+        0.10200927357032458,
+        0.06027820710973725,
+        0.017001545595054096,
+        0.30443548387096775,
+        0.0,
+        0.0,
+        0.013910355486862442,
+        0.2425531914893617,
+        0.3170212765957447,
+        0.1797979797979798,
+        1.5085333799091396,
+        2.9935669701662944,
+        0.0,
+        2.0
+      ],
+      "attacks": 496,
+      "objects": 647,
+      "slides": 66,
+      "holds": 39,
+      "touches": 11,
+      "each": 151,
+      "longest_ring": 3,
+      "keys": {
+        "6": 82,
+        "5": 97,
+        "7": 77,
+        "4": 70,
+        "3": 81,
+        "1": 76,
+        "8": 73,
+        "2": 80
+      },
+      "tail_beats": 0.0
+    },
+    "final_gate": {
+      "passed": true,
+      "playability": "passed",
+      "failure_kind": null,
+      "syntax": "v3-validated",
+      "text_format": "musical-bars-utf8-v1",
+      "format_preserved_notes_and_timing": true,
+      "content_sha256": "d1984071634f45a90b5b822b99a81f052b7ad1c47e81db07b7cebbf97969d295",
+      "static_count": 0,
+      "dynamic_count": 0,
+      "parse_errors": 0,
+      "static_types": {},
+      "dynamic_types": {},
+      "safety_policy": {
+        "policy": "maimuri-mct041-collision-overlay-x2",
+        "collision_ms": 400.0,
+        "overlay_ms": 66.66666666666667,
+        "multi_touch": "dynamic hand_count > 2; unchanged physical model"
+      },
+      "policy": "MaiMuriDX strict: zero static/dynamic findings; not a guarantee of playability"
+    }
+  },
+  "ci_workflow_executed": false,
+  "limitations": [
+    "One real host GPU only; policy cases are not GPU hardware tests",
+    "Full-song run used supplied section labels",
+    "Inference library contains reference chart fragments, no training audio features",
+    "Private GitHub upload needs repository access"
+  ]
+}

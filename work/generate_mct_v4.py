@@ -1,0 +1,911 @@
+"""MCT 0.4.3 semantic hybrid generation; never downgrade slides to tap repairs."""
+from __future__ import annotations
+import argparse
+from collections import Counter
+from fractions import Fraction as F
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import time
+
+import numpy as np
+import torch
+import utf8_runtime
+from chart_schema_v2 import field, read_text
+from chart_schema_v3 import parse_chart
+from dataset_v2 import extract_audio, SR, HOP
+from mct_v4_core import (SCHEMA, VERSION, adapt_object, atomic_json, audio_context, metrics, risk_features,
+                         occupied_end, phrase_events, render_chart, section_hypotheses,
+                         audio_grid_supported,audio_row_grid_supported,audio_chart_grid_supported,last_active_audio_seconds)
+from mct_v4_model import PhrasePlanner
+from mct_v4_risks import POLICY, validation_gate
+from quality_gate import publish_candidate
+from difficulty_v041 import envelope, within
+
+
+class Composer:
+    def __init__(self, checkpoint, level, difficulty, seed, transformer_checkpoint=None, chart_type='dx', device='auto'):
+        checkpoint=Path(checkpoint).resolve()
+        ck=torch.load(checkpoint,map_location='cpu',weights_only=True)
+        if ck.get('schema')!=SCHEMA:
+            raise ValueError('必须使用独立 0.4.0 规划器权重，不能加载 V3/V2 权重')
+        if device=='cuda' and not torch.cuda.is_available():
+            raise RuntimeError('请求使用 CUDA，但当前进程检测不到可用 GPU')
+        self.device=torch.device('cpu' if device=='cpu' else ('cuda' if torch.cuda.is_available() else 'cpu'))
+        if self.device.type=='cuda':torch.set_float32_matmul_precision('high')
+        self.model=PhrasePlanner().to(self.device).eval();self.model.load_state_dict(ck['model'])
+        self.risk_validation=validation_gate(ck.get('evaluation',{}))
+        if not self.risk_validation['accepted']:
+            raise ValueError('该规划器的无理规则未通过歌曲隔离验证，拒绝用于 V4 生成；请重新训练')
+        # Old critic labels are not the new strict policy. Keep legacy export
+        # usable through the real checker, but never score with a stale critic.
+        self.risk_weight=2. if ck.get('risk_policy')==POLICY else 0.
+        from generation_permits import sha256
+        self.provenance={'checkpoint':str(checkpoint),'sha256':sha256(checkpoint),
+                         'risk_policy':ck.get('risk_policy'),'evaluation':self.risk_validation}
+        self.xm=ck['x_mean'].numpy();self.xs=ck['x_std'].numpy()
+        self.ym=ck['y_mean'].numpy();self.ys=ck['y_std'].numpy()
+        for name,array,size in [('x_mean',self.xm,246),('x_std',self.xs,246),('y_mean',self.ym,16),('y_std',self.ys,16)]:
+            if array.shape!=(size,) or not np.isfinite(array).all() or ('std' in name and np.any(array<=0)):
+                raise ValueError('检查点归一化参数损坏：'+name)
+        if not all(torch.isfinite(p).all().item() for p in self.model.parameters()):raise ValueError('检查点权重含 NaN/Inf')
+        self.level=level;self.difficulty=difficulty;self.chart_type=chart_type;self.random=np.random.default_rng(seed)
+        self.bank=Path(ck['bank']);self.manifest=json.loads((self.bank/'manifest.json').read_text(encoding='utf-8'))
+        if self.manifest.get('bank_schema')!=2:
+            if chart_type!='dx':raise ValueError('旧配置库未隔离标准/DX；标准谱必须重建 V2 配置库')
+            self.legacy_bank=True
+        else:self.legacy_bank=False
+        db=sqlite3.connect((self.bank/'phrases.sqlite').resolve().as_uri()+'?mode=ro',uri=True)
+        columns={r[1] for r in db.execute('PRAGMA table_info(phrases)')}
+        if 'chart_type' in columns:
+            raw=db.execute("SELECT id,song,level,bpm,beats,entry_clear,motif,events,y FROM phrases WHERE split='train' AND chart_type=? AND difficulty=? AND beats=8 AND entry_clear=1 AND ABS(level-?)<=.400001",(chart_type,difficulty,level)).fetchall()
+        else:
+            raw=db.execute("SELECT id,song,level,bpm,beats,entry_clear,motif,events,y FROM phrases WHERE split='train' AND difficulty=? AND beats=8 AND entry_clear=1 AND ABS(level-?)<=.400001",(difficulty,level)).fetchall()
+        chart_rows=db.execute("SELECT metrics FROM charts WHERE split='train' AND chart_type=? AND difficulty=? AND ABS(level-?)<=.400001",(chart_type,difficulty,level)).fetchall() if 'chart_type' in columns else []
+        db.close()
+        self.transformer = TransformerProfile(transformer_checkpoint,chart_type,difficulty,level,self.device) if transformer_checkpoint else None
+        self.rows=[dict(id=r[0],song=r[1],level=r[2],bpm=r[3],beats=r[4],entry_clear=bool(r[5]),
+                        motif=r[6],events=json.loads(r[7]),y=np.frombuffer(r[8],np.float32)) for r in raw]
+        for row in self.rows:row['stats']=metrics(row['events'],row['beats'])
+        from reference_context_v4 import REFERENCE_POLICY
+        if self.transformer and self.transformer.model.reference_policy==REFERENCE_POLICY:
+            from community_phrases_v4 import phrases_from_references
+            supplemental,exclusions=phrases_from_references(self.transformer.model.references)
+            self.rows.extend(supplemental)
+            self.transformer.provenance.update(community_configuration_phrases=len(supplemental),
+                                              community_phrase_exclusions=exclusions)
+        if len(self.rows)<16:
+            raise ValueError('目标等级附近训练配置不足 16 段；请补充对应等级素材或调整目标等级')
+        self.strain_limits=envelope(self.rows)
+        # Whole-chart envelope must use the same constant/type/difficulty
+        # filter, not the old ±0.75 mixed difficulty bands.
+        if chart_rows:
+            summaries=[json.loads(r[0]) for r in chart_rows]
+            values=np.asarray([r['vector'] for r in summaries])
+            exact=dict(count=len(summaries),q05=np.quantile(values,.05,axis=0).tolist(),
+                       q95=np.quantile(values,.95,axis=0).tolist(),
+                       ring_p99=float(np.quantile([r['longest_ring'] for r in summaries],.99)))
+            self.manifest={**self.manifest,'bands_by_type':{**self.manifest.get('bands_by_type',{}),chart_type:{str(level):exact}}}
+        bands=self.manifest.get('bands_by_type',{}).get(chart_type,self.manifest.get('bands',{}))
+        self.band=bands[min(bands,key=lambda k:abs(float(k)-level))] if bands else None
+        self.y=np.stack([r['y'] for r in self.rows])
+        if not np.isfinite(self.y).all():raise ValueError('配置库包含非有限特征，请检查数据；不会继续输出损坏谱面')
+        self.rm=ck['risk_mean'].numpy();self.rs=ck['risk_std'].numpy()
+        self.risk_limit=float(torch.sigmoid(torch.tensor(ck['evaluation']['risk_threshold'])))
+        self.transition_cache={}
+        self.tempo_fallbacks=Counter()
+        rf=np.stack([risk_features(r['events'],r['beats']) for r in self.rows])
+        with torch.inference_mode():
+            self.risks=self.model.risk(torch.tensor((rf-self.rm)/self.rs,device=self.device)).sigmoid().flatten().cpu().numpy()
+
+    def transition_risk(self,previous,row):
+        if not self.risk_weight:return 0.
+        key=(previous['id'],row['id'])
+        if key not in self.transition_cache:
+            shift=F(str(previous['beats']))
+            joined=list(previous['events'])+[{**e,'beat':str(F(e['beat'])+shift)} for e in row['events']]
+            feature=risk_features(joined,shift+F(str(row['beats'])))
+            with torch.inference_mode():
+                value=self.model.risk(torch.tensor(((feature-self.rm)/self.rs)[None],device=self.device)).sigmoid().item()
+            self.transition_cache[key]=value
+        return self.transition_cache[key]
+
+    def target(self, audio, start, end, bpm):
+        x=audio_context(audio,start,end,len(audio)*HOP/SR,self.level,self.difficulty,bpm,self.chart_type)
+        with torch.inference_mode():
+            target=self.model(torch.tensor(((x-self.xm)/self.xs)[None],device=self.device))[0].cpu().numpy()*self.ys+self.ym
+        # The phrase planner supplies the complete official-configuration
+        # feature space.  The event Transformer contributes its learned
+        # whole-song/bar plan instead of being allowed to free-write syntax.
+        return self.transformer.blend(target,start,end,bpm) if self.transformer else target
+
+
+class TransformerProfile:
+    """Map the trained V4 bar-plan head into the official phrase-bank space."""
+    def __init__(self,checkpoint,chart_type,difficulty,level,device):
+        from generate_context_v4 import load_model
+        self.model,self.provenance=load_model(checkpoint,chart_type,difficulty,level,device)
+        self.device=device;self.level=level;self.difficulty=difficulty
+        self.plan=None;self.offset=0.;self.bpm=120.;self.bar_intervals=None
+
+    def prepare(self,audio,bpm,offset,structure_segments,source_cells=None):
+        from chart_schema_v2 import metadata_vector
+        from dataset_v2 import global_audio_plan
+        from generate_syntax_v3 import audio_bar_features
+        from context_transformer_v4 import ContextChartTransformer043
+        multiscale=isinstance(self.model,ContextChartTransformer043)
+        if source_cells is not None:
+            from musical_structure import summarize
+            data=summarize(source_cells,audio,SR,HOP,structure_segments,multiscale=multiscale)
+            bars=data['bar_audio'];roles=data['section_roles']
+            from local_audio_plan_v4 import chart_bar_intervals
+            self.bar_intervals=chart_bar_intervals(source_cells)
+        else:
+            bars=audio_bar_features(audio,bpm,offset,multiscale)
+            from structure_analyzer_v041 import align
+            roles=align(structure_segments,[(offset+i*4*60/bpm,offset+(i+1)*4*60/bpm) for i in range(len(bars))])
+            self.bar_intervals=None
+        self.model.set_section_roles(roles)
+        duration=len(audio)*HOP/SR
+        intervals=self.bar_intervals or [(offset+i*4*60/bpm,offset+(i+1)*4*60/bpm) for i in range(len(bars))]
+        from local_audio_plan_v4 import local_plan_windows
+        windows=local_plan_windows(intervals,duration)
+        common=dict(global_audio=torch.tensor(global_audio_plan(audio)[None],device=self.device),
+                    bar_audio=torch.tensor(bars[None],device=self.device),
+                    bar_lengths=torch.tensor([len(bars)],device=self.device))
+        self.model.reference_identity=hashlib.sha256(np.ascontiguousarray(audio).tobytes()).hexdigest()
+        selected=[]
+        assembled=np.zeros((len(bars),12),np.float32)
+        amp=torch.autocast('cuda',dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if self.device.type=='cuda' and torch.cuda.get_device_capability()[0]>=7 else __import__('contextlib').nullcontext()
+        with torch.inference_mode(),amp:
+            for number,(start,end,indices) in enumerate(windows,1):
+                local_bpm=bpm
+                if source_cells:
+                    eligible=[c for c in source_cells if float(F(c['start']))<=start]
+                    local_bpm=float((eligible[-1] if eligible else source_cells[0])['bpm'])
+                left=max(0,int((start-2)*SR/HOP));right=min(len(audio),int((end+2)*SR/HOP)+1)
+                sample=audio[left:right]
+                if len(sample)<4:raise ValueError('局部音频规划窗口不足，检查音频与偏移')
+                self.model.set_phrase_context(dict(start=str(start),bpm=local_bpm),[])
+                _,_,plan,_=self.model.encode_context(**common,
+                    audio=torch.tensor(sample[None],device=self.device),
+                    audio_lengths=torch.tensor([len(sample)],device=self.device),
+                    metadata=torch.tensor([metadata_vector(dict(bpm=local_bpm,level=self.level,difficulty=self.difficulty),start/duration)],device=self.device))
+                assembled[indices]=plan[0,indices].float().cpu().numpy()
+                selected.append(dict(start=start,end=end,bars=indices,reference=getattr(self.model,'last_reference',None)))
+                print(json.dumps(dict(stage='transformer_local_plan',window=number,windows=len(windows),start=start,end=end),ensure_ascii=False),flush=True)
+        if not np.isfinite(assembled).all():raise ValueError('Transformer 音频规划包含非有限结果')
+        self.plan=assembled;self.song_mean=self.plan.mean(0)
+        self.provenance.update(audio_planning='time-aligned-local-windows-v1',local_plan_windows=selected)
+        self.offset=float(offset);self.bpm=float(bpm)
+
+    def blend(self,base,start,end,bpm):
+        if self.plan is None:return base
+        if self.bar_intervals is not None:
+            indices=[i for i,(a,b) in enumerate(self.bar_intervals) if a<end and b>start]
+            p=self.plan[indices].mean(0) if indices else self.plan[-1]
+        else:
+            left=max(0,int(((start-self.offset)*self.bpm/60)//4));right=max(left+1,math.ceil((end-self.offset)*self.bpm/60/4))
+            p=self.plan[left:min(len(self.plan),right)].mean(0) if left<len(self.plan) else self.plan[-1]
+        def translate(plan):
+            event=max(.001,math.expm1(float(plan[0])));objects=max(.001,math.expm1(float(plan[1])));ratio=event/objects
+            mapped=base.copy();mapped[:5]=plan[:5];mapped[5]=plan[11]
+            mapped[6]=float(plan[5])*ratio;mapped[7]=math.expm1(float(plan[6]))*ratio
+            mapped[8]=plan[9];mapped[9]=plan[7];mapped[10]=plan[8]
+            return mapped
+        mapped=translate(p);mean=translate(self.song_mean)
+        from plan_context_policy import AUDIO_PLAN_CONTEXT
+        if getattr(getattr(self,'model',None),'plan_context_policy',None)==AUDIO_PLAN_CONTEXT:
+            # Learned fields are authoritative for newly trained models.
+            # Do not mix 55% of the old MLP back into an adapted Transformer.
+            result=mapped
+            result[:2]=np.maximum(result[:2],0)
+            result[2:7]=np.clip(result[2:7],0,1)
+            result[8:11]=np.clip(result[8:11],0,1)
+            return result
+        result=.55*base+.45*mapped
+        # Preserve the model's learned within-song rises and releases instead
+        # of averaging every phrase back toward the same retrieval baseline.
+        # This is role-neutral: a quiet chorus stays quiet if that is what the
+        # trained audio/official plan predicts.
+        result[:11]+=.2*(mapped[:11]-mean[:11])
+        result[:2]=np.maximum(result[:2],0)
+        result[2:6]=np.clip(result[2:6],0,1)
+        result[8:11]=np.clip(result[8:11],0,1)
+        return result
+
+    def shortlist(self,audio,start,end,bpm,*,count=None,banned=(),limit=24,audio_end=False,source_beats=None,
+                  note_end_seconds=None):
+        target=self.target(audio,start,end,bpm)
+        # Element-family balance is part of the configuration, not cosmetic
+        # post-processing.  In particular, weak weights here allowed a DX
+        # target with 5--8% touch notes to retrieve almost touch-free phrases.
+        # Give the musically visible families enough influence while still
+        # retrieving complete official configurations.
+        weights=np.array([1.5,1.5,4,4,40,3,2,2,10,.75,.75,1,.5,.5,.5,.5])
+        from plan_context_policy import AUDIO_PLAN_CONTEXT
+        if self.transformer and getattr(self.transformer.model,'plan_context_policy',None)==AUDIO_PLAN_CONTEXT:
+            # The plan head has no ring/entropy/tail/max-simultaneous outputs.
+            # Enforce those via real geometry/quality constraints, not stale
+            # MLP values pretending to be predictions of the new model.
+            weights[11:]=0
+        distance=np.mean(np.square((self.y-target)/self.ys)*weights,axis=1)
+        distance+=np.array([abs(row['level']-self.level)*1.5 for row in self.rows])
+        # Cross-tempo official phrases remain available, but nearby source BPM
+        # wins when musical/configuration fit is otherwise comparable.
+        distance+=np.array([2.*abs(math.log2(max(1.,row['bpm'])/max(1.,bpm))) for row in self.rows])
+        distance+=self.risks*self.risk_weight  # Unreliable held-out critic cannot bias ranking.
+        available_beats=max(0.,(min(end,note_end_seconds)-start)*bpm/60) if note_end_seconds is not None else max(0.,(end-start)*bpm/60)
+        allowed=[i for i,r in enumerate(self.rows) if r['id'] not in banned and (count is None or len(r['events'])==count)
+                 and within(r,bpm,self.strain_limits,source_beats)
+                 and (source_beats is not None or audio_row_grid_supported(r))
+                 and (not (audio_end or note_end_seconds is not None) or
+                      float(occupied_end(r['events']))<=available_beats+1e-7)]
+        if not allowed:raise ValueError(f'没有可衔接的完整配置（采音数 {count}）；不使用单点兜底')
+        had_far=any(abs(math.log2(max(1.,self.rows[i]['bpm'])/max(1.,bpm)))>math.log2(1.3) for i in allowed)
+        near=tempo_compatible_candidates(self.rows,allowed,bpm,required_families(self),minimum=min(8,len(allowed)))
+        if not near:raise ValueError(f'BPM {bpm:g} 附近没有兼容的完整官谱配置；拒绝跨极端速度硬套')
+        if len(near)<len(allowed):allowed=near
+        elif had_far:self.tempo_fallbacks[round(float(bpm))]+=1
+        if source_beats is not None:
+            # Same event count is NOT a rhythmic match. Penalise interval and
+            # phase mismatch before choosing geometry for a fixed source grid.
+            target_beats=np.asarray(source_beats)
+            for i in allowed:
+                candidate_beats=np.array([float(F(e['beat'])) for e in self.rows[i]['events']])
+                distance[i]+=16*float(np.mean(np.abs(candidate_beats-target_beats)))
+        ordered=sorted(allowed,key=lambda i:distance[i])
+        chosen=ordered[:max(limit*4,96)]
+        # Keep whole sparse phrases available for budget correction; never
+        # achieve a lower level by deleting individual objects after selection.
+        sparse=sorted(ordered,key=lambda i:self.rows[i]['stats']['objects'])
+        chosen.extend(sparse[:max(8,limit//2)])
+        # A nearest-neighbour prefix can collapse to all-Tap at BASIC/ADVANCED
+        # even though the official bank contains suitable minority elements.
+        # Reserve a small number of complete official phrases for every family
+        # required by the target-level envelope; this changes no donor geometry.
+        required=required_families(self)
+        for family,_ in required:
+            family_rows=[i for i in ordered if family_count(self.rows[i],family)>0]
+            chosen.extend(family_rows[:max(4,limit//4)])
+        chosen=list(dict.fromkeys(chosen))
+        rhythm=phrase_rhythm_profile(audio,start,end) if source_beats is None else None
+        ranked=[]
+        for i in chosen:
+            row=self.rows[i]
+            # In Audio mode the attack *pattern* must follow this song, not
+            # merely have the right count and overall note-family histogram.
+            # Fit has a source-locked grid, so this term cannot change it.
+            score=float(distance[i])+phrase_rhythm_cost(rhythm,row)
+            ranked.append((score,row))
+        ranked=sorted(ranked,key=lambda v:v[0])
+        from chart_geometry_v4 import expand_choices
+        return expand_choices(select_diverse_candidates(ranked,required,limit),start,banned),target
+
+# shortlist operates on Composer state.  Keep TransformerProfile focused on
+# translating the plan head; assigning explicitly also prevents an accidental
+# class-boundary indentation from silently removing the generation path.
+Composer.shortlist = TransformerProfile.shortlist
+del TransformerProfile.shortlist
+
+
+def endpoints(row):
+    def key(event):
+        return [int(t[0]) for t in event['objects'] if t[0] in '12345678']
+    return key(row['events'][0]),key(row['events'][-1])
+
+
+def slide_heads(row):
+    return sum(any(s in t for s in ('-','<','>','p','q','s','z','w','v','V')) for e in row['events'] for t in e['objects']) if row else 0
+
+
+FAMILY_FIELDS=(('slides',2),('holds',3),('touches',4),('each',5),('breaks',8))
+
+
+def phrase_rhythm_profile(audio,start,end,bins=32):
+    """Local onset accents on a fixed eight-beat phrase, independent of gain."""
+    if end<=start or len(audio)==0:return None
+    onset=np.expm1(np.maximum(audio[:,76],0))
+    values=np.zeros(bins,dtype=np.float32)
+    for slot in range(bins):
+        when=start+slot*(end-start)/bins
+        frame=round(when*SR/HOP)
+        left=max(0,frame-2);right=min(len(onset),frame+3)
+        if right>left:values[slot]=float(onset[left:right].max())
+    floor=float(np.quantile(values,.2));ceiling=float(np.quantile(values,.9))
+    if ceiling-floor<1e-5:return None
+    return np.clip((values-floor)/(ceiling-floor),0,1)
+
+
+def phrase_rhythm_cost(profile,row):
+    """Penalize missed accents and attacks placed away from song accents."""
+    if profile is None or not row['events']:return 0.
+    slots={min(len(profile)-1,max(0,round(float(F(event['beat']))/8*len(profile))))
+           for event in row['events']}
+    attacks=float(np.mean([profile[slot] for slot in slots]))
+    strong=np.flatnonzero(profile>=max(.55,float(np.quantile(profile,.8))))
+    coverage=float(np.mean([any(min(abs(slot-peak),len(profile)-abs(slot-peak))<=1
+                                for slot in slots) for peak in strong])) if len(strong) else 1.
+    return 2.5*(1.-attacks)+1.5*(1.-coverage)
+
+
+def phrase_repeat_cost(path,row):
+    """Soft novelty: retain a donor when necessary, but avoid a whole song of copies."""
+    occurrences=sum(previous is not None and previous['id']==row['id'] for previous in path)
+    return 2.*occurrences*occurrences
+
+
+def retrieval_diversity(path):
+    """Expose donor repetition separately from the model's training loss."""
+    rows=[row for row in path if row]
+    if not rows:return dict(phrases=0,unique_donors=0,unique_motifs=0,max_donor_reuse=0)
+    donor_counts=Counter(row['id'] for row in rows)
+    return dict(phrases=len(rows),unique_donors=len(donor_counts),
+                unique_motifs=len({row['motif'] for row in rows}),
+                max_donor_reuse=max(donor_counts.values()),
+                adjacent_same_motif=sum(a['motif']==b['motif'] for a,b in zip(rows,rows[1:])))
+
+
+def family_count(row,family):
+    if family=='breaks':
+        return sum('b' in text for event in row['events'] for text in event['objects'])
+    return int(row['stats'][family])
+
+
+def required_families(composer):
+    if not composer.band:return []
+    return [(family,index) for family,index in FAMILY_FIELDS
+            if not (family=='touches' and composer.chart_type!='dx')
+            and composer.band['q05'][index]>0]
+
+
+def tempo_compatible_candidates(rows,indices,bpm,required=(),minimum=8):
+    """Prefer an actual nearby-tempo official pool, preserving family coverage.
+
+    Widen only if the verified bank is too sparse; downstream tempo and strain
+    penalties still apply and the caller records that fallback explicitly.
+    """
+    def pool(ratio):
+        return [i for i in indices if abs(math.log2(max(1.,rows[i]['bpm'])/max(1.,bpm)))<=math.log2(ratio)]
+    def covers(items):
+        return all(any(family_count(rows[i],family)>0 for i in items) for family,_ in required)
+    near=pool(1.3)
+    if len(near)>=minimum and covers(near):return near
+    # Limited data may need a wider donor pool, but never silently retrieve
+    # a half/double-tempo geometry merely because its aggregate vector fits.
+    wider=pool(1.5)
+    return wider if wider and covers(wider) else []
+
+
+def profile_floor_deficits(path,composer):
+    rows=[row for row in path if row]
+    objects=sum(row['stats']['objects'] for row in rows)
+    attacks=sum(row['stats']['attacks'] for row in rows)
+    deficits={}
+    for family,index in required_families(composer):
+        denominator=attacks if family=='each' else objects
+        # The final quality gate permits one-object rounding slack for shares.
+        slack=0 if family=='each' else 1
+        missing=composer.band['q05'][index]*denominator-sum(family_count(row,family) for row in rows)-slack
+        if missing>1e-9:deficits[family]=missing
+    return deficits
+
+
+def select_diverse_candidates(ranked,required,limit):
+    selected=[]
+    for family,_ in required:
+        selected.extend([item for item in ranked if family_count(item[1],family)>0][:3])
+    selected.extend(sorted((item for item in ranked if 'objects' in item[1]['stats']),
+                           key=lambda item:item[1]['stats']['objects'])[:3])
+    selected.extend(ranked)
+    unique=[];seen=set()
+    for item in selected:
+        if item[1]['id'] in seen:continue
+        seen.add(item[1]['id']);unique.append(item)
+        if len(unique)>=limit:break
+    return sorted(unique,key=lambda value:value[0])
+
+
+def configuration_transition_cost(previous,row,previous_target,target,scale):
+    """Compare a donor-to-donor change with the audio-conditioned target change.
+
+    A quiet verse to expressive chorus may require a *change* in density or
+    element mix; two individually close phrases can still have the wrong arc.
+    Keep this a soft ranking cost so verified playability remains dominant.
+    """
+    fields=(0,1,2,3,4,5,8)
+    actual=np.asarray(row['y'])[list(fields)]-np.asarray(previous['y'])[list(fields)]
+    desired=np.asarray(target)[list(fields)]-np.asarray(previous_target)[list(fields)]
+    units=np.maximum(np.asarray(scale)[list(fields)],.05)
+    return float(np.minimum(np.abs(actual-desired)/units,3).mean())
+
+
+def fit_future_cost(row,target,next_choices,next_target,scale):
+    """Look one source-locked phrase ahead without reading target notes.
+
+    The next shortlist has already been constrained to the source attack grid.
+    Its best compatible continuation informs the current choice; final joins
+    still go through the full transition critic and whole-chart audit.
+    """
+    if not next_choices:return 0.
+    tail=endpoints(row)[1]
+    costs=[]
+    for local,next_row in next_choices:
+        transition=configuration_transition_cost(row,next_row,target,next_target,scale)
+        head=endpoints(next_row)[0]
+        motion=(sum(min(min((a-b)%8,(b-a)%8) for b in tail) for a in head)/len(head)
+                if tail and head else 0.)
+        costs.append(.25*transition+.12*motion+.08*min(local,10.))
+    return min(costs)
+
+
+def prune_beam(states,composer,width=12):
+    """Keep good paths plus evidence-carrying paths for minority families."""
+    ordered=sorted(states,key=lambda state:state[0])
+    selected=ordered[:max(1,width-len(required_families(composer)))]
+    for family,index in required_families(composer):
+        target=composer.band['q05'][index]
+        def family_key(state):
+            rows=[row for row in state[1] if row]
+            objects=sum(row['stats']['objects'] for row in rows)
+            attacks=sum(row['stats']['attacks'] for row in rows)
+            denominator=attacks if family=='each' else objects
+            share=sum(family_count(row,family) for row in rows)/max(1,denominator)
+            return max(0.,target-share),state[0]
+        if ordered:selected.append(min(ordered,key=family_key))
+    if ordered:
+        selected.append(min(ordered,key=lambda state:(sum(v*v for v in profile_floor_deficits(state[1],composer).values()),state[0])))
+    unique=[];seen=set()
+    for state in selected:
+        signature=tuple(row['id'] if row else None for row in state[1])
+        if signature in seen:continue
+        seen.add(signature);unique.append(state)
+    return sorted(unique,key=lambda state:state[0])[:width]
+
+
+def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_slides=None):
+    # Beam states carry donor history and tail occupancy across phrase edges.
+    beam=[(0.,[],Counter(),Counter())];targets=[]
+    prepared={}
+    for index,segment in enumerate(segments):
+        if 'source_events' in segment and segment['source_events'] and not (locked and index in locked):
+            prepared[index]=composer.shortlist(audio,segment['start_seconds'],segment['end_seconds'],segment['bpm'],
+                count=len(segment['source_events']),banned=banned.get(index,set()),
+                source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']])
+    if prepared and hasattr(composer,'fit_audit_source'):
+        screen_fit_choices(composer,segments,prepared,banned)
+    # A Fit source supplies attack grids on both sides of each phrase.  Build
+    # the future candidate/target view before forward beam search so the
+    # current phrase is not selected in isolation from its continuation.
+    future={}
+    if prepared:
+        for index in prepared:
+            following=next((j for j in range(index+1,len(segments)) if j in prepared),None)
+            if following is not None:future[index]=prepared[following]
+    for index,segment in enumerate(segments):
+        count=len(segment['source_events']) if 'source_events' in segment else None
+        if segment.get('silence') or count==0:
+            for _,path,_,_ in beam:path.append(None)
+            targets.append(None);continue
+        if locked and index in locked:
+            choices=[(0.,locked[index])]
+            target=composer.target(audio,segment['start_seconds'],segment['end_seconds'],segment['bpm'])
+        elif index in prepared:
+            choices,target=prepared[index]
+        else:
+            choices,target=composer.shortlist(audio,segment['start_seconds'],segment['end_seconds'],segment['bpm'],
+                                              count=count,banned=banned.get(index,set()),
+                                              audio_end='source_events' not in segment and index==len(segments)-1,
+                                              note_end_seconds=segment.get('note_end_seconds'),
+                                              source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']] if 'source_events' in segment else None)
+        targets.append(target.tolist());next_beam=[]
+        for score,path,used,songs in beam:
+            previous_index=next((j for j in range(len(path)-1,-1,-1) if path[j] is not None),None)
+            previous=path[previous_index] if previous_index is not None else None
+            for local,row in choices:
+                mirrored=bool(row.get('geometry',{}).get('mirror'))
+                if mirrored:
+                    mirror_count=sum(bool(r and r.get('geometry',{}).get('mirror')) for r in path)
+                    active_count=sum(not s.get('silence') and s.get('source_events',True)!=[] for s in segments)
+                    if mirror_count>=int(active_count*.35):continue
+                    if previous and previous.get('geometry',{}).get('mirror'):continue
+                if previous and count is None:
+                    gap=(F(str(segment['begin_beat']))+F(row['events'][0]['beat'])
+                         -F(str(segments[previous_index]['begin_beat']))-F(previous['events'][-1]['beat']))
+                    if not audio_grid_supported(gap):continue
+                cost=score+local+.5*used[row['motif']]+.1*songs[row['song']]
+                cost+=phrase_repeat_cost(path,row)
+                if index in future:
+                    next_choices,next_target=future[index]
+                    cost+=fit_future_cost(row,target,next_choices,next_target,composer.ys)
+                if reference_slides:
+                    # Preserve composition during repair, not merely reject a
+                    # depleted chart after searching all its phrases.
+                    expected=math.ceil(sum(reference_slides[:index+1])*.75)
+                    actual=sum(slide_heads(r) for r in path)+slide_heads(row)
+                    cost+=2.*max(0,expected-actual)
+                if previous:
+                    transition=composer.transition_risk(previous,row)
+                    # The checker-supervised head sees the concatenated timing,
+                    # including slide/hold occupation across this boundary.
+                    # Strongly demote, rather than silently repair, unsafe joins.
+                    cost+=12*transition
+                    incoming,outgoing=endpoints(row)[0],endpoints(previous)[1]
+                    if incoming and outgoing:
+                        motion=sum(min(min((a-b)%8,(b-a)%8) for b in outgoing) for a in incoming)/len(incoming)
+                        cost+=.12*motion
+                    cost+=max(0,float(previous['y'][-2]))*.6
+                    if row['motif']==previous['motif']:cost+=2
+                    if previous_index is not None and targets[previous_index] is not None:
+                        cost+=.25*configuration_transition_cost(previous,row,targets[previous_index],target,composer.ys)
+                if composer.band:
+                    prefix=[r for r in path+[row] if r]
+                    objects=sum(r['stats']['objects'] for r in prefix)
+                    attacks=sum(r['stats']['attacks'] for r in prefix)
+                    # Song-level upper budgets, not a uniform per-phrase cap:
+                    # chorus peaks remain possible by saving budget elsewhere.
+                    total_beats=sum(max(0,(s['end_seconds']-s['start_seconds'])*s['bpm']/60) for s in segments)
+                    for field,value in ((0,attacks),(1,objects)):
+                        maximum=math.expm1(composer.band['q95'][field])*total_beats
+                        cost+=4*max(0,value-maximum)**2
+                    # Maintain a running official-profile floor. This prevents
+                    # the safety scorer from winning by selecting nearly empty
+                    # Touch/Break/Hold phrases throughout the song.
+                    deficits=profile_floor_deficits(prefix,composer)
+                    # q05 is a whole-song acceptance floor. Dividing this
+                    # penalty by prefix length made it *weaker* near the end,
+                    # exactly when a missing minority family must be recovered.
+                    for family,deficit in deficits.items():
+                        cost+=(1.5 if family=='each' else 3.)*deficit**2
+                repeat=segment.get('repeated_from')
+                if repeat is not None and repeat<len(path) and path[repeat]:
+                    # Repeated musical section should recall a configuration
+                    # family, not copy the entire chart or force identical keys.
+                    cost+=.25*float(np.mean(np.abs(row['y'][:9]-path[repeat]['y'][:9])/composer.ys[:9]))
+                if attempt>1:cost+=float(composer.random.uniform(0,.25))
+                u=used.copy();u[row['motif']]+=1;s=songs.copy();s[row['song']]+=1
+                next_beam.append((cost,path+[row],u,s))
+        if not next_beam:raise ValueError(f'片段 {index+1} 没有符合 4/8/12/16/24 分网格与前段衔接的完整配置')
+        beam=prune_beam(next_beam,composer,width=16)
+    feasible=[state for state in beam if not profile_floor_deficits(state[1],composer)]
+    return (feasible[0] if feasible else beam[0])[1],targets
+
+
+def fit_segments(source,difficulty,audio):
+    cells=parse_chart(source,difficulty);total=F(cells[-1]['end_beat']);segments=[]
+    for begin in range(0,math.ceil(float(total)),8):
+        group=[c for c in cells if begin<=F(c['beat'])<begin+8]
+        if not group:continue
+        segments.append(dict(start_seconds=float(F(group[0]['start'])),end_seconds=float(F(group[-1]['end'])),
+                             bpm=group[0]['bpm'],begin_beat=begin,cells=group,
+                             source_events=[c for c in group if c['objects']]))
+    return segments
+
+
+def render_fit(source,difficulty,segments,path,level,offset):
+    # Reuse source controls byte-for-byte: changes of BPM and every empty cell
+    # remain on the same timeline. Only whole EACH groups are substituted.
+    rendered=[]
+    for segment,row in zip(segments,path):
+        event=0
+        for cell in segment['cells']:
+            if cell['objects']:
+                content='/'.join(adapt_object(t,row['events'][event]['bpm'],cell['bpm']) for t in row['events'][event]['objects'])+','
+                prefix=re.match(r'^(?:(?:\([^)]*\)|\{[^}]*\}))*',cell['text'])[0]
+                rendered.append(prefix+content);event+=1
+            else:rendered.append(cell['text'])
+    from generate_syntax_v3 import apply_fit_metadata, set_maidata_field
+    source=apply_fit_metadata(source,difficulty,level,offset)
+    source=set_maidata_field(source,f'des_{difficulty}',f'MCT {VERSION} Fit - review required')
+    body=segments[0]['cells'][0]['controls']+''.join(rendered)+'E\n'
+    return re.sub(rf'(?ms)(^&inote_{difficulty}=)([^&]*)(?=^&|\Z)',lambda m:m[1]+body,source,count=1)
+
+
+def screen_fit_choices(composer,segments,prepared,banned):
+    """Check donor geometry AFTER mapping onto the real source attack grid.
+
+    Local passes never replace final whole-song checks across phrase edges.
+    Cache by source segment/donor within this generation job only.
+    """
+    cache=composer.fit_audit_cache; root=composer.fit_audit_root
+    root.mkdir(parents=True,exist_ok=True);jobs=[];keys=[]
+    for index,(choices,target) in prepared.items():
+        for _,row in choices:
+            key=(index,row['id'])
+            if key in cache:continue
+            # D8 identities contain separators; never use them as Windows paths.
+            identity=hashlib.sha256(str(row['id']).encode()).hexdigest()[:24]
+            file=root/f'{index}-{identity}.txt'
+            text=render_fit(composer.fit_audit_source,composer.difficulty,[segments[index]],[row],composer.level,0)
+            file.write_text(text,encoding='utf-8')
+            jobs.append(dict(file=str(file.resolve()),difficulty=composer.difficulty));keys.append(key)
+    if jobs:
+        stamp=str(time.time_ns());job_file=root/f'jobs-{stamp}.json';output=root/f'labels-{stamp}.jsonl'
+        atomic_json(job_file,jobs)
+        cfg=json.loads(Path(__file__).with_name('muri-checker.json').read_text(encoding='utf-8'))
+        print(json.dumps(dict(stage='fit_candidate_audit',candidates=len(jobs))),flush=True)
+        log_path=root/f'console-{stamp}.log'
+        with log_path.open('w',encoding='utf-8') as log:
+            process=subprocess.Popen([cfg['python'],'-X','utf8',str(Path(__file__).with_name('mct_v4_audit_batch.py')),
+                '--jobs',str(job_file.resolve()),'--engine',cfg['engine'],'--output',str(output.resolve())],
+                stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            started=time.monotonic();last=-1
+            try:
+                while process.poll() is None:
+                    if time.monotonic()-started>300:raise RuntimeError('Fit 候选检查超时，日志：'+str(root))
+                    time.sleep(2)
+                    try:
+                        with log_path.open('rb') as tail:
+                            tail.seek(0,2);tail.seek(max(0,tail.tell()-2048));lines=tail.read().decode('utf-8',errors='replace').splitlines()
+                        latest=json.loads(lines[-1]);done=latest['batch']
+                        if done!=last:
+                            print(json.dumps(dict(stage='fit_candidate_audit',batch=done,batches=len(jobs))),flush=True);last=done
+                    except (OSError,ValueError,IndexError,KeyError):pass
+            finally:
+                if process.poll() is None:process.terminate();process.wait(timeout=10)
+        if process.returncode:raise RuntimeError('Fit 候选检查器失败，日志：'+str(root))
+        labels=[json.loads(line) for line in output.read_text(encoding='utf-8').splitlines()]
+        if len(labels)!=len(keys):raise RuntimeError('Fit 候选检查报告不完整')
+        for item in labels:cache[keys[item['index']]]=bool(item['passed']) and not item.get('parse_errors')
+    for index,(choices,target) in list(prepared.items()):
+        banned.setdefault(index,set()).update(row['id'] for _,row in choices if not cache[(index,row['id'])])
+        clean=[choice for choice in choices if cache[(index,choice[1]['id'])]]
+        if not clean:raise ValueError(f'Fit 第 {index+1} 段候选均不适配原采音，不能靠删除滑轨补齐')
+        prepared[index]=(clean,target)
+
+
+def reject_replacements(path,locked,banned):
+    for i in set(range(len(path)))-set(locked):
+        if path[i]:banned.setdefault(i,set()).add(path[i]['id'])
+
+
+def quality(text,difficulty,manifest,level,selected,targets,chart_type='dx'):
+    cells=parse_chart(text,difficulty)
+    stats=metrics(phrase_events(cells,0,F(cells[-1]['end_beat'])),F(cells[-1]['end_beat']))
+    bands=manifest.get('bands_by_type',{}).get(chart_type,manifest.get('bands',{}))
+    band=bands[min(bands,key=lambda k:abs(float(k)-level))] if bands else None
+    issues=[]
+    # Detect destruction against the selected composition as well as official
+    # reference. Passing physical checks by removing slides cannot improve this.
+    selected_slides=sum(sum(any(s in t for s in ('-','<','>','p','q','s','z','w','v','V')) for e in row['events'] for t in e['objects']) for row in selected if row)
+    if stats['slides']!=selected_slides:
+        issues.append(dict(type='ObjectConservation',detail='滑轨数量与选定配置不符'))
+    if band:
+        if stats['longest_ring']>max(12,band['ring_p99']):
+            issues.append(dict(type='MechanicalRing',detail=f"连续绕圈 {stats['longest_ring']} 个，超过该定数官谱参考范围"))
+        profile_fields=((0,'采音密度'),(1,'物件密度'),(2,'滑轨占比'),
+                        (3,'Hold 占比'),(5,'EACH 占比'),(8,'Break 占比'))
+        if chart_type=='dx':profile_fields+=( (4,'Touch 占比'), )
+        for i,name in profile_fields:
+            lower=band['q05'][i];upper=band['q95'][i]
+            # Reference envelopes are warnings for atypical musical intent;
+            # broad deviations are rejected, never 'fixed' by deleting objects.
+            value=stats['vector'][i]
+            # Share thresholds represent integer objects. Permit only the
+            # fractional remainder introduced by converting q05 back to a
+            # count (e.g. 9.68 -> 9), not the former broad 40% relaxation.
+            discrete_slack=(1/max(1,stats['objects'])) if i in (2,3,4,8) else 0
+            if value+discrete_slack<lower or value>upper+max(discrete_slack,1e-6):
+                issues.append(dict(type='DifficultyProfile',detail=f'{name}偏离目标定数参考范围',value=value,reference=[lower,upper]))
+        if stats['tail_beats']>max(.125,band['q95'][14]+.125):
+            issues.append(dict(type='TailOccupation',detail='最后物件占用超过谱面结束点',value=stats['tail_beats']))
+    return dict(passed=not issues,issues=issues,metrics=stats,reference=band)
+
+
+def conflict_segments(report,segments,text=None,difficulty=5):
+    times=[];coordinates=[]
+    def walk(item):
+        if isinstance(item,dict):
+            if isinstance(item.get('time'),(float,int)):times.append(item['time'])
+            if isinstance(item.get('line'),int) and isinstance(item.get('col'),int):coordinates.append((item['line'],item['col']))
+            for child in item.values():walk(child)
+        elif isinstance(item,list):
+            for child in item:walk(child)
+    walk(report)
+    if text and coordinates:
+        cells=parse_chart(text,difficulty)
+        # The independent parser reports RAW inote line/column positions.
+        # parse_chart canonicalizes shorthand EACHs/modifiers, changing lengths;
+        # its active-controls prefix is not an additional part of the raw text.
+        match=re.search(rf'(?ms)^&inote_{difficulty}=([^&]*)(?=^&|\Z)',text)
+        if match:
+            body=match[1];lines=body.splitlines(keepends=True);starts=[];position=0
+            for line in lines:starts.append(position);position+=len(line)
+            offsets=[starts[line-1]+column-1 for line,column in coordinates
+                     if 1<=line<=len(lines) and 1<=column<=len(lines[line-1])]
+            masked=re.sub(r'\|\|[^\r\n]*',lambda m:' '*len(m[0]),body)
+            cursor=0
+            for index,comma in enumerate(re.finditer(',',masked)):
+                if index>=len(cells):break
+                stop=comma.end()
+                if any(cursor<=offset<stop for offset in offsets):times.append(float(F(cells[index]['start'])))
+                cursor=stop
+    indices=set()
+    for when in times:
+        for i,seg in enumerate(segments):
+            if seg['start_seconds']<=when<seg['end_seconds']:
+                # Cause/affected columns already identify a preceding slide's
+                # real owner. Do not regenerate two innocent neighbours and
+                # introduce new conflicts on every supposedly local repair.
+                indices.add(i)
+    return indices
+
+
+def main():
+    p=argparse.ArgumentParser()
+    for name in ('checkpoint','audio','output'):p.add_argument('--'+name,type=Path,required=True)
+    p.add_argument('--source',type=Path);p.add_argument('--mode',choices=['audio','fit'],default='audio')
+    p.add_argument('--difficulty',type=int,default=5);p.add_argument('--level',type=float,default=12)
+    p.add_argument('--bpm',type=float,default=0);p.add_argument('--offset',type=float)
+    p.add_argument('--seed',type=int);p.add_argument('--attempts',type=int,default=24)
+    p.add_argument('--sections',type=Path,help='可选人工/外部结构标注 JSON/CSV/LAB；元素含起点/终点/标签')
+    p.add_argument('--transformer-checkpoint',type=Path,help='V4 Transformer；其规划头与官谱配置规划器联合排序')
+    p.add_argument('--chart-type',choices=['standard','dx'],default='dx')
+    p.add_argument('--device',choices=['auto','cpu','cuda'],default='auto')
+    a=p.parse_args()
+    if not a.output.suffix and not a.output.is_file():a.output=a.output/'maidata.txt'
+    if not 1<=a.difficulty<=7 or not 1<=a.level<=15.9 or not math.isfinite(a.bpm) or a.bpm<0 or not 1<=a.attempts<=32:
+        p.error('难度/定数/BPM/重试次数无效')
+    if a.offset is not None and (not math.isfinite(a.offset) or abs(a.offset)>3600):p.error('偏移值无效')
+    if a.output.exists() or (a.output.parent/'composition.json').exists():raise FileExistsError('请选择新的歌曲输出目录')
+    a.output.parent.mkdir(parents=True,exist_ok=True)
+    seed=a.seed if a.seed is not None else secrets.randbits(32)
+    audio=extract_audio(a.audio);duration=len(audio)*HOP/SR
+    if a.sections:
+        from section_labels_v043 import load
+        structure_segments=load(a.sections,duration)
+        structure_source='provided_section_annotation'
+    else:
+        from structure_analyzer_v041 import analyze
+        structure_device='cpu' if a.device=='cpu' else ('cuda' if torch.cuda.is_available() else 'cpu')
+        structure=analyze(a.audio,Path(__file__).parents[1]/'output-mct-v4'/'structure-cache',device=structure_device)
+        structure_segments=structure['segments'];structure_source=structure['analyzer']
+    from section_labels_v043 import normalize
+    structure_segments=normalize(structure_segments,duration)
+    atomic_json(a.output.parent/'section-labels-used.json',structure_segments)
+    composer=Composer(a.checkpoint,a.level,a.difficulty,seed,a.transformer_checkpoint,a.chart_type,a.device)
+    print(json.dumps(dict(stage='audio_features',device=str(composer.device),structure=structure_source),ensure_ascii=False),flush=True)
+    from generate_syntax_v3 import apply_fit_metadata
+    if a.mode=='fit':
+        if not a.source or not a.source.is_file():raise ValueError('Fit 需要有效原谱文件')
+        source=apply_fit_metadata(read_text(a.source),a.difficulty,a.level,a.offset)
+        cells=parse_chart(source,a.difficulty)
+        segments=fit_segments(source,a.difficulty,audio)
+        bpm=cells[0]['bpm'];offset=float(field(source,f'first_{a.difficulty}') or field(source,'first') or 0)
+        contract=dict(event_times=[c['start'] for c in cells if c['objects']],audio_seconds=duration)
+        timing=dict(source='source_chart',bpm=bpm,offset=offset,manual_bpm_ignored=bool(a.bpm))
+    else:
+        from mct_v4_timing import detect_timing
+        timing=detect_timing(audio,a.bpm,a.offset)
+        bpm,offset=timing['bpm'],timing['offset']
+        note_end=last_active_audio_seconds(audio,bpm)
+        if note_end<=offset:raise ValueError('音频中没有可确认的有效采音区间；请检查音频/BPM/偏移')
+        timing['last_active_seconds']=note_end
+        segments=section_hypotheses(audio,bpm,offset)
+        for i,seg in enumerate(segments):
+            seg.update(bpm=bpm,begin_beat=i*8)
+            left=max(0,int(seg['start_seconds']*SR/HOP));right=min(len(audio),int(seg['end_seconds']*SR/HOP))
+            # Keep genuine silence; don't force one attack per bar.
+            seg['silence']=right<=left or seg['start_seconds']>=note_end or float(audio[left:right,77].max())<.03
+            if not seg['silence'] and seg['end_seconds']>note_end:seg['note_end_seconds']=note_end
+        contract=dict(audio_seconds=duration)
+    for seg in segments:
+        midpoint=(seg['start_seconds']+seg['end_seconds'])/2
+        label=next((s for s in structure_segments if s['start_seconds']<=midpoint<s['end_seconds']),None)
+        if label:seg.update(semantic_label=label['label'],evidence=structure_source)
+    if composer.transformer:composer.transformer.prepare(audio,bpm,offset,structure_segments,cells if a.mode=='fit' else None)
+    print(json.dumps(dict(stage='timing',timing=timing),ensure_ascii=False),flush=True)
+    if a.mode=='fit':
+        composer.fit_audit_source=source;composer.fit_audit_cache={}
+        composer.fit_audit_root=a.output.parent/'fit-candidate-audit'
+    banned={};history=[];locked={};initial_slide_budget=None;reference_slides=None
+    for attempt in range(1,a.attempts+1):
+        print(json.dumps(dict(stage='compose',attempt=attempt,segments=len(segments))),flush=True)
+        try:
+            path,targets=sequence_plan(composer,audio,segments,banned,attempt,locked,reference_slides)
+            if reference_slides is None:reference_slides=[slide_heads(row) for row in path]
+            if a.mode=='fit':text=render_fit(source,a.difficulty,segments,path,a.level,offset)
+            else:
+                events=[]
+                for seg,row in zip(segments,path):
+                    if not row:continue
+                    for event in row['events']:
+                        when=seg['start_seconds']+float(F(event['beat']))*60/bpm
+                        if when>=duration:
+                            # Last partial phrase cannot be truncated. Require a
+                            # naturally ending candidate instead of dropping it.
+                            banned.setdefault(segments.index(seg),set()).add(row['id'])
+                            raise ValueError('结尾片段越过音频，重选完整结束配置')
+                        events.append(dict(beat=str(F(seg['begin_beat'])+F(event['beat'])),bpm=event['bpm'],objects=event['objects']))
+                title=a.audio.parent.name if a.audio.stem.lower()=='track' else a.audio.stem
+                final_beat=F(math.ceil(max(0.,(duration-offset)*bpm/60)))
+                if not audio_chart_grid_supported(events,final_beat):
+                    raise ValueError('Audio 整谱存在 32/48/96 分等非首选采音网格；重选完整配置，不量化原始官谱')
+                text=render_chart(events,bpm,offset,a.difficulty,a.level,title,end_beat=final_beat,
+                                  preferred_tail_grid=True)
+            review=quality(text,a.difficulty,composer.manifest,a.level,path,targets,a.chart_type)
+            if initial_slide_budget is None:initial_slide_budget=review['metrics']['slides']
+            review['initial_slide_budget']=initial_slide_budget
+            review['minimum_retained_slides']=math.ceil(initial_slide_budget*.75)
+            if review['metrics']['slides']<review['minimum_retained_slides']:
+                review['issues'].append(dict(type='RepairCompositionDrift',detail='重选造成滑轨少于首次规划的 75%，拒绝以持续简化配置换取通过'))
+                review['passed']=False
+            directory=a.output.parent/'attempts'/f'{attempt:02d}';directory.mkdir(parents=True)
+            atomic_json(directory/'composition-quality.json',review)
+            if not review['passed']:
+                (directory/'rejected-quality.txt').write_text(text,encoding='utf-8')
+                history.append(dict(attempt=attempt,quality=review,passed=False))
+                atomic_json(a.output.parent/'composition.json',dict(passed=False,seed=seed,timing=timing,attempts=history,
+                    reason='配置质量验收未通过，正在重选完整配置'))
+                # A failed replacement must not discard previously clean
+                # segments: doing so reintroduced conflicts elsewhere.
+                reject_replacements(path,locked,banned)
+                continue
+            state=publish_candidate(text,directory/'maidata.txt',a.difficulty,Path(__file__).with_name('muri-checker.json'),contract=contract)
+            report=json.loads(Path(state['report']).read_text(encoding='utf-8'))
+            history.append(dict(attempt=attempt,gate=state,quality=review,passed=state['passed']))
+            if state['passed']:
+                # Deliver an actual song package. Audio failures never leave a
+                # misleading successful maidata in the final destination.
+                track=a.output.parent/('track'+a.audio.suffix.lower())
+                if track.exists():raise FileExistsError('输出目录已有 track 音频，不覆盖')
+                pending_track=track.with_name(track.stem+'.pending'+track.suffix)
+                pending_chart=a.output.with_name(a.output.stem+'.pending'+a.output.suffix)
+                try:
+                    with a.audio.open('rb') as src,pending_track.open('xb') as dst:shutil.copyfileobj(src,dst)
+                    with Path(state['output']).open('rb') as src,pending_chart.open('xb') as dst:shutil.copyfileobj(src,dst)
+                    if hashlib.sha256(pending_chart.read_bytes()).hexdigest()!=state.get('content_sha256'):
+                        raise RuntimeError('待发布 maidata 与已验收候选摘要不一致')
+                    pending_track.rename(track);pending_chart.rename(a.output)
+                except Exception:
+                    # These paths were created by this publication attempt only.
+                    for created in (pending_track,pending_chart,track,a.output):
+                        try:created.unlink(missing_ok=True)
+                        except OSError:pass
+                    raise
+                from generation_permits import write_publication_receipt
+                receipt_path,_=write_publication_receipt(a.output,track,state['report'],composer.provenance,
+                    composer.transformer.provenance if composer.transformer else None,mode=a.mode,chart_type=a.chart_type)
+                final=dict(passed=True,output=str(a.output),audio=str(track),version=VERSION,seed=seed,timing=timing,
+                           mode=a.mode,chart_type=a.chart_type,difficulty=a.difficulty,level=a.level,
+                           publication_receipt=str(receipt_path),
+                           planner=composer.provenance,
+                           generation_type='transformer_planned_training_phrase_retrieval' if composer.transformer else 'audio_conditioned_phrase_retrieval',copied_geometry=True,
+                           original_composition=False,quality=review,
+                           transformer=composer.transformer.provenance if composer.transformer else None,
+                           risk_ranking=dict(weight=composer.risk_weight,validation=composer.risk_validation),
+                           retrieval_diversity=retrieval_diversity(path),
+                           tempo_pool_fallbacks=dict(composer.tempo_fallbacks),
+                           segments=[{k:v for k,v in seg.items() if k not in ('cells','source_events')} |
+                                     dict(donor_id=row['id'] if row else None,donor_song=row['song'] if row else None,
+                                          donor_label_status=row.get('label_status','verified') if row else None,
+                                          donor_source_chart=row.get('source_chart') if row else None,
+                                          donor_geometry=row.get('geometry',dict(rotation=0,mirror=False)) if row else None,
+                                          donor_source_id=row.get('source_id',row['id']) if row else None,
+                                          predicted_profile=target) for seg,row,target in zip(segments,path,targets)],
+                           attempts=history,warning='通过该版本规则，不保证人工手感；配置来源可追溯，非独立原创排键')
+                atomic_json(a.output.parent/'composition.json',final)
+                print(json.dumps(dict(output=str(a.output),passed=True,version=VERSION,slides=review['metrics']['slides'],seed=seed),ensure_ascii=False),flush=True)
+                return
+            if state.get('failure_kind')=='infrastructure':break
+            checked_text=Path(state['output']).read_text(encoding='utf-8')
+            indices=conflict_segments(report,segments,checked_text,a.difficulty) or set(range(len(path)))
+            for i in indices:
+                if path[i]:banned.setdefault(i,set()).add(path[i]['id'])
+            locked={i:row for i,row in enumerate(path) if row and i not in indices}
+        except ValueError as exc:
+            history.append(dict(attempt=attempt,passed=False,error=str(exc)))
+        atomic_json(a.output.parent/'composition.json',dict(passed=False,seed=seed,timing=timing,attempts=history))
+    atomic_json(a.output.parent/'composition.json',dict(passed=False,seed=seed,timing=timing,attempts=history,
+        reason='完整配置重选仍未通过；保留失败片段与原因，没有删除滑轨或伪装成功导出'))
+    print(json.dumps(dict(passed=False,output=None,report=str(a.output.parent/'composition.json')),ensure_ascii=False),flush=True)
+    raise SystemExit(2)
+
+
+if __name__=='__main__':main()

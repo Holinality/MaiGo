@@ -1,0 +1,8 @@
+{
+  "schema": "mct-phrase-context-0.4.0",
+  "risk_policy": "maimuri-rule-supervision-temporal-3",
+  "parameters": 142705,
+  "architecture": "audio-conditioned-MLP-planner-and-risk-head",
+  "checkpoint_sha256": "6fee0547b8e204cbdb494b60704fea8e6e066c257ded88fd71d7827ab02ddf2c",
+  "transformer_included": false
+}

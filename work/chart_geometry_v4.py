@@ -1,0 +1,83 @@
+"""D8 acts on geometry, never on BPM, durations or attack times.
+
+The reflection fixes outer key 1; rotation 7 + reflection is left/right.
+A/B are key-centred, D/E are offset half a key (MaiMuriDX core.Pad).
+"""
+import hashlib
+import re
+import numpy as np
+from chart_schema_v3 import ALPHABET
+
+GEOMETRY_POLICY='d8-coherent-context-v1'
+LEGACY_GEOMETRY='unaugmented-v1'
+MIRROR={'<':'>','>':'<','p':'q','q':'p','s':'z','z':'s'}
+
+def map_key(key,rotation=0,mirror=False,zone=''):
+    z=int(key)-1
+    # D/E angular index is half a sector behind A/B.
+    z=(-z+(1 if zone in ('D','E') else 0)) if mirror else z
+    return (z+rotation)%8+1
+
+def transform_text(text,rotation=0,mirror=False):
+    """Length-preserving canonical token transform, including full contexts."""
+    chars=list(text);closing=None
+    for i,char in enumerate(text):
+        if closing:
+            if char==closing:closing=None
+            continue
+        if char in '([{':
+            closing={'(':')','[':']','{':'}'}[char];continue
+        if char in '12345678':
+            zone=text[i-1] if i and text[i-1] in 'ABDE' else ''
+            chars[i]=str(map_key(char,rotation,mirror,zone))
+        elif mirror:chars[i]=MIRROR.get(char,char)
+    return ''.join(chars)
+
+def transform_tokens(tokens,rotation=0,mirror=False):
+    # Special tokens retain their positions. All actual tokens are characters.
+    text=''.join(ALPHABET[t-3] if t>=3 else '\0' for t in tokens)
+    result=transform_text(text,rotation,mirror)
+    return [ALPHABET.index(c)+3 if t>=3 else t for c,t in zip(result,tokens)]
+
+def augment_item(item,rotation,mirror):
+    result=dict(item)
+    for key in ('tokens','prior_phrase','reference_phrase'):
+        result[key]=transform_tokens(item[key],rotation,mirror)
+    marks=[]
+    for pos,token in item['forbidden_tokens']:
+        char=ALPHABET[token-3]
+        if char not in '12345678':raise ValueError('Unknown constraint geometry')
+        mapped=ALPHABET.index(str(map_key(char,rotation,mirror)))+3
+        if result['tokens'][pos]==mapped:raise ValueError('D8 constraint contradicts label')
+        marks.append([pos,mapped])
+    result['forbidden_tokens']=marks
+    if 'sustain_state' in item:
+        state=np.asarray(item['sustain_state']).copy()
+        for first in (3,11):
+            for key in range(1,9):state[:,first+map_key(key,rotation,mirror)-1]=np.asarray(item['sustain_state'])[:,first+key-1]
+        result['sustain_state']=state
+    # plan/rhythm targets, audio, section roles and temporal sustain channels
+    # are D8-invariant. They are deliberately not recomputed or perturbed.
+    return result
+
+def transform_row(row,rotation,mirror):
+    events=[dict(e,objects=[transform_text(t,rotation,mirror) for t in e['objects']]) for e in row['events']]
+    return dict(row,id=f"d8:{row['id']}:{rotation}:{int(mirror)}",source_id=row['id'],events=events,
+                geometry=dict(rotation=rotation,mirror=mirror,policy=GEOMETRY_POLICY))
+
+def expand_choices(choices,start,banned=()):
+    """Keep every identity/family candidate, add bounded coherent variants.
+
+    motif/song identities stay unchanged: rotating the same donor is NOT a new
+    learned configuration and must still pay existing repetition penalties.
+    """
+    out=[]
+    for number,(score,row) in enumerate(choices):
+        out.append((score,row))
+        digest=hashlib.sha256(f"{row['id']}:{start}".encode()).digest()
+        variants=[(1+digest[0]%7,False)]
+        if number<8:variants.append((7,True))  # Actual left/right mirror.
+        for rotation,mirror in variants:
+            transformed=transform_row(row,rotation,mirror)
+            if transformed['id'] not in banned:out.append((score,transformed))
+    return out

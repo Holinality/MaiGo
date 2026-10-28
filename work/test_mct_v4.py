@@ -1,0 +1,237 @@
+"""Regression tests for exact timing, composition integrity and real audit."""
+from fractions import Fraction as F
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import numpy as np
+from chart_schema_v2 import note_timing
+from chart_schema_v3 import parse_chart, parse_object
+from mct_v4_core import adapt_object, metrics, object_tail, occupied_end, render_chart
+from generate_mct_v4 import (fit_segments, profile_floor_deficits, prune_beam,
+                             render_fit, quality, select_diverse_candidates,
+                             configuration_transition_cost, phrase_rhythm_profile,
+                             phrase_rhythm_cost, phrase_repeat_cost, retrieval_diversity)
+
+
+class CoreTests(unittest.TestCase):
+    def test_different_song_accents_change_phrase_ranking(self):
+        from dataset_v2 import SR,HOP
+        def song(accents):
+            audio=np.zeros((round(8*SR/HOP)+8,80),dtype=np.float32)
+            for second in accents:
+                audio[round(second*SR/HOP),76]=2.
+            return audio
+        odd=dict(events=[dict(beat=str(t)) for t in (1,3,5,7)])
+        even=dict(events=[dict(beat=str(t)) for t in (0,2,4,6)])
+        first=phrase_rhythm_profile(song((1,3,5,7)),0,8)
+        second=phrase_rhythm_profile(song((0,2,4,6)),0,8)
+        self.assertLess(phrase_rhythm_cost(first,odd),phrase_rhythm_cost(first,even))
+        self.assertLess(phrase_rhythm_cost(second,even),phrase_rhythm_cost(second,odd))
+
+    def test_exact_donor_reuse_is_penalized_without_forbidding_it(self):
+        donor=dict(id=1);alternative=dict(id=2)
+        self.assertEqual(phrase_repeat_cost([donor,alternative],alternative),2.)
+        self.assertEqual(phrase_repeat_cost([donor,donor],donor),8.)
+        self.assertEqual(phrase_repeat_cost([donor,donor],alternative),0.)
+
+    def test_donor_diversity_is_reported(self):
+        rows=[dict(id=1,motif='a'),dict(id=2,motif='a'),None,dict(id=1,motif='a')]
+        self.assertEqual(retrieval_diversity(rows),dict(phrases=3,unique_donors=2,
+            unique_motifs=1,max_donor_reuse=2,adjacent_same_motif=2))
+
+    def test_sequence_change_follows_target_arc_not_only_local_match(self):
+        before=dict(y=np.zeros(16));flat=dict(y=np.zeros(16));rising=dict(y=np.zeros(16))
+        rising['y'][0]=1.;rising['y'][2]=.2
+        first=np.zeros(16);second=first.copy();second[0]=1.;second[2]=.2
+        units=np.ones(16)
+        self.assertLess(configuration_transition_cost(before,rising,first,second,units),
+                        configuration_transition_cost(before,flat,first,second,units))
+        falling=first.copy();falling[0]=-1.;falling[2]=-.2
+        down=dict(y=falling)
+        self.assertLess(configuration_transition_cost(before,down,first,falling,units),
+                        configuration_transition_cost(before,rising,first,falling,units))
+
+    def test_partial_final_phrase_uses_complete_occupation(self):
+        early=[dict(beat='2',bpm=120,objects=['1h[4:1]'])]
+        late=[dict(beat='3',bpm=120,objects=['1-5[4:1]'])]
+        self.assertLessEqual(occupied_end(early),F(4))
+        self.assertGreater(occupied_end(late),F(4))
+
+    def test_beam_keeps_minority_family_evidence(self):
+        from types import SimpleNamespace
+        def row(identifier,slides):
+            return dict(id=identifier,stats=dict(objects=10,attacks=10,slides=slides,
+                holds=0,touches=0,each=0),events=[])
+        plain=(0.,[row(1,0)],None,None)
+        slide=(100.,[row(2,2)],None,None)
+        band=dict(q05=[0,0,.1,0,0,0,0,0,0])
+        result=prune_beam([plain,slide],SimpleNamespace(band=band,chart_type='standard'),width=2)
+        self.assertEqual({state[1][0]['id'] for state in result},{1,2})
+
+    def test_shortlist_keeps_complete_minority_candidates(self):
+        rows=[]
+        for identifier in range(8):
+            rows.append((float(identifier),dict(id=identifier,stats=dict(slides=identifier==7),events=[])))
+        result=select_diverse_candidates(rows,[('slides',2)],4)
+        self.assertEqual(len(result),4)
+        self.assertIn(7,{row['id'] for _,row in result})
+
+    def test_profile_floor_uses_same_one_object_slack_as_quality(self):
+        from types import SimpleNamespace
+        row=dict(stats=dict(objects=100,attacks=80,slides=4,holds=0,touches=0,each=0),events=[])
+        composer=SimpleNamespace(band=dict(q05=[0,0,.05,0,0,0,0,0,0]),chart_type='standard')
+        self.assertEqual(profile_floor_deficits([row],composer),{})
+        row['stats']['slides']=3
+        self.assertAlmostEqual(profile_floor_deficits([row],composer)['slides'],1.)
+
+    def test_fit_precheck_excludes_failed_donors(self):
+        from types import SimpleNamespace
+        from generate_mct_v4 import screen_fit_choices
+        with tempfile.TemporaryDirectory() as tmp:
+            composer=SimpleNamespace(fit_audit_cache={(0,10):False,(0,20):True},fit_audit_root=Path(tmp))
+            prepared={0:([(0.,{'id':10}),(1.,{'id':20})],np.zeros(16))};banned={}
+            screen_fit_choices(composer,[{}],prepared,banned)
+            self.assertEqual([row['id'] for _,row in prepared[0][0]],[20])
+            self.assertEqual(banned,{0:{10}})
+
+    def test_quality_retry_preserves_clean_segments(self):
+        from generate_mct_v4 import reject_replacements
+        path=[{'id':10},{'id':20},{'id':30}];locked={0:path[0],2:path[2]};banned={}
+        reject_replacements(path,locked,banned)
+        self.assertEqual(banned,{1:{20}})
+        self.assertEqual(set(locked),{0,2})
+
+    def test_bank_selection_matches_source_not_merely_latest(self):
+        from unittest.mock import patch
+        import mct_v4_dashboard as d
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name,source in [('older','wanted'),('newer','different')]:
+                bank=root/name/'bank';bank.mkdir(parents=True)
+                (bank/'phrases.sqlite').touch()
+                (bank/'manifest.json').write_text(json.dumps(dict(schema=d.SCHEMA,bank_schema=2,complete=True,limited_build=False,source=str(root/source),cache=str(root/'cache'))),encoding='utf-8')
+            with patch.object(d,'BASE',root):
+                bank,_=d.artifacts(source=root/'wanted',cache=root/'cache')
+                self.assertEqual(Path(bank),root/'older'/'bank')
+
+    def test_cuda_failure_precedes_risk_label_work(self):
+        from unittest.mock import patch
+        import mct_v4_train as training
+        from mct_v4_core import SCHEMA
+        with tempfile.TemporaryDirectory() as tmp:
+            bank=Path(tmp)
+            (bank/'manifest.json').write_text(json.dumps(dict(schema=SCHEMA,bank_schema=2,complete=True)),encoding='utf-8')
+            with patch.object(training.torch.cuda,'is_available',return_value=False),patch.object(training,'prepare_risks') as risks:
+                with self.assertRaisesRegex(RuntimeError,'CUDA'):training.train(bank,bank)
+                risks.assert_not_called()
+
+    def test_risk_gate_rejects_majority_shortcut(self):
+        from mct_v4_risks import validation_gate
+        self.assertFalse(validation_gate({})['accepted'])
+        metrics={'risk_validation_by_kind':{'all':dict(samples=160,positives=120,false_negatives=21,false_positives=15)}}
+        result=validation_gate(metrics)
+        self.assertFalse(result['accepted'])
+        self.assertAlmostEqual(result['balanced_accuracy'],.725)
+
+    def test_worker_identity_accepts_relative_path_not_command_text(self):
+        from unittest.mock import Mock, patch
+        import mct_v4_dashboard as dashboard
+        process=Mock()
+        process.create_time.return_value=123.0
+        process.cwd.return_value=str(dashboard.ROOT)
+        process.cmdline.return_value=['python.exe','-X','utf8','work/mct_v4_worker.py','--job','job']
+        with patch.object(dashboard,'read',return_value={'pid':42,'created':123.0}), patch.object(dashboard.psutil,'Process',return_value=process):
+            self.assertIs(dashboard.process(),process)
+            process.cmdline.return_value=['python.exe','-c','print("work/mct_v4_worker.py")']
+            self.assertIsNone(dashboard.process())
+
+    def test_risk_probes_preserve_donors_and_order(self):
+        from collections import Counter
+        from mct_v4_risks import variants, KINDS
+        source=[dict(beat='0',bpm=120,objects=['2-6[4:1]']),dict(beat='3',bpm=120,objects=['Cf'])]
+        results=list(variants(source,120))
+        self.assertEqual(tuple(k for k,_ in results),KINDS)
+        for kind,events in results:
+            self.assertEqual([F(e['beat']) for e in events],sorted(F(e['beat']) for e in events))
+            objects=Counter(t for e in events for t in e['objects'])
+            self.assertGreaterEqual(objects['2-6[4:1]'],1)
+            self.assertGreaterEqual(objects['Cf'],1)
+            parse_chart(render_chart(events,120,0,5,12,end_beat=8),5)
+        self.assertEqual(source[0]['objects'],['2-6[4:1]'])
+
+    def test_tempo_detection_without_120_prior(self):
+        from mct_v4_timing import detect_timing
+        from mct_v4_core import SR,HOP
+        audio=np.zeros((round(30*SR/HOP),80),np.float32)
+        for when in np.arange(.08,30,60/188):
+            i=round(when*SR/HOP);audio[max(0,i-1):i+2,76]=np.log1p(3)
+        result=detect_timing(audio)
+        self.assertAlmostEqual(result['bpm'],188,delta=.1)
+
+    def test_wait_and_duration_survive_tempo_change(self):
+        text=adapt_object('1-5[0.25##0.75]',120,180)
+        wait,duration=note_timing(text,180)
+        self.assertAlmostEqual(float(wait),.5,places=8)
+        self.assertEqual(duration,F(3,2))
+        self.assertEqual(parse_object(text,180)['kind'],'slide')
+
+    def test_chain_has_only_one_wait(self):
+        obj=parse_object('1-5[4:1]-1[4:1]',120)
+        self.assertEqual(object_tail(obj,120),3)
+
+    def test_branches_preserved(self):
+        obj=parse_object(adapt_object('1-5[4:1]*-7[8:3]',120,180),180)
+        self.assertEqual(len(obj['branches']),2)
+        self.assertEqual(obj['kind'],'slide')
+        self.assertEqual(adapt_object('Cf',120,180),'Cf')
+
+    def test_rational_event_time(self):
+        events=[dict(beat='0',bpm=120,objects=['1']),dict(beat='3/2',bpm=120,objects=['5']),dict(beat='7/3',bpm=120,objects=['2'])]
+        cells=parse_chart(render_chart(events,180,.25,5,12),5)
+        starts=[F(c['start']) for c in cells if c['objects']]
+        self.assertEqual(starts,[F(1,4),F(3,4),F(1,4)+F(7,9)])
+
+    def test_unusual_fraction_not_discarded(self):
+        beat=F(28262188,28262331)
+        cells=parse_chart(render_chart([dict(beat=str(beat),bpm=180,objects=['1-5[4:1]'])],180,0,5,12),5)
+        head=next(c for c in cells if c['objects'])
+        self.assertAlmostEqual(float(F(head['start'])),float(beat/3),places=9)
+
+    def test_monotonic_ring_metric(self):
+        ring=[dict(beat=str(F(i,4)),bpm=120,objects=[str(i%8+1)]) for i in range(32)]
+        self.assertEqual(metrics(ring,8)['longest_ring'],32)
+        ring[10]['objects']=['1','5']
+        self.assertLess(metrics(ring,8)['longest_ring'],32)
+
+    def test_fit_keeps_variable_bpm_and_every_attack(self):
+        source='&first=0.25\n&lv_5=12\n&inote_5=(180){4}1,2,,(90)3,4,E\n'
+        segments=fit_segments(source,5,np.zeros((1000,80),np.float32))
+        path=[dict(events=[dict(bpm=120,objects=['5']) for c in seg['source_events']]) for seg in segments]
+        result=render_fit(source,5,segments,path,12,None)
+        before=parse_chart(source,5);after=parse_chart(result,5)
+        self.assertEqual([c['start'] for c in before if c['objects']],[c['start'] for c in after if c['objects']])
+        self.assertEqual([c['bpm'] for c in before],[c['bpm'] for c in after])
+
+    def test_deleting_stars_does_not_improve_quality(self):
+        donor=dict(events=[dict(beat='0',bpm=120,objects=['1-5[4:1]'])])
+        text=render_chart([dict(beat='0',bpm=120,objects=['1'])],120,0,5,12)
+        result=quality(text,5,{},12,[donor],[])
+        self.assertFalse(result['passed'])
+        self.assertEqual(result['issues'][0]['type'],'ObjectConservation')
+
+    def test_actual_checker_accepts_export_time_controls(self):
+        cfg=json.loads(Path(__file__).with_name('muri-checker.json').read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory(prefix='mct040-check-') as temp:
+            root=Path(temp);file=root/'maidata.txt';report=root/'report.json'
+            file.write_text(render_chart([dict(beat='0',bpm=120,objects=['1']),dict(beat='3/2',bpm=120,objects=['5'])],180,0,5,12),encoding='utf-8')
+            result=subprocess.run([cfg['python'],'-X','utf8',str(Path(__file__).with_name('audit_maimuridx.py')),'--file',str(file),'--engine',cfg['engine'],'--difficulty','5','--output',str(report)],capture_output=True,timeout=60)
+            self.assertEqual(result.returncode,0,result.stderr.decode('utf-8',errors='replace'))
+            data=json.loads(report.read_text(encoding='utf-8'))
+            self.assertEqual(data['parse_errors'],[])
+            self.assertTrue(data['passed'])
+
+
+if __name__=='__main__':unittest.main(verbosity=2)

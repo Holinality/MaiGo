@@ -1,0 +1,341 @@
+"""MCT 0.4.3 native Qt/QML dashboard (UTF-8, no embedded browser)."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import ctypes
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QObject, Property, QLockFile, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QIcon
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtWidgets import QApplication, QFileDialog
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK = ROOT / "work"
+QML = WORK / "qml" / "MctDashboard.qml"
+ICON = WORK / "assets" / "mct-logo.ico"
+API_PORT = int(os.environ.get("MCT_PORT", "5070"))
+API_ROOT = f"http://127.0.0.1:{API_PORT}"
+
+
+def api_is_up() -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", API_PORT), timeout=0.35):
+            return True
+    except OSError:
+        return False
+
+
+def ensure_api() -> None:
+    """Start only the local API when absent. Never starts a watchdog or trainer."""
+    from release_runtime import initialize,verify_api_identity
+    initialize()
+    if api_is_up():
+        verify_api_identity(API_ROOT)
+        return
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    executable = Path(sys.executable).with_name("python.exe")
+    subprocess.Popen(
+        [str(executable), "-X", "utf8", str(WORK / "training_dashboard.py")],
+        cwd=ROOT,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+        env={**os.environ, "PYTHONUTF8": "1"},
+    )
+
+
+class DashboardBackend(QObject):
+    statusChanged = Signal()
+    systemChanged = Signal()
+    connectedChanged = Signal()
+    actionPendingChanged = Signal()
+    toast = Signal(str, bool)
+    configSaved = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._status: dict[str, Any] = {}
+        self._system: dict[str, Any] = {}
+        self._connected = False
+        self._token = ""
+        self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="mct-ui")
+        self._status_pending = False
+        self._system_pending = False
+        self._action_pending = False
+
+        self.status_timer = QTimer(self)
+        self.status_timer.setInterval(2000)
+        self.status_timer.timeout.connect(self.refreshStatus)
+        self.system_timer = QTimer(self)
+        self.system_timer.setInterval(1000)
+        self.system_timer.timeout.connect(self.refreshSystem)
+
+    @Property("QVariantMap", notify=statusChanged)
+    def status(self) -> dict[str, Any]:
+        return self._status
+
+    @Property("QVariantMap", notify=systemChanged)
+    def system(self) -> dict[str, Any]:
+        return self._system
+
+    @Property(bool, notify=connectedChanged)
+    def connected(self) -> bool:
+        return self._connected
+
+    @Property(bool, notify=actionPendingChanged)
+    def actionPending(self) -> bool:
+        return self._action_pending
+
+    def _begin_action(self) -> bool:
+        if self._action_pending:
+            self.toast.emit("上一个操作尚未完成，请稍候", True)
+            return False
+        self._action_pending = True
+        self.actionPendingChanged.emit()
+        return True
+
+    def _end_action(self) -> None:
+        self._action_pending = False
+        self.actionPendingChanged.emit()
+
+    def _set_connected(self, value: bool) -> None:
+        if self._connected != value:
+            self._connected = value
+            self.connectedChanged.emit()
+
+    @staticmethod
+    def _read_json(request: urllib.request.Request | str, timeout: float = 5.0) -> dict[str, Any]:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+
+    def _get(self, path: str) -> dict[str, Any]:
+        request = urllib.request.Request(API_ROOT + path, headers={"Cache-Control": "no-store"})
+        return self._read_json(request)
+
+    def _post(self, path: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = json.dumps(data or {}, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            API_ROOT + path,
+            data=payload,
+            headers={"Content-Type": "application/json", "X-Dashboard-Token": self._token},
+            method="POST",
+        )
+        try:
+            result = self._read_json(request, timeout=20.0)
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.load(exc)
+                raise RuntimeError(detail.get("error") or f"HTTP {exc.code}") from exc
+            except (ValueError, AttributeError):
+                raise RuntimeError(f"HTTP {exc.code}") from exc
+        if result.get("ok") is False:
+            raise RuntimeError(result.get("error") or "操作失败")
+        return result
+
+    @Slot()
+    def start(self) -> None:
+        self.status_timer.start()
+        self.system_timer.start()
+        self.refreshStatus()
+        self.refreshSystem()
+
+    @Slot()
+    def refreshStatus(self) -> None:
+        if self._status_pending:
+            return
+        self._status_pending = True
+        future = self._pool.submit(self._get, "/api/status")
+
+        def done() -> None:
+            try:
+                value = future.result()
+                self._status = value
+                self._token = value.get("control_token", self._token)
+                self.statusChanged.emit()
+                self._set_connected(True)
+            except Exception:
+                self._set_connected(False)
+            finally:
+                self._status_pending = False
+
+        future.add_done_callback(lambda _f: QTimer.singleShot(0, self, done))
+
+    @Slot()
+    def refreshSystem(self) -> None:
+        if self._system_pending:
+            return
+        self._system_pending = True
+        future = self._pool.submit(self._get, "/api/system")
+
+        def done() -> None:
+            try:
+                self._system = future.result()
+                self.systemChanged.emit()
+            except Exception:
+                # System telemetry is optional. Only /api/status establishes
+                # control readiness and supplies the current mutation token.
+                pass
+            finally:
+                self._system_pending = False
+
+        future.add_done_callback(lambda _f: QTimer.singleShot(0, self, done))
+
+    def _submit_post(self, path: str, data: dict[str, Any] | None = None) -> None:
+        if not self._begin_action():
+            return
+        future = self._pool.submit(self._post, path, data)
+
+        def done() -> None:
+            try:
+                value = future.result()
+                self.toast.emit(value.get("message", "操作已提交"), False)
+                self.refreshStatus()
+            except Exception as exc:
+                self.toast.emit(str(exc), True)
+            finally:
+                self._end_action()
+
+        future.add_done_callback(lambda _f: QTimer.singleShot(0, self, done))
+
+    @Slot(str)
+    def v3Action(self, action: str) -> None:
+        self._submit_post(f"/api/v3/{action}")
+
+    @Slot(str, "QVariantMap")
+    def v4Action(self, action: str, values: dict[str, Any]) -> None:
+        self._submit_post(f"/api/v4/{action}", dict(values))
+
+    @Slot("QVariantMap")
+    def saveV3(self, values: dict[str, Any]) -> None:
+        if not self._begin_action():
+            return
+        future = self._pool.submit(self._post, "/api/v3/config", dict(values))
+
+        def done() -> None:
+            try:
+                future.result()
+                self.configSaved.emit()
+                self.toast.emit("V3 参数已保存", False)
+                self.refreshStatus()
+            except Exception as exc:
+                self.toast.emit(str(exc), True)
+            finally:
+                self._end_action()
+
+        future.add_done_callback(lambda _f: QTimer.singleShot(0, self, done))
+
+    @Slot("QVariantMap", str)
+    def saveAndV3Action(self, values: dict[str, Any], action: str) -> None:
+        """Persist the values visible in the form before starting a V3 job."""
+        if not self._begin_action():
+            return
+        def work() -> dict[str, Any]:
+            self._post("/api/v3/config", dict(values))
+            return self._post(f"/api/v3/{action}")
+
+        future = self._pool.submit(work)
+
+        def done() -> None:
+            try:
+                value = future.result()
+                self.configSaved.emit()
+                self.toast.emit(value.get("message", "参数已保存，任务已启动"), False)
+                self.refreshStatus()
+            except Exception as exc:
+                self.toast.emit(str(exc), True)
+            finally:
+                self._end_action()
+
+        future.add_done_callback(lambda _f: QTimer.singleShot(0, self, done))
+
+    @Slot("QVariantMap")
+    def startGenerate(self, values: dict[str, Any]) -> None:
+        self._submit_post("/api/generate/start", dict(values))
+
+    @Slot()
+    def stopGenerate(self) -> None:
+        self._submit_post("/api/generate/stop")
+
+    @Slot(str, result=str)
+    def pickPath(self, kind: str) -> str:
+        if kind == "output" or kind == "source_dir":
+            return QFileDialog.getExistingDirectory(None, "选择目录", str(ROOT)) or ""
+        if kind == "audio":
+            path, _ = QFileDialog.getOpenFileName(None, "选择音频", str(ROOT), "音频 (*.mp3 *.wav *.flac *.ogg);;全部文件 (*)")
+            return path
+        if kind == "sections":
+            path, _ = QFileDialog.getOpenFileName(None, "选择段落标注", str(ROOT), "段落标注 (*.json *.csv *.lab);;全部文件 (*)")
+            return path
+        path, _ = QFileDialog.getOpenFileName(None, "选择谱面", str(ROOT), "maidata (maidata.txt *.txt);;全部文件 (*)")
+        return path
+
+    @Slot()
+    def shutdown(self) -> None:
+        self.status_timer.stop()
+        self.system_timer.stop()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+def main() -> int:
+    ensure_api()
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MCT.Console.Baseline.0.4.3")
+        except (AttributeError, OSError):
+            pass
+    QQuickStyle.setStyle("Basic")
+    app = QApplication(sys.argv)
+    from release_runtime import configure_fonts
+    configure_fonts()
+    app.setApplicationName("MCT")
+    app.setApplicationDisplayName("MCT 0.4.3 Preview")
+    app.setOrganizationName("MCT")
+    icon_path = ICON if ICON.is_file() else WORK / "assets" / "mct-logo.svg"
+    app.setWindowIcon(QIcon(str(icon_path)))
+
+    lock_path = Path(tempfile.gettempdir()) / "mct-baseline-0.4.3-desktop.lock"
+    lock = QLockFile(str(lock_path))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        return 0
+
+    backend = DashboardBackend()
+    app.aboutToQuit.connect(backend.shutdown)
+    engine = QQmlApplicationEngine()
+    engine.warnings.connect(lambda warnings: [print(item.toString(), file=sys.stderr) for item in warnings])
+    engine.rootContext().setContextProperty("backend", backend)
+    engine.load(QUrl.fromLocalFile(str(QML)))
+    if not engine.rootObjects():
+        return 2
+    if os.environ.get("MCT_QA_PAGE"):
+        engine.rootObjects()[0].setProperty("page", int(os.environ["MCT_QA_PAGE"]))
+    screenshot_path = os.environ.get("MCT_QA_SCREENSHOT")
+    if screenshot_path:
+        def capture() -> None:
+            window = engine.rootObjects()[0]
+            image = app.primaryScreen().grabWindow(window.winId())
+            if not image.save(screenshot_path):
+                print(f"Unable to save QA screenshot: {screenshot_path}", file=sys.stderr)
+            app.quit()
+        QTimer.singleShot(int(os.environ.get("MCT_QA_QUIT_MS", "3500")), capture)
+    elif os.environ.get("MCT_QA_QUIT_MS"):
+        QTimer.singleShot(int(os.environ["MCT_QA_QUIT_MS"]), app.quit)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
