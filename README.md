@@ -35,6 +35,8 @@ MCT 是一个还在打磨的制谱辅助项目。它把音频分析、配置规�
 
 ## 快速开始
 
+首次使用需要联网安装环境，并非免安装 EXE。完整部署包已经带上配套配置库；如果只下载 GitHub 源码，则需要另外下载资源包。
+
 1. 准备 Windows x64、Python **3.11 x64** 与 Python Launcher（`py -3.11`），以及兼容驱动。脚本不自动安装或改动显卡驱动。
 2. 下载源码和配套私有 Release 的 `MCT_baseline_assets_0.4.3.zip`，把资源包放在仓库根目录。源码只携带小型基线权重，较大的配置数据库单独管理。
 3. 双击 **`一键配置环境.cmd`**。它会检测显卡、建立项目 `.venv`、安装匹配的 PyTorch 与运行库、导入校验过的配置库、获取固定版本的检查器，并执行实际 CUDA 前向和反向测试。
@@ -70,4 +72,3 @@ powershell -ExecutionPolicy Bypass -File .\setup_environment.ps1 -GpuIndex 1 -Ba
 - [第三方依赖与素材边界](THIRD_PARTY_NOTICES.md)
 - [验证记录](checks/compatibility-summary.json)
 
-本项目与 SEGA 及官方舞萌团队无隶属关系，不替代制谱器和人工审谱。当前为私有预览，不把实验记录写成效果保证。
