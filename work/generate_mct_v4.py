@@ -620,7 +620,8 @@ def constrained_plan(composer,audio,segments,banned,attempt,locked=None,referenc
         except ValueError as exc:
             harness.original_rejection=dict(render_error=str(exc))
         composer.planning_harness=harness
-        return sequence_plan(composer,audio,segments,banned,attempt,locked,reference_slides)
+        preserved_slides=reference_slides if reference_slides is not None else [slide_heads(row) for row in original]
+        return sequence_plan(composer,audio,segments,banned,attempt,locked,preserved_slides)
     finally:
         composer.shortlist=shortlist;composer.planning_harness=harness
 
@@ -865,7 +866,7 @@ def main():
         # trailing minutes. No event, duration or BPM is truncated.
         end=duration if len(path)==len(segments) else selected_segments[-1]['end_seconds']
         return render_audio_path(selected_segments,path,bpm,offset,a.difficulty,a.level,title,end)
-    checker=CheckerPool(Path(__file__).with_name('muri-checker.json'),a.difficulty,limit=a.attempts*256)
+    checker=CheckerPool(Path(__file__).with_name('muri-checker.json'),a.difficulty,limit=a.attempts*256,workers=1,device=composer.device)
     composer.planning_harness=PlanningHarness(checker,render_path,
         lambda text,path,targets:quality(text,a.difficulty,composer.manifest,a.level,path,targets,a.chart_type),
         frontier=lambda path:segments[len(path)-1]['end_seconds'])

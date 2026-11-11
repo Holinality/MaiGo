@@ -4,6 +4,7 @@ from pathlib import Path
 import unittest
 from types import SimpleNamespace
 import numpy as np
+import torch
 from planning_harness import CheckerSession,CheckerPool,PlanningHarness,PlanningExhausted
 from generate_mct_v4 import sequence_plan,constrained_plan,render_audio_path
 from mct_v4_core import render_chart
@@ -25,8 +26,8 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(self.checker.check(MULTI,'full'),full)
         self.assertEqual(self.checker.calls,2);self.assertEqual(self.checker.hits,1)
 
-    def test_dynamic_prefix_leaves_open_tail_and_does_not_become_full_pass(self):
-        self.assertTrue(self.checker.check(MULTI,'prefix',-.5)['passed'])
+    def test_candidate_tail_is_checked_independently_of_checkpoint_position(self):
+        self.assertFalse(self.checker.check(MULTI,'prefix',-.5)['passed'])
         self.assertFalse(self.checker.check(MULTI,'prefix',2.)['passed'])
         self.assertFalse(self.checker.check(MULTI,'full')['passed'])
         self.assertEqual(self.checker.calls,3)
@@ -109,6 +110,29 @@ class HarnessTests(unittest.TestCase):
             actual,_=constrained_plan(composer,None,[],{},1)
         self.assertIs(actual,path);self.assertEqual(plan.call_count,1)
         self.assertTrue(composer.planning_harness.original_path_reused)
+
+    def test_replanning_retains_mcts_original_slide_reference(self):
+        from unittest.mock import patch
+        source=[dict(events=[dict(objects=['1-5[4:1]'])]),dict(events=[dict(objects=['3-7[4:1]'])])]
+        replacement=[dict(events=[])];targets=[None,None]
+        composer=SimpleNamespace(shortlist=lambda *a,**kw:None)
+        composer.planning_harness=PlanningHarness(self.checker,lambda p:MULTI,lambda *a:dict(passed=True))
+        with patch('generate_mct_v4.sequence_plan',side_effect=[(source,targets),(replacement,targets)]) as plan:
+            result,_=constrained_plan(composer,None,[],{},1)
+        self.assertIs(result,replacement)
+        self.assertEqual(plan.call_args_list[1].args[-1],[1,1])
+        self.assertEqual(composer.planning_harness.initial_slide_budget,2)
+
+    @unittest.skipUnless(torch.cuda.is_available(),'CUDA unavailable')
+    def test_cuda_mask_transaction_matches_full_native_gate(self):
+        pool=CheckerPool(CONFIG,5,limit=32,workers=1,device='cuda');self.addCleanup(pool.close)
+        texts=[CLEAN,MULTI,'&inote_5=(120){4}1w5[4:1],,5h[4:1],,,,E\n']
+        masks=pool.check_many([(t,'prefix',2.) for t in texts])
+        cold=[self.checker.check(t,'full') for t in texts]
+        self.assertEqual([m['passed'] for m in masks],[r['passed'] for r in cold])
+        self.assertEqual([m['static_types'] for m in masks],[r['static_types'] for r in cold])
+        self.assertEqual(pool.workers[0].mask_kernel.device.type,'cuda')
+        self.assertEqual(pool.workers[0].mask_batches,1)
 
     def test_audio_render_is_byte_identical_to_previous_render_recipe(self):
         events=[dict(beat='0',bpm=120,objects=['1']),dict(beat='2',bpm=120,objects=['3h[4:1]'])]
