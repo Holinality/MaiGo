@@ -12,7 +12,7 @@ import hashlib
 import utf8_runtime
 
 
-def audit(file: Path, engine: Path, difficulty: int) -> dict:
+def audit(file: Path, engine: Path, difficulty: int, *, static_only=False, through_seconds=None) -> dict:
     if not (engine / 'judge.py').is_file():
         raise ValueError('MaiMuriDX engine not found')
     text = file.read_text(encoding='utf-8-sig')
@@ -46,11 +46,13 @@ def audit(file: Path, engine: Path, difficulty: int) -> dict:
         static = StaticMuriChecker.check(chart)
         manager = JudgeManager()
         manager.load_chart(chart, NoteActionConverter.generate_action(chart))
-        while manager.note_pointer < len(chart) or manager.active_notes:
+        while (not static_only and (manager.note_pointer < len(chart) or manager.active_notes)
+               and (through_seconds is None or (not static and manager.timer < through_seconds*core.JUDGE_TPS))):
             manager.tick(1)
     invalid = [line for line in parser_log.splitlines() if 'invalid' in line.lower()]
     dynamic = manager.muri_record_list
-    return {'engine': 'MaiMuriDX', 'source': 'https://github.com/Minepig/MaiMuriDX',
+    return {**({'scope':'static-only'} if static_only else {'scope':'prefix','through_seconds':through_seconds} if through_seconds is not None else {}),
+            'engine': 'MaiMuriDX', 'source': 'https://github.com/Minepig/MaiMuriDX',
             'file': str(file.resolve()), 'difficulty': difficulty, 'notes': len(chart),
             'sha256': hashlib.sha256(file.read_bytes()).hexdigest(),
             'first_seconds':first, 'safety_policy':policy,

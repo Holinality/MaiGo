@@ -572,8 +572,12 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 u=used.copy();u[row['motif']]+=1;s=songs.copy();s[row['song']]+=1
                 next_beam.append((cost,path+[row],u,s))
         if not next_beam:raise ValueError(f'片段 {index+1} 没有符合 4/8/12/16/24 分网格与前段衔接的完整配置')
-        beam=prune_beam(next_beam,composer,width=16)
+        harness=getattr(composer,'planning_harness',None)
+        beam=(harness.prune(next_beam,lambda states,width:prune_beam(states,composer,width),width=16)
+              if harness is not None else prune_beam(next_beam,composer,width=16))
     feasible=[state for state in beam if not profile_floor_deficits(state[1],composer)]
+    if getattr(composer,'planning_harness',None) is not None:
+        return composer.planning_harness.finish(feasible or beam,targets),targets
     return (feasible[0] if feasible else beam[0])[1],targets
 
 
@@ -586,6 +590,39 @@ def fit_segments(source,difficulty,audio):
                              bpm=group[0]['bpm'],begin_beat=begin,cells=group,
                              source_events=[c for c in group if c['objects']]))
     return segments
+
+
+def constrained_plan(composer,audio,segments,banned,attempt,locked=None,reference_slides=None):
+    """Preserve a passing original plan; constrain only a rejected candidate.
+
+    Candidate/target retrieval is reused across both beam traversals. There is
+    no random retry, changed scoring, or repeated publication attempt.
+    """
+    harness=composer.planning_harness;shortlist=composer.shortlist;cache={}
+    def cached_shortlist(audio,start,end,bpm,**kwargs):
+        key=(start,end,bpm,json.dumps(kwargs,sort_keys=True,default=lambda v:sorted(v,key=lambda x:(type(x).__name__,repr(x))) if isinstance(v,set) else str(v)))
+        if key not in cache:cache[key]=shortlist(audio,start,end,bpm,**kwargs)
+        return cache[key]
+    composer.shortlist=cached_shortlist
+    try:
+        del composer.planning_harness
+        original,targets=sequence_plan(composer,audio,segments,banned,attempt,locked,reference_slides)
+        harness.initial_slide_budget=sum(slide_heads(r) for r in original)
+        try:
+            text=harness.render(original);review=harness.quality(text,original,targets)
+            if review['passed']:
+                report=harness.checker.check(text,'full')
+                if report['passed']:
+                    harness.original_path_reused=True
+                    return original,targets
+                harness.original_rejection=report
+            else:harness.original_rejection=dict(quality=review.get('issues',[]))
+        except ValueError as exc:
+            harness.original_rejection=dict(render_error=str(exc))
+        composer.planning_harness=harness
+        return sequence_plan(composer,audio,segments,banned,attempt,locked,reference_slides)
+    finally:
+        composer.shortlist=shortlist;composer.planning_harness=harness
 
 
 def render_fit(source,difficulty,segments,path,level,offset):
@@ -605,6 +642,21 @@ def render_fit(source,difficulty,segments,path,level,offset):
     source=set_maidata_field(source,f'des_{difficulty}',f'MCT {VERSION} Fit - review required')
     body=segments[0]['cells'][0]['controls']+''.join(rendered)+'E\n'
     return re.sub(rf'(?ms)(^&inote_{difficulty}=)([^&]*)(?=^&|\Z)',lambda m:m[1]+body,source,count=1)
+
+
+def render_audio_path(segments,path,bpm,offset,difficulty,level,title,duration):
+    """The existing lossless Audio rendering, shared by planning and export."""
+    events=[]
+    for seg,row in zip(segments,path):
+        if not row:continue
+        for event in row['events']:
+            when=seg['start_seconds']+float(F(event['beat']))*60/bpm
+            if when>=duration:raise ValueError('结尾片段越过音频；需要完整结束配置')
+            events.append(dict(beat=str(F(seg['begin_beat'])+F(event['beat'])),bpm=event['bpm'],objects=event['objects']))
+    final_beat=F(math.ceil(max(0.,(duration-offset)*bpm/60)))
+    if not audio_chart_grid_supported(events,final_beat):
+        raise ValueError('Audio 整谱存在非首选采音网格；不量化原始官谱')
+    return render_chart(events,bpm,offset,difficulty,level,title,end_beat=final_beat,preferred_tail_grid=True)
 
 
 def screen_fit_choices(composer,segments,prepared,banned):
@@ -743,7 +795,7 @@ def main():
     p.add_argument('--source',type=Path);p.add_argument('--mode',choices=['audio','fit'],default='audio')
     p.add_argument('--difficulty',type=int,default=5);p.add_argument('--level',type=float,default=12)
     p.add_argument('--bpm',type=float,default=0);p.add_argument('--offset',type=float)
-    p.add_argument('--seed',type=int);p.add_argument('--attempts',type=int,default=24)
+    p.add_argument('--seed',type=int);p.add_argument('--attempts',type=int,default=24,help='规划预算单位，每单位最多 256 次内部检查；不重复整谱生成')
     p.add_argument('--sections',type=Path,help='可选人工/外部结构标注 JSON/CSV/LAB；元素含起点/终点/标签')
     p.add_argument('--transformer-checkpoint',type=Path,help='V4 Transformer；其规划头与官谱配置规划器联合排序')
     p.add_argument('--chart-type',choices=['standard','dx'],default='dx')
@@ -751,7 +803,7 @@ def main():
     a=p.parse_args()
     if not a.output.suffix and not a.output.is_file():a.output=a.output/'maidata.txt'
     if not 1<=a.difficulty<=7 or not 1<=a.level<=15.9 or not math.isfinite(a.bpm) or a.bpm<0 or not 1<=a.attempts<=32:
-        p.error('难度/定数/BPM/重试次数无效')
+        p.error('难度/定数/BPM/规划预算无效')
     if a.offset is not None and (not math.isfinite(a.offset) or abs(a.offset)>3600):p.error('偏移值无效')
     if a.output.exists() or (a.output.parent/'composition.json').exists():raise FileExistsError('请选择新的歌曲输出目录')
     a.output.parent.mkdir(parents=True,exist_ok=True)
@@ -804,33 +856,31 @@ def main():
     if a.mode=='fit':
         composer.fit_audit_source=source;composer.fit_audit_cache={}
         composer.fit_audit_root=a.output.parent/'fit-candidate-audit'
+    from planning_harness import CheckerPool,PlanningHarness
+    title=a.audio.parent.name if a.audio.stem.lower()=='track' else a.audio.stem
+    def render_path(path):
+        selected_segments=segments[:len(path)]
+        if a.mode=='fit':return render_fit(source,a.difficulty,selected_segments,path,a.level,offset)
+        # End the prefix at its real boundary, rather than simulate silent
+        # trailing minutes. No event, duration or BPM is truncated.
+        end=duration if len(path)==len(segments) else selected_segments[-1]['end_seconds']
+        return render_audio_path(selected_segments,path,bpm,offset,a.difficulty,a.level,title,end)
+    checker=CheckerPool(Path(__file__).with_name('muri-checker.json'),a.difficulty,limit=a.attempts*256)
+    composer.planning_harness=PlanningHarness(checker,render_path,
+        lambda text,path,targets:quality(text,a.difficulty,composer.manifest,a.level,path,targets,a.chart_type),
+        frontier=lambda path:segments[len(path)-1]['end_seconds'])
     banned={};history=[];locked={};initial_slide_budget=None;reference_slides=None
-    for attempt in range(1,a.attempts+1):
+    # One bounded planning transaction. --attempts retains its resource-budget
+    # role (256 internal checks per unit), not repeated full-song generation.
+    for attempt in (1,):
         print(json.dumps(dict(stage='compose',attempt=attempt,segments=len(segments))),flush=True)
         try:
-            path,targets=sequence_plan(composer,audio,segments,banned,attempt,locked,reference_slides)
+            path,targets=constrained_plan(composer,audio,segments,banned,attempt,locked,reference_slides)
             if reference_slides is None:reference_slides=[slide_heads(row) for row in path]
             if a.mode=='fit':text=render_fit(source,a.difficulty,segments,path,a.level,offset)
-            else:
-                events=[]
-                for seg,row in zip(segments,path):
-                    if not row:continue
-                    for event in row['events']:
-                        when=seg['start_seconds']+float(F(event['beat']))*60/bpm
-                        if when>=duration:
-                            # Last partial phrase cannot be truncated. Require a
-                            # naturally ending candidate instead of dropping it.
-                            banned.setdefault(segments.index(seg),set()).add(row['id'])
-                            raise ValueError('结尾片段越过音频，重选完整结束配置')
-                        events.append(dict(beat=str(F(seg['begin_beat'])+F(event['beat'])),bpm=event['bpm'],objects=event['objects']))
-                title=a.audio.parent.name if a.audio.stem.lower()=='track' else a.audio.stem
-                final_beat=F(math.ceil(max(0.,(duration-offset)*bpm/60)))
-                if not audio_chart_grid_supported(events,final_beat):
-                    raise ValueError('Audio 整谱存在 32/48/96 分等非首选采音网格；重选完整配置，不量化原始官谱')
-                text=render_chart(events,bpm,offset,a.difficulty,a.level,title,end_beat=final_beat,
-                                  preferred_tail_grid=True)
+            else:text=render_path(path)
             review=quality(text,a.difficulty,composer.manifest,a.level,path,targets,a.chart_type)
-            if initial_slide_budget is None:initial_slide_budget=review['metrics']['slides']
+            if initial_slide_budget is None:initial_slide_budget=composer.planning_harness.initial_slide_budget
             review['initial_slide_budget']=initial_slide_budget
             review['minimum_retained_slides']=math.ceil(initial_slide_budget*.75)
             if review['metrics']['slides']<review['minimum_retained_slides']:
@@ -889,7 +939,7 @@ def main():
                                           donor_geometry=row.get('geometry',dict(rotation=0,mirror=False)) if row else None,
                                           donor_source_id=row.get('source_id',row['id']) if row else None,
                                           predicted_profile=target) for seg,row,target in zip(segments,path,targets)],
-                           attempts=history,warning='通过该版本规则，不保证人工手感；配置来源可追溯，非独立原创排键')
+                           attempts=history,harness=composer.planning_harness.receipt(),warning='通过该版本规则，不保证人工手感；配置来源可追溯，非独立原创排键')
                 atomic_json(a.output.parent/'composition.json',final)
                 print(json.dumps(dict(output=str(a.output),passed=True,version=VERSION,slides=review['metrics']['slides'],seed=seed),ensure_ascii=False),flush=True)
                 return
@@ -899,11 +949,15 @@ def main():
             for i in indices:
                 if path[i]:banned.setdefault(i,set()).add(path[i]['id'])
             locked={i:row for i,row in enumerate(path) if row and i not in indices}
-        except ValueError as exc:
+        except (ValueError,RuntimeError,OSError) as exc:
             history.append(dict(attempt=attempt,passed=False,error=str(exc)))
+        finally:
+            checker.close()
+            atomic_json(a.output.parent/'planning-harness.json',composer.planning_harness.receipt())
         atomic_json(a.output.parent/'composition.json',dict(passed=False,seed=seed,timing=timing,attempts=history))
     atomic_json(a.output.parent/'composition.json',dict(passed=False,seed=seed,timing=timing,attempts=history,
-        reason='完整配置重选仍未通过；保留失败片段与原因，没有删除滑轨或伪装成功导出'))
+        harness=composer.planning_harness.receipt(),
+        reason='有界配置规划未找到通过路径；保留失败原因，不重复整谱生成、不删除滑轨或伪装成功导出'))
     print(json.dumps(dict(passed=False,output=None,report=str(a.output.parent/'composition.json')),ensure_ascii=False),flush=True)
     raise SystemExit(2)
 
