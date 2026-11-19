@@ -510,6 +510,38 @@ def start_generation(options: dict) -> dict:
     engine = options.get('engine', 'v4')
     if engine not in ('v2','v3','v4','v4-transformer'):
         raise ValueError('未知谱面引擎')
+    is_v4 = engine in ('v4', 'v4-transformer')
+    from accent_priority import DEFAULT_MODE, DEFAULT_PLANNING_MODE
+    mode = str(options.get('mode', DEFAULT_MODE if is_v4 else 'audio'))
+    chart_type=options.get('chart_type','dx')
+    version_raw=options.get('game_version')
+    game_version=None
+    if version_raw is not None and str(version_raw).strip():
+        if not is_v4:
+            raise ValueError('目标游戏版本仅支持 V4')
+        from mct_game_versions import parse_game_version, validate_version_type
+        game_version=parse_game_version(version_raw)
+        validate_version_type(game_version,chart_type)
+    if is_v4 and chart_type not in ('standard','dx'):
+        raise ValueError('请选择标准或 DX 谱面')
+    planning_mode = options.get('planning_mode', DEFAULT_PLANNING_MODE if is_v4 else 'joint')
+    if planning_mode not in ('accent-first', 'joint', 'when-what-where', 'song-workload', 'locked-when'):
+        raise ValueError('规划方式无效')
+    if not is_v4 and planning_mode != 'joint':
+        raise ValueError('三段规划仅支持 V4')
+    if planning_mode in ('song-workload', 'locked-when') and mode != 'audio':
+        raise ValueError('此规划方式适用于 Audio')
+    seed = None
+    seed_raw = options.get('seed')
+    if is_v4 and seed_raw is not None and str(seed_raw).strip():
+        try:
+            if isinstance(seed_raw, bool):
+                raise ValueError
+            seed = int(seed_raw)
+            if float(seed_raw) != seed or not 0 <= seed < 2**32:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError('随机种子必须为 0 到 4294967295 的整数') from None
     v4_state=mct_v4_dashboard.status()
     if v4_state['active'] and engine!='v4':
         raise RuntimeError('Transformer 训练中；如需边训练边预览，请选择“V4 配置规划器 · 基线”')
@@ -523,7 +555,6 @@ def start_generation(options: dict) -> dict:
     audio = Path(str(options.get("audio", ""))).expanduser()
     if not audio.is_file():
         raise ValueError("请选择有效的音频文件")
-    mode = str(options.get("mode", "audio"))
     if mode not in ("audio", "fit"):
         raise ValueError("生成模式无效")
     source = Path(str(options.get("source", ""))).expanduser() if options.get("source") else None
@@ -599,19 +630,16 @@ def start_generation(options: dict) -> dict:
     if offset is not None:
         command.extend(["--offset", str(offset)])
     if engine in ('v4','v4-transformer'):
-        chart_type=options.get('chart_type','dx')
-        if chart_type not in ('standard','dx'):raise ValueError('请选择标准或 DX 谱面')
+        command.extend(['--planning-mode', planning_mode])
         command.extend(['--chart-type',chart_type])
+        if game_version is not None:command.extend(['--game-version',str(game_version)])
         if str(options.get('sections','')).strip():
             sections=Path(str(options['sections'])).expanduser()
             if not sections.is_file() or sections.suffix.lower() not in ('.json','.csv','.lab'):
                 raise ValueError('段落标注必须是存在的 JSON/CSV/LAB 文件')
             command.extend(['--sections',str(sections.resolve())])
     if engine=='v4-transformer':command.extend(['--transformer-checkpoint',str(checkpoint)])
-    if engine in ('v4','v4-transformer') and options.get('seed') is not None:
-        seed=int(options['seed'])
-        if isinstance(options['seed'],bool) or float(options['seed'])!=seed or not 0<=seed<2**32:
-            raise ValueError('随机种子必须为 0 到 4294967295 的整数')
+    if is_v4 and seed is not None:
         command.extend(['--seed',str(seed)])
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     job_log=output_dir/'generation.log'
@@ -786,8 +814,10 @@ def payload() -> dict:
     checkpoints = [OUTPUT / "latest.pt", OUTPUT / "best.pt"]
     checkpoints.extend(sorted(OUTPUT.glob("epoch_*.pt"), reverse=True))
     checkpoints.append(ROOT / "checkpoint" / "m40_epoch3_latest.pt")
+    from mct_game_versions import GAME_VERSIONS
     return {
         "release_root": str(ROOT),
+        "game_versions": GAME_VERSIONS,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "control_token": CONTROL_TOKEN,
         "training": training_info(),

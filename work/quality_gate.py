@@ -38,6 +38,11 @@ def publish_candidate(text, output, difficulty, config_path, *, schema='v3',cont
             state['text_format']=FORMAT_VERSION
             state['format_preserved_notes_and_timing']=True
         elif schema!='v2':raise ValueError('Unknown schema')
+        if contract and 'game_version' in contract:
+            if schema!='v3':
+                raise ValueError('目标游戏版本检查需要 V3 谱面语法')
+            from mct_game_versions import verify_chart_version
+            state['game_version']=verify_chart_version(text,difficulty,contract['game_version'])
         digest=hashlib.sha256(candidate.read_bytes()).hexdigest()
         state['content_sha256']=digest
         state['failure_kind']='infrastructure'
@@ -66,6 +71,9 @@ def publish_candidate(text, output, difficulty, config_path, *, schema='v3',cont
                   not result['parse_errors'] and result['static_count']==0 and result['dynamic_count']==0)
         state.update(passed=passed, playability='passed' if passed else 'rejected',failure_kind=None if passed else 'candidate')
         if passed:
+            if 'game_version' in state:
+                result['game_version']=state['game_version']
+                report.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
             # Path.rename on Windows will not replace an existing destination.
             candidate.rename(output)
             state['output'] = str(output)

@@ -12,7 +12,7 @@ import hashlib
 import utf8_runtime
 
 
-def audit(file: Path, engine: Path, difficulty: int) -> dict:
+def audit(file: Path, engine: Path, difficulty: int, *, initialize_tables=True) -> dict:
     if not (engine / 'judge.py').is_file():
         raise ValueError('MaiMuriDX engine not found')
     text = file.read_text(encoding='utf-8-sig')
@@ -32,7 +32,7 @@ def audit(file: Path, engine: Path, difficulty: int) -> dict:
     policy = apply_policy(core, judge)
     REPORT_WRITER.buf = io.StringIO()
     with redirect_stdout(io.StringIO()):
-        init()
+        if initialize_tables:init()
         try:
             chart = SimaiParser.parse_simai_chart(match[1], first)
         except (ValueError, KeyError, TypeError, IndexError, ZeroDivisionError) as exc:

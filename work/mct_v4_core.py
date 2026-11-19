@@ -48,6 +48,14 @@ def object_tail(obj, bpm):
     return max(tails)
 
 
+def action_kind(obj, bpm):
+    """Classify an action for planning while preserving its Simai spelling."""
+    kind = obj['kind']
+    if kind == 'hold' and object_tail(obj, bpm) == 0:
+        return 'tap'
+    return kind
+
+
 def adapt_object(text, source_bpm, target_bpm):
     """Preserve beat-relative waits/motion even for explicit-seconds syntax.
 
@@ -148,7 +156,7 @@ def metrics(events, beats):
             intervals.append(str(beat - previous_beat))
         previous_beat = beat
         for obj in objects:
-            kind = obj['kind']; kinds.append(kind)
+            kind = action_kind(obj, event['bpm']); kinds.append(kind)
             slides += kind == 'slide'
             holds += kind in ('hold', 'touch_hold')
             touches += kind in ('touch', 'touch_hold')
@@ -200,12 +208,13 @@ def risk_features(events, beats):
     for event in events:
         beat=F(event['beat']); attacks.append(float(beat)); parsed=[parse_object(t,event['bpm']) for t in event['objects']]
         for obj in parsed:
-            if obj['kind'] in ('tap','hold','slide'):
+            kind = action_kind(obj, event['bpm'])
+            if kind in ('tap','hold','slide'):
                 key=int(obj['text'][0]); by_key[key].append(float(beat))
-            if obj['kind'] in ('hold','touch_hold'):
+            if kind in ('hold','touch_hold'):
                 life=float(object_tail(obj,event['bpm']));lifetimes.append(life)
-                if obj['kind']=='hold':releases.append((float(beat)+life,int(obj['text'][0])))
-            elif obj['kind']=='slide':
+                if kind=='hold':releases.append((float(beat)+life,int(obj['text'][0])))
+            elif kind=='slide':
                 for branch in obj['branches']:
                     parts=[note_timing('['+s['timing']+']',event['bpm']) for s in branch['segments'] if s['timing']]
                     if parts:

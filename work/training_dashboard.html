@@ -215,13 +215,18 @@
           <div class="gen-field" style="margin-top:10px"><label>输出目录</label><div class="path-row"><input id="genOutput" placeholder="留空则写入 output-5070/generated/时间戳"><button class="btn" onclick="pickFile('output','genOutput')">浏览</button></div></div>
           <div class="gen-field" style="margin-top:10px"><label>段落标注 JSON / CSV / LAB（可选）</label><div class="path-row"><input id="genSections" placeholder="留空自动识别；生成后可编辑 section-labels-used.json"><button class="btn" onclick="pickFile('sections','genSections')">浏览</button></div></div>
           <div class="generate-grid" style="margin-top:12px">
-            <div class="gen-field"><label>模式</label><select id="genMode" class="gen-select"><option value="audio">纯音频生成</option><option value="fit">Fit：保留原采音</option></select></div>
+            <div class="gen-field"><label>模式</label><select id="genMode" class="gen-select"><option value="audio">纯音频生成</option><option value="fit" selected>Fit：保留原采音</option></select></div>
             <div class="gen-field"><label>检查点（不自动替换）</label><select id="genCheckpoint" class="gen-select" onchange="refresh()"><option value="">请选择训练检查点</option></select></div>
-            <div class="gen-field"><label>谱面类型 · Transformer 条件</label><select id="genChartType" class="gen-select"><option value="dx">DX · 含 Touch</option><option value="standard">标准 · 无 Touch</option></select></div>
+            <div class="gen-field"><label>谱面类型 · V4</label><select id="genChartType" class="gen-select"><option value="dx">DX · 含 Touch</option><option value="standard">标准 · 无 Touch</option></select></div>
             <div class="gen-field"><label>难度槽</label><select id="genDifficulty" class="gen-select"><option value="2">BASIC</option><option value="3">ADVANCED</option><option value="4">EXPERT</option><option value="5" selected>MASTER</option><option value="6">Re:MASTER</option></select></div>
           </div><div class="generate-grid" style="margin-top:10px">
             <div class="gen-field"><label>定数 · 控制配置强度</label><input id="genLevel" class="gen-select" type="number" min="1" max="15.9" step="0.1" value="12.0"></div><div class="gen-field"><label>BPM · 每分钟节拍</label><input id="genBpm" class="gen-select" type="number" min="0" step="0.001" placeholder="留空自动识别"></div><div class="gen-field"><label>乐曲偏移 first · 秒</label><input id="genOffset" type="number" step="0.001" min="-3600" max="3600" placeholder="留空自动识别 / 读取原谱"></div>
           </div>
+          <div id="genV4Options"><div class="generate-grid" style="margin-top:10px">
+            <div class="gen-field"><label for="genPlanningMode">V4 规划方式</label><select id="genPlanningMode" class="gen-select"><option value="accent-first" selected>重音优先 · 默认</option><option value="joint">联合规划</option><option value="when-what-where">三段规划 · When / What / Where</option><option value="song-workload">三段规划 · 全曲负荷实验（Audio）</option><option value="locked-when">Audio · 先选并锁定采音</option></select></div>
+            <div class="gen-field"><label for="genGameVersion">目标游戏版本 · 实验</label><select id="genGameVersion" class="gen-select"><option value="">不指定</option></select></div>
+            <div class="gen-field"><label for="genSeed">随机种子 · 可选</label><input id="genSeed" class="gen-select" type="number" min="0" max="4294967295" step="1" placeholder="留空自动随机"></div>
+          </div></div>
           <div class="mode-note">Fit 模式只重新配置键位和手法，输出时间点逐项沿用原谱面。训练运行时需先暂停，避免生成任务争抢 GPU。</div>
           <div class="control-row" style="margin-top:13px"><button id="genStartBtn" class="btn primary" onclick="startGenerate()">开始生成</button><button id="genStopBtn" class="btn danger" onclick="stopGenerate()">停止生成</button></div>
         </div>
@@ -318,7 +323,17 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
   const transformer=$('genEngine').value==='v4-transformer',choice=$('genCheckpoint'),oldChoice=choice.value;
   const items=transformer?(d.v4?.generation_checkpoints||[]):[{path:'latest',label:'当前引擎最新检查点'}],sig=JSON.stringify(items.map(x=>[x.path,x.label,x.capabilities]));
   if(choice.dataset.signature!==sig){choice.replaceChildren(new Option('请选择训练检查点',''));for(const item of items)choice.add(new Option(item.label,item.path));choice.value=transformer?oldChoice:'latest';choice.dataset.signature=sig}
-  choice.disabled=genRunning;$('genChartType').disabled=genRunning||!transformer;
+  const isV4=['v4','v4-transformer'].includes($('genEngine').value);
+  const version=$('genGameVersion');
+  if(version.options.length===1&&(d.game_versions||[]).length){
+    for(const [id,name] of d.game_versions.entries())version.add(new Option(name,String(id)));
+  }
+  choice.disabled=genRunning;$('genChartType').disabled=genRunning||!isV4;
+  version.disabled=genRunning||!isV4;$('genPlanningMode').disabled=genRunning;$('genSeed').disabled=genRunning;
+  for(const arc of $('genPlanningMode').querySelectorAll('option[value="song-workload"],option[value="locked-when"]')){
+    arc.disabled=$('genMode').value!=='audio';
+    if(arc.disabled&&arc.selected)$('genPlanningMode').value='accent-first';
+  }
   const selectedItem=items.find(x=>x.path===choice.value),requestedCapability=`${$('genChartType').value}:${$('genMode').value}:d${$('genDifficulty').value}`;
   const certified=!transformer||!!selectedItem?.capabilities?.includes(requestedCapability);
   $('genStartBtn').disabled=genRunning||running||!!d.v3?.active||!!d.v4?.active||(transformer?(!choice.value||!certified):!d[$('genEngine').value]?.checkpoint);$('genStopBtn').disabled=!genRunning;
@@ -341,7 +356,7 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
   $('checkpoints').textContent=(vm.checkpoint||'尚无 V4 Transformer 训练检查点')+'\n'+(vm.generation_note||'等待 V4 信息');
   if($('genEngine').value==='v3'&&!d.v3?.checkpoint&&!genRunning)$('genState').textContent='等待 V3 检查点 · 历史日志不代表本次结果';
 }
-function selectEngine(){const engine=$('genEngine').value;$('engineNote').textContent=engine==='v4-transformer'?'0.4.3 链路：全曲音频规划与官谱配置检索；Audio 默认限制 4/8/12/16/24 分网格与静音尾；Fit 保留原采音并预看后段。旧版检查点仍可明确选择，须通过整谱验收。':engine==='v4'?'配置规划器单独运行：用于与 Transformer 联合模型对照。':'V3 旧模型对照，不加载 V4 权重。';$('genStartBtn').disabled=true;refresh()}
+function selectEngine(){const engine=$('genEngine').value;$('genV4Options').hidden=!['v4','v4-transformer'].includes(engine);$('engineNote').textContent=engine==='v4-transformer'?'0.4.3 链路：全曲音频规划与官谱配置检索；Audio 默认限制 4/8/12/16/24 分网格与静音尾；Fit 保留原采音并预看后段。旧版检查点仍可明确选择，须通过整谱验收。':engine==='v4'?'配置规划器单独运行：用于与 Transformer 联合模型对照。':'V3 旧模型对照，不加载 V4 权重。';$('genStartBtn').disabled=true;refresh()}
 let v4Loaded=false,v4LearningSupported=false;
 const v4Fields={v4Epochs:'epochs',v4Batch:'batch_size',v4Accum:'gradient_accumulation',v4Workers:'num_workers',v4Lr:'learning_rate',v4Hours:'hours',v4Audit:'audit_samples',v4Decay:'weight_decay',v4Clip:'grad_clip'};
 function renderV4(d){
@@ -367,7 +382,7 @@ async function post(path,data={}){const r=await fetch(path,{method:'POST',header
 async function control(action){if(action==='stop'&&!confirm('停止会丢弃当前尚未完成 epoch 的批次进度，但不会删除已有检查点。确认停止？'))return;['startBtn','pauseBtn','resumeBtn','stopBtn'].forEach(id=>$(id).disabled=true);try{await post(`/api/control/${action}`);notify({start:'训练已启动',pause:'训练已暂停',resume:'训练已继续',stop:'训练已停止'}[action]);await refresh()}catch(e){notify(e.message,true);await refresh()}}
 async function setDeadline(){try{await post('/api/control/deadline',{hours:Number($('runtimeHours').value)});notify('运行时限已设置');await refresh()}catch(e){notify(e.message,true)}}
 async function pickFile(kind,target){try{const v=await post('/api/pick',{kind});if(v.path)$(target).value=v.path}catch(e){notify(e.message,true)}}
-async function startGenerate(){const engine=$('genEngine').value;const data={engine,chart_type:$('genChartType').value,audio:$('genAudio').value,source:$('genChart').value,output:$('genOutput').value,sections:$('genSections').value,mode:$('genMode').value,checkpoint:$('genCheckpoint').value,difficulty:Number($('genDifficulty').value),level:Number($('genLevel').value),bpm:$('genBpm').value,offset:$('genOffset').value};$('genStartBtn').disabled=true;try{await post('/api/generate/start',data);notify(engine.toUpperCase()+' 谱面任务已启动');await refresh()}catch(e){notify(e.message,true);await refresh()}}
+async function startGenerate(){const engine=$('genEngine').value;const data={engine,chart_type:$('genChartType').value,audio:$('genAudio').value,source:$('genChart').value,output:$('genOutput').value,sections:$('genSections').value,mode:$('genMode').value,checkpoint:$('genCheckpoint').value,difficulty:Number($('genDifficulty').value),level:Number($('genLevel').value),bpm:$('genBpm').value,offset:$('genOffset').value};if(['v4','v4-transformer'].includes(engine)){data.planning_mode=$('genPlanningMode').value;data.seed=$('genSeed').value.trim()||null;data.game_version=$('genGameVersion').value}$('genStartBtn').disabled=true;try{await post('/api/generate/start',data);notify(engine.toUpperCase()+' 谱面任务已启动');await refresh()}catch(e){notify(e.message,true);await refresh()}}
 async function stopGenerate(){if(!confirm('确认停止当前谱面生成任务？'))return;try{await post('/api/generate/stop');notify('谱面生成已停止');await refresh()}catch(e){notify(e.message,true)}}
 function updateEffectiveBatch(){const b=document.querySelector('[data-key="batch_size"]'),a=document.querySelector('[data-key="gradient_accumulation"]');$('effectiveBatch').textContent=`等效 Batch ${(Number(b.value)||0)*(Number(a.value)||0)}`}
 async function saveConfig(event){event.preventDefault();const data={training:{},hardware:{}};document.querySelectorAll('#configForm input').forEach(x=>{data[x.dataset.section][x.dataset.key]=x.type==='checkbox'?x.checked:Number(x.value)});try{const v=await post('/api/config',data);configLoaded=false;notify('训练参数已保存');await refresh()}catch(e){notify(e.message,true)}}

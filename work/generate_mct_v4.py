@@ -20,17 +20,20 @@ import utf8_runtime
 from chart_schema_v2 import field, read_text
 from chart_schema_v3 import parse_chart
 from dataset_v2 import extract_audio, SR, HOP
-from mct_v4_core import (SCHEMA, VERSION, adapt_object, atomic_json, audio_context, metrics, risk_features,
+from mct_v4_core import (FIELDS, SCHEMA, VERSION, adapt_object, atomic_json, audio_context, metrics, risk_features,
                          occupied_end, phrase_events, render_chart, section_hypotheses,
                          audio_grid_supported,audio_row_grid_supported,audio_chart_grid_supported,last_active_audio_seconds)
 from mct_v4_model import PhrasePlanner
 from mct_v4_risks import POLICY, validation_gate
 from quality_gate import publish_candidate
 from difficulty_v041 import envelope, within
+from accent_priority import AccentProfile, DEFAULT_MODE, DEFAULT_PLANNING_MODE
+from mct_game_versions import GAME_VERSIONS, parse_game_version, phrase_supported, validate_version_type
 
 
 class Composer:
-    def __init__(self, checkpoint, level, difficulty, seed, transformer_checkpoint=None, chart_type='dx', device='auto'):
+    def __init__(self, checkpoint, level, difficulty, seed, transformer_checkpoint=None, chart_type='dx', device='auto', *, game_version=None):
+        validate_version_type(game_version,chart_type)
         checkpoint=Path(checkpoint).resolve()
         ck=torch.load(checkpoint,map_location='cpu',weights_only=True)
         if ck.get('schema')!=SCHEMA:
@@ -72,7 +75,14 @@ class Composer:
         self.transformer = TransformerProfile(transformer_checkpoint,chart_type,difficulty,level,self.device) if transformer_checkpoint else None
         self.rows=[dict(id=r[0],song=r[1],level=r[2],bpm=r[3],beats=r[4],entry_clear=bool(r[5]),
                         motif=r[6],events=json.loads(r[7]),y=np.frombuffer(r[8],np.float32)) for r in raw]
-        for row in self.rows:row['stats']=metrics(row['events'],row['beats'])
+        hold_index = FIELDS.index('hold_share')
+        for row in self.rows:
+            row['stats'] = metrics(row['events'], row['beats'])
+            # Installed banks may still count zero-duration outer Holds in y.
+            # Update this field in memory; the original bank stays read-only.
+            row['y'] = row['y'].copy()
+            if np.isfinite(row['y'][hold_index]):
+                row['y'][hold_index] = row['stats']['vector'][hold_index]
         from reference_context_v4 import REFERENCE_POLICY
         if self.transformer and self.transformer.model.reference_policy==REFERENCE_POLICY:
             from community_phrases_v4 import phrases_from_references
@@ -80,6 +90,14 @@ class Composer:
             self.rows.extend(supplemental)
             self.transformer.provenance.update(community_configuration_phrases=len(supplemental),
                                               community_phrase_exclusions=exclusions)
+        if game_version is not None:
+            available=len(self.rows)
+            self.rows=[r for r in self.rows if phrase_supported(r['events'],game_version)]
+            self.version_pool=dict(id=game_version,name=GAME_VERSIONS[game_version],
+                                   before=available,compatible=len(self.rows))
+            if len(self.rows)<16:
+                raise ValueError(f'{GAME_VERSIONS[game_version]} 合法完整配置仅 {len(self.rows)}/{available} 段，'
+                                 '不足 16 段；请选择有配置支持的组合')
         if len(self.rows)<16:
             raise ValueError('目标等级附近训练配置不足 16 段；请补充对应等级素材或调整目标等级')
         self.strain_limits=envelope(self.rows)
@@ -221,8 +239,13 @@ class TransformerProfile:
         return result
 
     def shortlist(self,audio,start,end,bpm,*,count=None,banned=(),limit=24,audio_end=False,source_beats=None,
-                  note_end_seconds=None):
-        target=self.target(audio,start,end,bpm)
+                  note_end_seconds=None,locked_beats=None,source_clock=None):
+        if locked_beats is not None:
+            count = len(locked_beats)
+            source_beats = [float(F(b)) for b in locked_beats]
+            limit = max(limit, 64)
+        workload=getattr(self,"workload_targets",{}).get(start)
+        target=workload[0] if workload is not None else self.target(audio,start,end,bpm)
         # Element-family balance is part of the configuration, not cosmetic
         # post-processing.  In particular, weak weights here allowed a DX
         # target with 5--8% touch notes to retrieve almost touch-free phrases.
@@ -245,11 +268,28 @@ class TransformerProfile:
         allowed=[i for i,r in enumerate(self.rows) if r['id'] not in banned and (count is None or len(r['events'])==count)
                  and within(r,bpm,self.strain_limits,source_beats)
                  and (source_beats is not None or audio_row_grid_supported(r))
-                 and (not (audio_end or note_end_seconds is not None) or
+                 and (locked_beats is not None or not (audio_end or note_end_seconds is not None) or
                       float(occupied_end(r['events']))<=available_beats+1e-7)]
+        if locked_beats is not None and (audio_end or note_end_seconds is not None):
+            from audio_when import mapped_end
+            allowed = [i for i in allowed if float(mapped_end(self.rows[i], locked_beats)) <= available_beats+1e-7]
+        if locked_beats is not None and allowed:
+            from audio_when import mapped_end
+            contained = [i for i in allowed
+                         if mapped_end(self.rows[i],locked_beats) <= 8]
+            # Fit the existing shape to the frozen clock. Prefer donors whose
+            # actions end inside the phrase so the next attack stays available.
+            if len(contained) >= 24:
+                allowed = contained
         if not allowed:raise ValueError(f'没有可衔接的完整配置（采音数 {count}）；不使用单点兜底')
+        if workload is not None and workload[3]:
+            from song_workload import coverage_mask
+            required_cells=coverage_mask(workload[3],3)
+            allowed=[i for i in allowed if self.workload_coverage[i]&required_cells==required_cells]
+            if not allowed:raise ValueError('持续脉冲段缺少支持采音的完整配置')
         had_far=any(abs(math.log2(max(1.,self.rows[i]['bpm'])/max(1.,bpm)))>math.log2(1.3) for i in allowed)
-        near=tempo_compatible_candidates(self.rows,allowed,bpm,required_families(self),minimum=min(8,len(allowed)))
+        near=tempo_compatible_candidates(self.rows,allowed,bpm,
+            required_families(self) if locked_beats is None else (),minimum=min(8,len(allowed)))
         if not near:raise ValueError(f'BPM {bpm:g} 附近没有兼容的完整官谱配置；拒绝跨极端速度硬套')
         if len(near)<len(allowed):allowed=near
         elif had_far:self.tempo_fallbacks[round(float(bpm))]+=1
@@ -260,7 +300,10 @@ class TransformerProfile:
             for i in allowed:
                 candidate_beats=np.array([float(F(e['beat'])) for e in self.rows[i]['events']])
                 distance[i]+=16*float(np.mean(np.abs(candidate_beats-target_beats)))
-        ordered=sorted(allowed,key=lambda i:distance[i])
+        accent = (AccentProfile(audio,start,end,bpm,source_clock)
+                  if getattr(self,'planning_mode','joint')=='accent-first' else None)
+        ordered=sorted(allowed,key=lambda i:distance[i]+(
+            accent.grid_cost(self.rows[i]['events']) if accent is not None else 0.))
         chosen=ordered[:max(limit*4,96)]
         # Keep whole sparse phrases available for budget correction; never
         # achieve a lower level by deleting individual objects after selection.
@@ -283,9 +326,38 @@ class TransformerProfile:
             # merely have the right count and overall note-family histogram.
             # Fit has a source-locked grid, so this term cannot change it.
             score=float(distance[i])+phrase_rhythm_cost(rhythm,row)
+            if accent is not None:
+                score+=accent.configuration_cost(row['events'])
+            if workload is not None:
+                from difficulty_v041 import strain
+                key=(row['id'],bpm)
+                if key not in self.workload_strain:self.workload_strain[key]=strain(row['events'],bpm)
+                peak,motion=self.workload_strain[key]
+                score+=((peak-workload[1])/max(1.,.25*workload[1]))**2
+                score+=((motion-workload[2])/max(4.,.5*workload[2]))**2
+                if workload[3]:
+                    beats=self.workload_beats[row['id']]
+                    score+=sum(1 for p in workload[3] if p not in beats)/2
             ranked.append((score,row))
         ranked=sorted(ranked,key=lambda v:v[0])
         from chart_geometry_v4 import expand_choices
+        if getattr(self,'planning_mode','joint') in ('accent-first','when-what-where','song-workload','locked-when'):
+            from when_what_where import staged_choices
+            shortlist=staged_choices(ranked,target,self.ys,lambda row:phrase_rhythm_cost(rhythm,row),
+                source_beats,self.planning_seed,start,limit,required,select_diverse_candidates)
+            choices = expand_choices(shortlist,start,banned)
+            if locked_beats is not None:
+                from audio_when import map_phrase
+                from chart_geometry_v4 import transform_row
+                # Reorient a subset so different lanes remain available at
+                # the boundary without touching any anchor.
+                choices += [(score,transform_row(row,rotation,False))
+                            for score,row in shortlist[:8] for rotation in (2,4,6)]
+                unique = {}
+                for score,row in choices:
+                    unique.setdefault(row['id'], (score,map_phrase(row,locked_beats)))
+                choices = list(unique.values())
+            return choices,target
         return expand_choices(select_diverse_candidates(ranked,required,limit),start,banned),target
 
 # shortlist operates on Composer state.  Keep TransformerProfile focused on
@@ -472,12 +544,15 @@ def prune_beam(states,composer,width=12):
 def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_slides=None):
     # Beam states carry donor history and tail occupancy across phrase edges.
     beam=[(0.,[],Counter(),Counter())];targets=[]
-    prepared={}
+    prepared={};locked_choices={}
     for index,segment in enumerate(segments):
         if 'source_events' in segment and segment['source_events'] and not (locked and index in locked):
+            clock = (tuple((float(F(c['start'])),c['bpm']) for c in segment['source_events'])
+                     if getattr(composer,'planning_mode','joint')=='accent-first' else None)
             prepared[index]=composer.shortlist(audio,segment['start_seconds'],segment['end_seconds'],segment['bpm'],
                 count=len(segment['source_events']),banned=banned.get(index,set()),
-                source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']])
+                source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']],
+                **({'source_clock':clock} if clock is not None else {}))
     if prepared and hasattr(composer,'fit_audit_source'):
         screen_fit_choices(composer,segments,prepared,banned)
     # A Fit source supplies attack grids on both sides of each phrase.  Build
@@ -490,7 +565,7 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
             if following is not None:future[index]=prepared[following]
     for index,segment in enumerate(segments):
         count=len(segment['source_events']) if 'source_events' in segment else None
-        if segment.get('silence') or count==0:
+        if segment.get('silence') or count==0 or segment.get('when_beats') == ():
             for _,path,_,_ in beam:path.append(None)
             targets.append(None);continue
         if locked and index in locked:
@@ -499,12 +574,16 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
         elif index in prepared:
             choices,target=prepared[index]
         else:
+            frozen = {'locked_beats':segment['when_beats']} if 'when_beats' in segment else {}
             choices,target=composer.shortlist(audio,segment['start_seconds'],segment['end_seconds'],segment['bpm'],
                                               count=count,banned=banned.get(index,set()),
                                               audio_end='source_events' not in segment and index==len(segments)-1,
                                               note_end_seconds=segment.get('note_end_seconds'),
-                                              source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']] if 'source_events' in segment else None)
+                                              source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']] if 'source_events' in segment else None,
+                                              **frozen)
         targets.append(target.tolist());next_beam=[]
+        if 'when_beats' in segment:
+            locked_choices[index]=choices
         for score,path,used,songs in beam:
             previous_index=next((j for j in range(len(path)-1,-1,-1) if path[j] is not None),None)
             previous=path[previous_index] if previous_index is not None else None
@@ -515,12 +594,15 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                     active_count=sum(not s.get('silence') and s.get('source_events',True)!=[] for s in segments)
                     if mirror_count>=int(active_count*.35):continue
                     if previous and previous.get('geometry',{}).get('mirror'):continue
-                if previous and count is None:
+                if previous and count is None and not getattr(composer,'external_when',False):
                     gap=(F(str(segment['begin_beat']))+F(row['events'][0]['beat'])
                          -F(str(segments[previous_index]['begin_beat']))-F(previous['events'][-1]['beat']))
                     if not audio_grid_supported(gap):continue
                 cost=score+local+.5*used[row['motif']]+.1*songs[row['song']]
                 cost+=phrase_repeat_cost(path,row)
+                if 'where_geometry' in row:
+                    # Count complete structures even if their source or D8 placement differs.
+                    cost+=sum(1 for old in path if old and old['where_geometry']==row['where_geometry'])
                 if index in future:
                     next_choices,next_target=future[index]
                     cost+=fit_future_cost(row,target,next_choices,next_target,composer.ys)
@@ -529,7 +611,14 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                     # depleted chart after searching all its phrases.
                     expected=math.ceil(sum(reference_slides[:index+1])*.75)
                     actual=sum(slide_heads(r) for r in path)+slide_heads(row)
-                    cost+=2.*max(0,expected-actual)
+                    slide_deficit = max(0,expected-actual)
+                    if 'when_beats' in segment:
+                        # A dense locked grid can make Slide-rich paths rarer.
+                        # Preserve them during search, not only at the final
+                        # 75% publication threshold.
+                        cost+=12.*slide_deficit
+                    else:
+                        cost+=2.*slide_deficit
                 if previous:
                     transition=composer.transition_risk(previous,row)
                     # The checker-supervised head sees the concatenated timing,
@@ -573,10 +662,24 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 next_beam.append((cost,path+[row],u,s))
         if not next_beam:raise ValueError(f'片段 {index+1} 没有符合 4/8/12/16/24 分网格与前段衔接的完整配置')
         harness=getattr(composer,'planning_harness',None)
-        beam=(harness.prune(next_beam,lambda states,width:prune_beam(states,composer,width),width=16)
-              if harness is not None else prune_beam(next_beam,composer,width=16))
+        try:
+            beam=(harness.prune(next_beam,lambda states,width:prune_beam(states,composer,width),width=16)
+                  if harness is not None else prune_beam(next_beam,composer,width=16))
+        except ValueError as exc:
+            if 'when_beats' not in segment:
+                raise
+            raise ValueError(f"第 {index+1} 段（{segment['start_seconds']:.3f} 秒，"
+                             f"{len(segment['when_beats'])} 个锁定出音点）：{exc}") from exc
     feasible=[state for state in beam if not profile_floor_deficits(state[1],composer)]
     if getattr(composer,'planning_harness',None) is not None:
+        if locked_choices:
+            from audio_when import restore_slide_budget
+            harness=composer.planning_harness
+            floor=math.ceil(harness.initial_slide_budget*.75)
+            backup=restore_slide_budget(beam,locked_choices,segments,composer,floor,slide_heads,harness.checker,
+                                        F(str(composer.when_offset)))
+            if backup is not None:
+                return harness.finish([backup,*(feasible or beam)],targets),targets
         return composer.planning_harness.finish(feasible or beam,targets),targets
     return (feasible[0] if feasible else beam[0])[1],targets
 
@@ -645,7 +748,7 @@ def render_fit(source,difficulty,segments,path,level,offset):
     return re.sub(rf'(?ms)(^&inote_{difficulty}=)([^&]*)(?=^&|\Z)',lambda m:m[1]+body,source,count=1)
 
 
-def render_audio_path(segments,path,bpm,offset,difficulty,level,title,duration):
+def render_audio_path(segments,path,bpm,offset,difficulty,level,title,duration,external_when=False):
     """The existing lossless Audio rendering, shared by planning and export."""
     events=[]
     for seg,row in zip(segments,path):
@@ -655,7 +758,7 @@ def render_audio_path(segments,path,bpm,offset,difficulty,level,title,duration):
             if when>=duration:raise ValueError('结尾片段越过音频；需要完整结束配置')
             events.append(dict(beat=str(F(seg['begin_beat'])+F(event['beat'])),bpm=event['bpm'],objects=event['objects']))
     final_beat=F(math.ceil(max(0.,(duration-offset)*bpm/60)))
-    if not audio_chart_grid_supported(events,final_beat):
+    if not external_when and not audio_chart_grid_supported(events,final_beat):
         raise ValueError('Audio 整谱存在非首选采音网格；不量化原始官谱')
     return render_chart(events,bpm,offset,difficulty,level,title,end_beat=final_beat,preferred_tail_grid=True)
 
@@ -688,17 +791,19 @@ def screen_fit_choices(composer,segments,prepared,banned):
             process=subprocess.Popen([cfg['python'],'-X','utf8',str(Path(__file__).with_name('mct_v4_audit_batch.py')),
                 '--jobs',str(job_file.resolve()),'--engine',cfg['engine'],'--output',str(output.resolve())],
                 stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            started=time.monotonic();last=-1
+            last_progress=time.monotonic();last=0
             try:
                 while process.poll() is None:
-                    if time.monotonic()-started>300:raise RuntimeError('Fit 候选检查超时，日志：'+str(root))
+                    if time.monotonic()-last_progress>300:raise RuntimeError('Fit 候选检查 300 秒无进展，日志：'+str(root))
                     time.sleep(2)
                     try:
                         with log_path.open('rb') as tail:
                             tail.seek(0,2);tail.seek(max(0,tail.tell()-2048));lines=tail.read().decode('utf-8',errors='replace').splitlines()
                         latest=json.loads(lines[-1]);done=latest['batch']
-                        if done!=last:
-                            print(json.dumps(dict(stage='fit_candidate_audit',batch=done,batches=len(jobs))),flush=True);last=done
+                        if last<done<=len(jobs):
+                            last=done
+                            last_progress=time.monotonic()
+                            print(json.dumps(dict(stage='fit_candidate_audit',batch=done,batches=len(jobs))),flush=True)
                     except (OSError,ValueError,IndexError,KeyError):pass
             finally:
                 if process.poll() is None:process.terminate();process.wait(timeout=10)
@@ -793,15 +898,27 @@ def conflict_segments(report,segments,text=None,difficulty=5):
 def main():
     p=argparse.ArgumentParser()
     for name in ('checkpoint','audio','output'):p.add_argument('--'+name,type=Path,required=True)
-    p.add_argument('--source',type=Path);p.add_argument('--mode',choices=['audio','fit'],default='audio')
+    p.add_argument('--source',type=Path);p.add_argument('--mode',choices=['audio','fit'],default=DEFAULT_MODE)
     p.add_argument('--difficulty',type=int,default=5);p.add_argument('--level',type=float,default=12)
     p.add_argument('--bpm',type=float,default=0);p.add_argument('--offset',type=float)
     p.add_argument('--seed',type=int);p.add_argument('--attempts',type=int,default=24,help='规划预算单位，每单位最多 256 次内部检查；不重复整谱生成')
     p.add_argument('--sections',type=Path,help='可选人工/外部结构标注 JSON/CSV/LAB；元素含起点/终点/标签')
     p.add_argument('--transformer-checkpoint',type=Path,help='V4 Transformer；其规划头与官谱配置规划器联合排序')
     p.add_argument('--chart-type',choices=['standard','dx'],default='dx')
+    p.add_argument('--game-version',type=parse_game_version,help='目标游戏版本（实验）；可用版本名或 0–26，留空保持现有配置池')
     p.add_argument('--device',choices=['auto','cpu','cuda'],default='auto')
+    p.add_argument('--planning-mode',choices=['accent-first','joint','when-what-where','song-workload','locked-when'],default=DEFAULT_PLANNING_MODE)
+    p.add_argument('--when-recovery',action='append',type=float,nargs=2,default=[],metavar=('START','END'),
+                   help='锁定 WHEN 模式的低负荷提示，使用音频绝对秒数')
+    p.add_argument('--studio-when',type=Path,help='锁定 WHEN 模式读取 Studio 原生采音文件')
     a=p.parse_args()
+    try:validate_version_type(a.game_version,a.chart_type)
+    except ValueError as exc:p.error(str(exc))
+    if a.planning_mode in ('song-workload','locked-when') and a.mode!='audio':p.error('此规划模式适用于 Audio；Fit 使用原谱采音')
+    if a.mode=='fit' and (a.source is None or not a.source.is_file()):p.error('Fit 需要有效原谱文件，请提供 --source')
+    if a.when_recovery and a.planning_mode!='locked-when':p.error('--when-recovery 需要 --planning-mode locked-when')
+    if a.studio_when and (a.planning_mode!='locked-when' or a.when_recovery):
+        p.error('--studio-when 需要锁定 WHEN 模式，并保留 Studio 自己的休息安排')
     if not a.output.suffix and not a.output.is_file():a.output=a.output/'maidata.txt'
     if not 1<=a.difficulty<=7 or not 1<=a.level<=15.9 or not math.isfinite(a.bpm) or a.bpm<0 or not 1<=a.attempts<=32:
         p.error('难度/定数/BPM/规划预算无效')
@@ -822,11 +939,15 @@ def main():
     from section_labels_v043 import normalize
     structure_segments=normalize(structure_segments,duration)
     atomic_json(a.output.parent/'section-labels-used.json',structure_segments)
-    composer=Composer(a.checkpoint,a.level,a.difficulty,seed,a.transformer_checkpoint,a.chart_type,a.device)
+    composer=Composer(a.checkpoint,a.level,a.difficulty,seed,a.transformer_checkpoint,a.chart_type,a.device,
+                      game_version=a.game_version)
+    if a.game_version is not None:
+        print(json.dumps(dict(stage='game_version',**composer.version_pool),ensure_ascii=False),flush=True)
+    composer.planning_mode=a.planning_mode
+    composer.planning_seed=seed
     print(json.dumps(dict(stage='audio_features',device=str(composer.device),structure=structure_source),ensure_ascii=False),flush=True)
     from generate_syntax_v3 import apply_fit_metadata
     if a.mode=='fit':
-        if not a.source or not a.source.is_file():raise ValueError('Fit 需要有效原谱文件')
         source=apply_fit_metadata(read_text(a.source),a.difficulty,a.level,a.offset)
         cells=parse_chart(source,a.difficulty)
         segments=fit_segments(source,a.difficulty,audio)
@@ -857,15 +978,50 @@ def main():
     if a.mode=='fit':
         composer.fit_audit_source=source;composer.fit_audit_cache={}
         composer.fit_audit_root=a.output.parent/'fit-candidate-audit'
+    when_plan_path = None
+    if a.planning_mode in ('song-workload','locked-when'):
+        from song_workload import build,coverage_mask
+        composer.workload_targets,plan=build(composer,audio,segments,bpm)
+        composer.workload_strain={}
+        composer.workload_beats={r['id']:frozenset(F(e['beat']) for e in r['events']) for r in composer.rows}
+        composer.workload_coverage=[coverage_mask(composer.workload_beats[r['id']],1) for r in composer.rows]
+        atomic_json(a.output.parent/'song_plan.json',plan)
+        if a.planning_mode=='locked-when':
+            from audio_when import freeze, import_studio_when
+            composer.external_when = a.studio_when is not None
+            composer.when_offset = offset
+            if composer.external_when:
+                when = import_studio_when(a.studio_when,a.audio,segments,offset,bpm,a.difficulty,a.level,duration)
+            else:
+                nearby_counts = Counter(len(row['events']) for row in composer.rows
+                                        if abs(math.log2(row['bpm']/bpm)) <= math.log2(1.5))
+                when = freeze(audio,segments,plan,[count for count,n in nearby_counts.items() if n>=8],
+                              offset,bpm,a.when_recovery)
+            when_plan_path = a.output.parent/'when_plan.json'
+            atomic_json(when_plan_path,when)
+            contract['event_times'] = when['event_times']
+            # The anchor selector has already applied the audio evidence. Do
+            # not judge mapped candidates on their obsolete original grid.
+            composer.workload_targets = {start:(target,peak,motion,())
+                                         for start,(target,peak,motion,_) in composer.workload_targets.items()}
     from planning_harness import CheckerPool,PlanningHarness
+    if a.game_version is not None:
+        from generate_syntax_v3 import set_maidata_field
+        contract['game_version']=a.game_version
     title=a.audio.parent.name if a.audio.stem.lower()=='track' else a.audio.stem
     def render_path(path):
         selected_segments=segments[:len(path)]
-        if a.mode=='fit':return render_fit(source,a.difficulty,selected_segments,path,a.level,offset)
-        # End the prefix at its real boundary, rather than simulate silent
-        # trailing minutes. No event, duration or BPM is truncated.
-        end=duration if len(path)==len(segments) else selected_segments[-1]['end_seconds']
-        return render_audio_path(selected_segments,path,bpm,offset,a.difficulty,a.level,title,end)
+        if a.mode=='fit':
+            text=render_fit(source,a.difficulty,selected_segments,path,a.level,offset)
+        else:
+            # End the prefix at its real boundary. No action is truncated.
+            end=duration if len(path)==len(segments) else selected_segments[-1]['end_seconds']
+            text=render_audio_path(selected_segments,path,bpm,offset,a.difficulty,a.level,title,end,
+                                   external_when=getattr(composer,'external_when',False))
+        if a.game_version is not None:
+            text=set_maidata_field(text,'versionid',str(a.game_version))
+            text=set_maidata_field(text,'version',GAME_VERSIONS[a.game_version])
+        return text
     checker=CheckerPool(Path(__file__).with_name('muri-checker.json'),a.difficulty,limit=a.attempts*256,workers=1,device=composer.device)
     composer.planning_harness=PlanningHarness(checker,render_path,
         lambda text,path,targets:quality(text,a.difficulty,composer.manifest,a.level,path,targets,a.chart_type),
@@ -878,8 +1034,7 @@ def main():
         try:
             path,targets=constrained_plan(composer,audio,segments,banned,attempt,locked,reference_slides)
             if reference_slides is None:reference_slides=[slide_heads(row) for row in path]
-            if a.mode=='fit':text=render_fit(source,a.difficulty,segments,path,a.level,offset)
-            else:text=render_path(path)
+            text=render_path(path)
             review=quality(text,a.difficulty,composer.manifest,a.level,path,targets,a.chart_type)
             if initial_slide_budget is None:initial_slide_budget=composer.planning_harness.initial_slide_budget
             review['initial_slide_budget']=initial_slide_budget
@@ -941,6 +1096,16 @@ def main():
                                           donor_source_id=row.get('source_id',row['id']) if row else None,
                                           predicted_profile=target) for seg,row,target in zip(segments,path,targets)],
                            attempts=history,harness=composer.planning_harness.receipt(),warning='通过该版本规则，不保证人工手感；配置来源可追溯，非独立原创排键')
+                if a.game_version is not None:
+                    final['game_version']=state['game_version']
+                    final['version_pool']=composer.version_pool
+                if a.planning_mode in ('accent-first','when-what-where','song-workload','locked-when'):
+                    from when_what_where import describe
+                    final['planning_mode']=a.planning_mode
+                    final['when_what_where']=describe(path,segments)
+                if when_plan_path is not None:
+                    final['locked_when'] = dict(path=str(when_plan_path), event_count=len(contract['event_times']),
+                                               sha256=hashlib.sha256(when_plan_path.read_bytes()).hexdigest())
                 atomic_json(a.output.parent/'composition.json',final)
                 print(json.dumps(dict(output=str(a.output),passed=True,version=VERSION,slides=review['metrics']['slides'],seed=seed),ensure_ascii=False),flush=True)
                 return

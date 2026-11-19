@@ -16,6 +16,7 @@ ApplicationWindow {
     property string toastText: ""
     property bool toastError: false
     property var st: backend.status || ({})
+    property var gameVersionOptions: ["目标游戏版本 · 实验 · 不指定"]
     property var sys: backend.system || ({})
     property var gpu: sys.gpu || ({})
     property var host: sys.system || ({})
@@ -92,6 +93,20 @@ ApplicationWindow {
         return h ? h+"时 "+m+"分" : m+"分 "+s+"秒"
     }
     function pick(kind, field) { const path=backend.pickPath(kind); if(path) field.text=path }
+    function loadGameVersions() {
+        const choices=["目标游戏版本 · 实验 · 不指定"].concat(st.game_versions||[])
+        if (JSON.stringify(choices)!==JSON.stringify(gameVersionOptions)) gameVersionOptions=choices
+    }
+    function generationValues() {
+        const engine=(checkpointBox.currentIndex+1)===0?"v4-transformer":(checkpointBox.currentIndex+1)===1?"v4":"v3"
+        const values={engine:engine,mode:modeBox.currentIndex===0?"audio":"fit",audio:audioField.text,source:chartField.text,output:outputField.text,sections:sectionsField.text,difficulty:difficultyBox.currentIndex+2,level:Number(levelField.text),bpm:bpmField.text,offset:offsetField.text,chart_type:chartTypeBox.currentIndex===0?"dx":"standard",checkpoint:engine==="v4-transformer"?root.generationCheckpoint:"latest"}
+        if (engine==="v4" || engine==="v4-transformer") {
+            values.planning_mode=["accent-first","joint","when-what-where","song-workload","locked-when"][Math.max(0,planningBox.currentIndex)]
+            values.seed=seedField.text.trim() || null
+            if (gameVersionBox.currentIndex>0) values.game_version=gameVersionBox.currentIndex-1
+        }
+        return values
+    }
     function showToast(text, error) {
         toastText=text; toastError=error; toastBox.visible=true; toastAnim.restart(); toastTimer.restart()
     }
@@ -480,15 +495,15 @@ ApplicationWindow {
                                 Text{Layout.fillWidth:true;visible:!!generation.error;text:generation.error||"";wrapMode:Text.Wrap;color:"#a44468";font.pixelSize:13}
                                 Rectangle{Layout.fillWidth:true;implicitHeight:62;radius:16;color:"#b8f0f2ff";border.width:1;border.color:"#dce1f5";Text{anchors.fill:parent;anchors.margins:13;text:"本发布版只自带配置规划器基线。需先导入配置数据库；Audio 自动采音，Fit 保留原谱采音。导出经过独立规则检查，通过不等于人工手感已达标。";wrapMode:Text.Wrap;color:"#46566b";font.family:"Microsoft YaHei UI";font.pixelSize:11;verticalAlignment:Text.AlignVCenter}}
                                 RowLayout{Layout.fillWidth:true;spacing:14
-                                    GlassCard{Layout.fillWidth:true;Layout.preferredWidth:1.55;implicitHeight:500
+                                    GlassCard{Layout.fillWidth:true;Layout.preferredWidth:1.55;implicitHeight:(checkpointBox.currentIndex+1)===0?682:(checkpointBox.currentIndex+1)===1?612:570
                                         ColumnLayout{anchors.fill:parent;anchors.margins:20;spacing:10
                                             RowLayout{Layout.fillWidth:true;Text{text:"输入与生成参数";color:"#343a50";font.family:"Microsoft YaHei UI";font.pixelSize:15;font.weight:Font.DemiBold} Item{Layout.fillWidth:true} Pill{text:"Audio / Fit"}}
-                                            RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:audioField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:"音频文件 · MP3 / WAV / FLAC"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换音频";onClicked:root.pick("audio",audioField)}}
-                                            RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:chartField;Layout.fillWidth:true;enabled:!generation.active&&modeBox.currentIndex===1;placeholderText:modeBox.currentIndex===1?"原谱面 · maidata.txt（Fit 必填）":"Audio 模式无需原谱面"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active&&modeBox.currentIndex===1;disabledReason:modeBox.currentIndex===0?"Audio 模式会根据音频自动采音":"生成期间不能更换谱面";onClicked:root.pick("chart",chartField)}}
+                                            RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:audioField;objectName:"generationAudio";Layout.fillWidth:true;enabled:!generation.active;placeholderText:"音频文件 · MP3 / WAV / FLAC"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换音频";onClicked:root.pick("audio",audioField)}}
+                                            RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:chartField;objectName:"generationSource";Layout.fillWidth:true;enabled:!generation.active&&modeBox.currentIndex===1;placeholderText:modeBox.currentIndex===1?"原谱面 · maidata.txt（Fit 必填）":"Audio 模式无需原谱面"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active&&modeBox.currentIndex===1;disabledReason:modeBox.currentIndex===0?"Audio 模式会根据音频自动采音":"生成期间不能更换谱面";onClicked:root.pick("chart",chartField)}}
                                             RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:outputField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:"输出目录（留空使用默认目录）"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换输出目录";onClicked:root.pick("output",outputField)}}
                                             RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:sectionsField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:"段落标注 JSON / CSV / LAB（可选；留空自动识别）"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换段落标注";onClicked:root.pick("sections",sectionsField)}}
                                             RowLayout{Layout.fillWidth:true;spacing:9
-                                                SoftCombo{id:modeBox;Layout.fillWidth:true;model:["Audio · 根据音频自动写谱","Fit · 保留原谱采音"];enabled:!generation.active;currentIndex:0}
+                                                SoftCombo{id:modeBox;objectName:"generationMode";Layout.fillWidth:true;model:["Audio · 根据音频自动写谱","Fit · 保留原谱采音"];enabled:!generation.active;currentIndex:1}
                                                 SoftCombo{id:checkpointBox;Layout.fillWidth:true;model:["V4 配置规划器 · 基线"];enabled:!generation.active}
                                                 SoftCombo{id:difficultyBox;Layout.fillWidth:true;enabled:!generation.active;model:["BASIC · 绿谱","ADVANCED · 黄谱","EXPERT · 红谱","MASTER · 紫谱","Re:MASTER · 白谱"];currentIndex:3}
                                             }
@@ -497,6 +512,23 @@ ApplicationWindow {
                                                 ParamField{id:bpmField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:modeBox.currentIndex===0?"留空自动分析音频":"留空使用原谱 BPM";label:"BPM · 每分钟节拍";helpText:"Audio 模式留空会分析音频节拍，手填则覆盖检测结果。Fit 必须保留原谱完整时间轴，因此手填值只作提示，不会改写变速段；不一致时自动忽略。";largeEffect:"Audio 的节拍网格更快、更密；填错会造成谱面逐渐脱离音乐。";smallEffect:"Audio 的节拍网格更慢、更疏；半速误判可手动填写双倍 BPM。"}
                                                 ParamField{id:offsetField;Layout.fillWidth:true;enabled:!generation.active;minimum:-3600;maximum:3600;placeholderText:modeBox.currentIndex===0?"留空自动检测首拍":"留空自动读取原谱";label:"乐曲偏移 · first（秒）";helpText:"第一拍相对音频开头的秒数。Audio 模式留空检测首拍；Fit 模式留空读取 &first。";largeEffect:"整张谱面相对音频向后移动。";smallEffect:"整张谱面向前移动；负值表示节拍网格早于音频零点。"}
                                             }
+                                            RowLayout{Layout.fillWidth:true;spacing:9;visible:(checkpointBox.currentIndex+1)<2
+                                                ColumnLayout{Layout.fillWidth:true;spacing:3
+                                                    Text{text:"V4 规划方式";color:"#46566b";font.pixelSize:10}
+                                                    SoftCombo{id:planningBox;objectName:"generationPlanningMode";Layout.fillWidth:true;enabled:!generation.active;model:modeBox.currentIndex===0?["重音优先 · 默认","联合规划","三段规划 · When / What / Where","三段规划 · 全曲负荷实验","Audio · 先选并锁定采音" ]:["重音优先 · 默认","联合规划","三段规划 · When / What / Where"];currentIndex:0}
+                                                }
+                                                ColumnLayout{Layout.fillWidth:true;spacing:3
+                                                    Text{text:"随机种子 · 可选";color:"#46566b";font.pixelSize:10}
+                                                    SoftField{id:seedField;objectName:"generationSeed";Layout.fillWidth:true;enabled:!generation.active;inputMethodHints:Qt.ImhDigitsOnly;placeholderText:"留空自动随机，范围 0–4294967295"}
+                                                }
+                                            }
+                                            RowLayout {Layout.fillWidth:true;spacing:9;visible:(checkpointBox.currentIndex+1)<2
+                                                SoftCombo {id:chartTypeBox;Layout.preferredWidth:145;model:["DX · 含 Touch","标准 · 无 Touch"];enabled:!generation.active}
+                                                SoftCombo {id:gameVersionBox;objectName:"generationGameVersion";Layout.fillWidth:true
+                                                    model:root.gameVersionOptions
+                                                    enabled:!generation.active;currentIndex:0
+                                                }
+                                            }
                                             Text {visible:(checkpointBox.currentIndex+1)===0;text:genWeights.currentIndex<0?"训练检查点 · 明确选择，不替换旧模型":((genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0?(genWeights.model[genWeights.currentIndex].generation_permit?"当前组合已有预认证；导出仍需整谱验收":"当前组合可试运行；导出须通过整谱验收"):"当前组合不受支持，禁止启动");color:genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))<0?"#a44468":"#46566b";font.pixelSize:12}
                                             RowLayout {Layout.fillWidth:true;visible:(checkpointBox.currentIndex+1)===0
                                                 SoftCombo {id:genWeights;Layout.fillWidth:true;Layout.minimumWidth:0;model:root.v4.generation_checkpoints||[];textRole:"label";enabled:!generation.active
@@ -504,15 +536,14 @@ ApplicationWindow {
                                                     onModelChanged:{currentIndex=-1;for(let i=0;i<count;i++)if(model[i].path===root.generationCheckpoint){currentIndex=i;break}}
                                                     displayText:currentIndex>=0?currentText:"请选择刚训练的检查点"
                                                     delegate:ItemDelegate {width:genWeights.width-12;contentItem:Text{text:modelData.label;color:"#28567b";elide:Text.ElideRight}}}
-                                                SoftCombo {id:chartTypeBox;Layout.preferredWidth:145;model:["DX · 含 Touch","标准 · 无 Touch"];enabled:!generation.active}
                                             }
                                             Flow{Layout.fillWidth:true;spacing:9
-                                                FancyButton{text:v4.active&&(checkpointBox.currentIndex+1)===1?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v4.active||(checkpointBox.currentIndex+1)===1)&&!root.legacyBusy&&((checkpointBox.currentIndex+1)===0?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:(checkpointBox.currentIndex+1)===1?!!v4.checkpoint:root.checkpointReady);disabledReason:v3.active?"请先暂停 V3 任务":v4.active&&(checkpointBox.currentIndex+1)!==1?"训练期间请选择配置规划器基线，或先暂停/停止训练":(checkpointBox.currentIndex+1)===0?"请选择支持当前组合的训练检查点":"模型未就绪";onClicked:backend.startGenerate({engine:(checkpointBox.currentIndex+1)===0?"v4-transformer":(checkpointBox.currentIndex+1)===1?"v4":"v3",mode:modeBox.currentIndex===0?"audio":"fit",audio:audioField.text,source:chartField.text,output:outputField.text,sections:sectionsField.text,difficulty:difficultyBox.currentIndex+2,level:Number(levelField.text),bpm:bpmField.text,offset:offsetField.text,chart_type:chartTypeBox.currentIndex===0?"dx":"standard",checkpoint:(checkpointBox.currentIndex+1)===0?root.generationCheckpoint:"latest"})}
+                                                FancyButton{objectName:"generationStart";text:v4.active&&(checkpointBox.currentIndex+1)===1?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v4.active||(checkpointBox.currentIndex+1)===1)&&!root.legacyBusy&&((checkpointBox.currentIndex+1)===0?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:(checkpointBox.currentIndex+1)===1?!!v4.checkpoint:root.checkpointReady);disabledReason:v3.active?"请先暂停 V3 任务":v4.active&&(checkpointBox.currentIndex+1)!==1?"训练期间请选择配置规划器基线，或先暂停/停止训练":(checkpointBox.currentIndex+1)===0?"请选择支持当前组合的训练检查点":"模型未就绪";onClicked:backend.startGenerate(root.generationValues())}
                                                 FancyButton{text:"停止生成";danger:true;enabled:!!generation.active;disabledReason:"没有运行中的生成任务";onClicked:backend.stopGenerate()}
                                             }
                                         }
                                     }
-                                    GlassCard{Layout.fillWidth:true;Layout.preferredWidth:.8;implicitHeight:500
+                                    GlassCard{Layout.fillWidth:true;Layout.preferredWidth:.8;implicitHeight:570
                                         ColumnLayout{anchors.fill:parent;anchors.margins:18;spacing:10
                                             RowLayout {
                                                 Layout.fillWidth:true
@@ -614,9 +645,10 @@ ApplicationWindow {
         function onToast(message, error) { root.showToast(message,error) }
         function onConfigSaved() { root.formDirty=false }
         function onStatusChanged() {
+            root.loadGameVersions()
             if (!root.formLoaded || (!root.formDirty && !root.v3.active)) root.loadV3Form()
         }
     }
     Timer { id: stopConfirmTimer; interval:4000; onTriggered:root.stopArmed=false }
-    Component.onCompleted: backend.start()
+    Component.onCompleted: { root.loadGameVersions(); backend.start() }
 }
