@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="icon" href="/assets/mct-logo.svg" type="image/svg+xml">
-  <title>MCT 0.4.3 Preview · 控制台</title>
+  <title>MCT 0.5.0 Preview · 控制台</title>
   <style>
     :root{--bg:#0c0e13;--side:#11141b;--panel:#151923;--panel2:#1a1f2b;--line:#252b39;--text:#f3f5f8;--muted:#8e97a8;--blue:#6388ff;--cyan:#45cbd5;--green:#55d79a;--amber:#f5b85c;--red:#ff7185;--radius:14px}
     *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-size:14px}
@@ -98,21 +98,21 @@
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><div class="logo"><img src="/assets/mct-logo.svg" alt="MCT"></div><div><b>MCT Console</b><small>Mai Chart Transformer</small><span class="preview-badge">0.4.3 · PREVIEW</span></div></div>
+    <div class="brand"><div class="logo"><img src="/assets/mct-logo.svg" alt="MCT"></div><div><b>MCT Console</b><small>Mai Chart Transformer</small><span class="preview-badge">0.5.0 · PREVIEW</span></div></div>
     <div class="nav-label">Workspace</div>
     <nav class="nav"><a class="active" href="#model-overview"><i></i>模型概览</a><a href="#hardware"><i></i>系统资源</a><a href="#syntax-v3"><i></i>训练工作台</a><a href="#generate"><i></i>谱面生成 / 修改</a></nav>
     <div class="side-foot"><div class="side-state"><i id="sideDot" class="dot"></i><span id="sideState">等待数据</span></div><small id="sideDetail">正在连接本地训练服务…</small></div>
   </aside>
   <main>
-    <header class="topbar"><div class="title"><h1>MCT 控制台</h1><p id="modelName">Mai Chart Transformer · 0.4.3 Preview</p></div><div class="sync"><i class="pulse"></i><span id="lastSync">实时数据连接中</span></div></header>
+    <header class="topbar"><div class="title"><h1>MCT 控制台</h1><p id="modelName">Mai Chart Transformer · 0.5.0 Preview</p></div><div class="sync"><i class="pulse"></i><span id="lastSync">实时数据连接中</span></div></header>
 
     <section id="model-overview">
-      <div class="card release-hero"><div class="release-copy"><div class="eyebrow">MCT / V4 Training workspace</div><h2>Mai Chart Transformer 0.4.3</h2><p>多尺度音频与全曲配置学习 · 标准 / DX · Fit 前后文衔接</p></div><div class="release-tags"><span class="accent">Preview</span><span id="v4HeroParams">— Transformer</span><span>0.4.3 · 待实训验收</span></div></div>
+      <div class="card release-hero"><div class="release-copy"><div class="eyebrow">MCT / V4 Training workspace</div><h2>Mai Chart Transformer 0.5.0</h2><p>多尺度音频与全曲配置学习 · 标准 / DX · Fit 前后文衔接</p></div><div class="release-tags"><span class="accent">Preview</span><span id="v4HeroParams">— Transformer</span><span>0.5.0 · 待实训验收</span></div></div>
     </section>
 
     <section id="syntax-v3">
       <div class="card panel" style="margin-bottom:20px">
-        <div class="panel-title"><b>MCT 0.4.3 · 官谱配置学习</b><span id="v4State" class="tag">正在连接</span></div>
+        <div class="panel-title"><b>MCT 0.5.0 · 音频与配置学习</b><span id="v4State" class="tag">正在连接</span></div>
         <p class="mode-note">V4 联合生成：Transformer 学习音频、标准 / DX 类型、定数与段落规划；官谱配置模型保留连续配置与衔接，两者共同通过严格无理验收。</p>
         <div class="gen-field"><label>官谱目录</label><div class="path-row"><input id="v4Source"><button class="btn" onclick="pickFile('output','v4Source')">选择目录</button></div></div>
         <div class="gen-field"><label>已有音频缓存目录</label><div class="path-row"><input id="v4Cache"><button class="btn" onclick="pickFile('output','v4Cache')">选择缓存</button></div></div>
@@ -129,7 +129,7 @@
         </div>
         <div class="control-row" style="margin:16px 0">
           <label class="mode-note"><input id="v4Enhanced" type="checkbox" disabled> 强化配置规划与长音记忆（新增模块需后训练）</label>
-          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">0.4.3 多尺度重切片并训练</button>
+          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">0.5.0 多尺度重切片并训练</button>
           <button class="btn" id="v4TransformerUpgrade" onclick="v4Action('transformer-upgrade')">复用旧缓存升级并训练</button>
           <button class="btn" id="v4Transformer" onclick="v4Action('transformer')">从零训练 Transformer</button>
           <button class="btn primary" id="v4Finetune" onclick="v4Action('transformer-finetune')">用现有缓存后训练</button>
@@ -143,7 +143,7 @@
         </div>
         <label for="v4Checkpoint">Transformer 断点续训（总轮数包含已完成的轮数）</label>
         <div class="control-row"><select id="v4Checkpoint" style="min-width:0;flex:1" onchange="refresh()"><option value="">选择已保存的检查点</option></select><button class="btn primary" id="v4ContinueCheckpoint" onclick="v4Action('transformer-resume')" disabled>从检查点续训</button></div>
-        <p class="mode-note">后训练可选择上方 0.4.3 检查点；留空优先接着当前素材已完成的后训练模型，否则使用已有预训练模型。启动消息会显示实际初始模型；复用已校验缓存，重置优化器并降低学习率。</p>
+        <p class="mode-note">后训练可选择上方兼容的检查点；留空优先接着当前素材已完成的后训练模型，否则使用已有预训练模型。启动消息会显示实际初始模型；复用已校验缓存，重置优化器并降低学习率。</p>
         <p id="v4Saved" class="mode-note"></p>
         <p class="mode-note">Transformer 实验训练：独立 38.3M 事件模型，Batch 1 × 累积 8；续训恢复模型、优化器和批次进度，不重新切片。从零训练会另建任务，旧权重保留。实验检查点尚未通过生成验收，不替换当前模型。</p>
         <div id="v4Metrics" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:16px 0"></div>
@@ -206,7 +206,7 @@
     </section>
 
     <section id="generate">
-      <div class="section-head"><h2>谱面生成 / 修改 · MCT 0.4.3</h2><span id="genState">未运行</span></div>
+      <div class="section-head"><h2>谱面生成 / 修改 · MCT 0.5.0</h2><span id="genState">未运行</span></div>
       <div class="mode-note"><label>谱面引擎 <select id="genEngine" class="gen-select" onchange="selectEngine()"><option value="v4" selected>V4 配置规划器 · 基线</option></select></label><p id="engineNote"></p></div>
       <div class="grid-2">
         <div class="card panel"><div class="panel-title"><b>输入与生成参数</b><span class="tag">Audio / Fit</span></div>
@@ -215,17 +215,22 @@
           <div class="gen-field" style="margin-top:10px"><label>输出目录</label><div class="path-row"><input id="genOutput" placeholder="留空则写入 output-5070/generated/时间戳"><button class="btn" onclick="pickFile('output','genOutput')">浏览</button></div></div>
           <div class="gen-field" style="margin-top:10px"><label>段落标注 JSON / CSV / LAB（可选）</label><div class="path-row"><input id="genSections" placeholder="留空自动识别；生成后可编辑 section-labels-used.json"><button class="btn" onclick="pickFile('sections','genSections')">浏览</button></div></div>
           <div class="generate-grid" style="margin-top:12px">
-            <div class="gen-field"><label>模式</label><select id="genMode" class="gen-select"><option value="audio">纯音频生成</option><option value="fit">Fit：保留原采音</option></select></div>
+            <div class="gen-field"><label>模式</label><select id="genMode" class="gen-select"><option value="audio">纯音频生成</option><option value="fit" selected>Fit：保留原采音</option></select></div>
             <div class="gen-field"><label>检查点（不自动替换）</label><select id="genCheckpoint" class="gen-select" onchange="refresh()"><option value="">请选择训练检查点</option></select></div>
-            <div class="gen-field"><label>谱面类型 · Transformer 条件</label><select id="genChartType" class="gen-select"><option value="dx">DX · 含 Touch</option><option value="standard">标准 · 无 Touch</option></select></div>
+            <div class="gen-field"><label>谱面类型 · V4</label><select id="genChartType" class="gen-select"><option value="dx">DX · 含 Touch</option><option value="standard">标准 · 无 Touch</option></select></div>
             <div class="gen-field"><label>难度槽</label><select id="genDifficulty" class="gen-select"><option value="2">BASIC</option><option value="3">ADVANCED</option><option value="4">EXPERT</option><option value="5" selected>MASTER</option><option value="6">Re:MASTER</option></select></div>
           </div><div class="generate-grid" style="margin-top:10px">
             <div class="gen-field"><label>定数 · 控制配置强度</label><input id="genLevel" class="gen-select" type="number" min="1" max="15.9" step="0.1" value="12.0"></div><div class="gen-field"><label>BPM · 每分钟节拍</label><input id="genBpm" class="gen-select" type="number" min="0" step="0.001" placeholder="留空自动识别"></div><div class="gen-field"><label>乐曲偏移 first · 秒</label><input id="genOffset" type="number" step="0.001" min="-3600" max="3600" placeholder="留空自动识别 / 读取原谱"></div>
           </div>
+          <div id="genV4Options"><div class="generate-grid" style="margin-top:10px">
+            <div class="gen-field"><label for="genPlanningMode">V4 规划方式</label><select id="genPlanningMode" class="gen-select"><option value="accent-first" selected>重音优先 · 默认</option><option value="joint">联合规划</option><option value="when-what-where">三段规划 · When / What / Where</option><option value="song-workload">三段规划 · 全曲负荷实验（Audio）</option><option value="locked-when">Audio · 先选并锁定采音</option></select></div>
+            <div class="gen-field"><label for="genGameVersion">目标游戏版本 · 实验</label><select id="genGameVersion" class="gen-select"><option value="">不指定</option></select></div>
+            <div class="gen-field"><label for="genSeed">随机种子 · 可选</label><input id="genSeed" class="gen-select" type="number" min="0" max="4294967295" step="1" placeholder="留空自动随机"></div>
+          </div></div>
           <div class="mode-note">Fit 模式只重新配置键位和手法，输出时间点逐项沿用原谱面。训练运行时需先暂停，避免生成任务争抢 GPU。</div>
           <div class="control-row" style="margin-top:13px"><button id="genStartBtn" class="btn primary" onclick="startGenerate()">开始生成</button><button id="genStopBtn" class="btn danger" onclick="stopGenerate()">停止生成</button></div>
         </div>
-        <div class="card panel"><div class="panel-title"><b>生成日志</b><span id="genOutputText" class="tag">尚无输出</span></div><pre id="genLog" class="log gen-log">尚无生成日志。</pre></div>
+        <div class="card panel"><div class="panel-title"><b>生成日志</b><span id="genOutputText" class="tag">尚无输出</span></div><p id="genScoreText" class="mode-note" hidden></p><pre id="genLog" class="log gen-log">尚无生成日志。</pre></div>
       </div>
     </section>
 
@@ -318,15 +323,29 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
   const transformer=$('genEngine').value==='v4-transformer',choice=$('genCheckpoint'),oldChoice=choice.value;
   const items=transformer?(d.v4?.generation_checkpoints||[]):[{path:'latest',label:'当前引擎最新检查点'}],sig=JSON.stringify(items.map(x=>[x.path,x.label,x.capabilities]));
   if(choice.dataset.signature!==sig){choice.replaceChildren(new Option('请选择训练检查点',''));for(const item of items)choice.add(new Option(item.label,item.path));choice.value=transformer?oldChoice:'latest';choice.dataset.signature=sig}
-  choice.disabled=genRunning;$('genChartType').disabled=genRunning||!transformer;
+  const isV4=['v4','v4-transformer'].includes($('genEngine').value);
+  const version=$('genGameVersion');
+  if(version.options.length===1&&(d.game_versions||[]).length){
+    for(const [id,name] of d.game_versions.entries())version.add(new Option(name,String(id)));
+  }
+  choice.disabled=genRunning;$('genChartType').disabled=genRunning||!isV4;
+  version.disabled=genRunning||!isV4;$('genPlanningMode').disabled=genRunning;$('genSeed').disabled=genRunning;
+  for(const arc of $('genPlanningMode').querySelectorAll('option[value="song-workload"],option[value="locked-when"]')){
+    arc.disabled=$('genMode').value!=='audio';
+    if(arc.disabled&&arc.selected)$('genPlanningMode').value='accent-first';
+  }
   const selectedItem=items.find(x=>x.path===choice.value),requestedCapability=`${$('genChartType').value}:${$('genMode').value}:d${$('genDifficulty').value}`;
   const certified=!transformer||!!selectedItem?.capabilities?.includes(requestedCapability);
   $('genStartBtn').disabled=genRunning||running||!!d.v3?.active||!!d.v4?.active||(transformer?(!choice.value||!certified):!d[$('genEngine').value]?.checkpoint);$('genStopBtn').disabled=!genRunning;
   if(transformer&&choice.value&&!certified&&!genRunning)$('genState').textContent=`未认证：${requestedCapability}，不能启动`;
   $('genOutputText').textContent=gen.error|| (gr.playability?`MaiMuriDX 静态 ${gr.static_count??'未完成'} / 动态 ${gr.dynamic_count??'未完成'} · ${gr.checkpoint||'检查点未记录'}`:(gen.output_ready?'旧输出未通过独立验收':'尚无已验收输出'));
+  const scoreReady=gen.output_ready&&typeof gr.chart_score==='number';
+  $('genScoreText').hidden=!scoreReady;
+  $('genScoreText').textContent=scoreReady?`谱面评分 ${gr.chart_score.toFixed(1)} / 100${typeof gr.reference_geometry_overlap==='number'?` · 与原谱配置重合 ${gr.reference_geometry_overlap.toFixed(1)}%`:''}`:'';
+
   const gl=$('genLog'),genNearBottom=gl.scrollHeight-gl.scrollTop-gl.clientHeight<35;if(gen.log!=null&&gl.textContent!==gen.log){gl.textContent=gen.log;if(genNearBottom)gl.scrollTop=gl.scrollHeight}
   const vp=d.v3?.progress||{};
-  $('modelName').textContent='Mai Chart Transformer · 0.4.3 Preview · '+(g.name||'RTX 5070');
+  $('modelName').textContent='Mai Chart Transformer · 0.5.0 Preview · '+(g.name||'RTX 5070');
   $('sideDot').className='dot '+(d.v4?.active?'run':'');
   $('sideState').textContent='V4 · '+$('v4State').textContent;
   const v4p=d.v4?.progress||{};
@@ -341,7 +360,7 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
   $('checkpoints').textContent=(vm.checkpoint||'尚无 V4 Transformer 训练检查点')+'\n'+(vm.generation_note||'等待 V4 信息');
   if($('genEngine').value==='v3'&&!d.v3?.checkpoint&&!genRunning)$('genState').textContent='等待 V3 检查点 · 历史日志不代表本次结果';
 }
-function selectEngine(){const engine=$('genEngine').value;$('engineNote').textContent=engine==='v4-transformer'?'0.4.3 链路：全曲音频规划与官谱配置检索；Audio 默认限制 4/8/12/16/24 分网格与静音尾；Fit 保留原采音并预看后段。旧版检查点仍可明确选择，须通过整谱验收。':engine==='v4'?'配置规划器单独运行：用于与 Transformer 联合模型对照。':'V3 旧模型对照，不加载 V4 权重。';$('genStartBtn').disabled=true;refresh()}
+function selectEngine(){const engine=$('genEngine').value;$('genV4Options').hidden=!['v4','v4-transformer'].includes(engine);$('engineNote').textContent=engine==='v4-transformer'?'0.5.0 链路：全曲音频规划与官谱配置检索；Audio 默认限制 4/8/12/16/24 分网格与静音尾；Fit 保留原采音并预看后段。旧版检查点仍可明确选择，须通过整谱验收。':engine==='v4'?'配置规划器单独运行：用于与 Transformer 联合模型对照。':'V3 旧模型对照，不加载 V4 权重。';$('genStartBtn').disabled=true;refresh()}
 let v4Loaded=false,v4LearningSupported=false;
 const v4Fields={v4Epochs:'epochs',v4Batch:'batch_size',v4Accum:'gradient_accumulation',v4Workers:'num_workers',v4Lr:'learning_rate',v4Hours:'hours',v4Audit:'audit_samples',v4Decay:'weight_decay',v4Clip:'grad_clip'};
 function renderV4(d){
@@ -361,13 +380,13 @@ function renderV4(d){
  $('v4Ready').textContent=`生成检查点：${v.checkpoint||'未就绪'} · 当前任务：${v.job_folder||'—'}。风险验证不等于整谱可玩性；BF16/FP16 AMP、TF32、Fused AdamW。`;
  const log=$('v4Log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<35,text=v.log||JSON.stringify(p,null,2);if(log.textContent!==text){log.textContent=text;if(bottom)log.scrollTop=log.scrollHeight}
 }
-async function v4Action(action){try{const data=['build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'].includes(action)?{source:$('v4Source').value,cache:$('v4Cache').value,...Object.fromEntries(Object.entries(v4Fields).map(([id,key])=>[key,Number($(id).value)]))}:{};if(data.source&&v4LearningSupported)data.learning_profile=$('v4Enhanced').checked?'plan-sustain-v1':'audio-context-v1';if(action==='transformer-resume'||action==='transformer-finetune')data.checkpoint=$('v4Checkpoint').value;const result=await post('/api/v4/'+action,data);notify(result.message||'0.4.3 操作已提交');await refresh()}catch(e){notify(e.message,true)}}
+async function v4Action(action){try{const data=['build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'].includes(action)?{source:$('v4Source').value,cache:$('v4Cache').value,...Object.fromEntries(Object.entries(v4Fields).map(([id,key])=>[key,Number($(id).value)]))}:{};if(data.source&&v4LearningSupported)data.learning_profile=$('v4Enhanced').checked?'plan-sustain-v1':'audio-context-v1';if(action==='transformer-resume'||action==='transformer-finetune')data.checkpoint=$('v4Checkpoint').value;const result=await post('/api/v4/'+action,data);notify(result.message||'0.5.0 操作已提交');await refresh()}catch(e){notify(e.message,true)}}
 function notify(message,error=false){const t=$('toast');t.textContent=message;t.className=`toast show ${error?'error':''}`;clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.className='toast',3200)}
 async function post(path,data={}){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':token},body:JSON.stringify(data)});const value=await r.json();if(!r.ok||!value.ok)throw new Error(value.error||'操作失败');return value}
 async function control(action){if(action==='stop'&&!confirm('停止会丢弃当前尚未完成 epoch 的批次进度，但不会删除已有检查点。确认停止？'))return;['startBtn','pauseBtn','resumeBtn','stopBtn'].forEach(id=>$(id).disabled=true);try{await post(`/api/control/${action}`);notify({start:'训练已启动',pause:'训练已暂停',resume:'训练已继续',stop:'训练已停止'}[action]);await refresh()}catch(e){notify(e.message,true);await refresh()}}
 async function setDeadline(){try{await post('/api/control/deadline',{hours:Number($('runtimeHours').value)});notify('运行时限已设置');await refresh()}catch(e){notify(e.message,true)}}
 async function pickFile(kind,target){try{const v=await post('/api/pick',{kind});if(v.path)$(target).value=v.path}catch(e){notify(e.message,true)}}
-async function startGenerate(){const engine=$('genEngine').value;const data={engine,chart_type:$('genChartType').value,audio:$('genAudio').value,source:$('genChart').value,output:$('genOutput').value,sections:$('genSections').value,mode:$('genMode').value,checkpoint:$('genCheckpoint').value,difficulty:Number($('genDifficulty').value),level:Number($('genLevel').value),bpm:$('genBpm').value,offset:$('genOffset').value};$('genStartBtn').disabled=true;try{await post('/api/generate/start',data);notify(engine.toUpperCase()+' 谱面任务已启动');await refresh()}catch(e){notify(e.message,true);await refresh()}}
+async function startGenerate(){const engine=$('genEngine').value;const data={engine,chart_type:$('genChartType').value,audio:$('genAudio').value,source:$('genChart').value,output:$('genOutput').value,sections:$('genSections').value,mode:$('genMode').value,checkpoint:$('genCheckpoint').value,difficulty:Number($('genDifficulty').value),level:Number($('genLevel').value),bpm:$('genBpm').value,offset:$('genOffset').value};if(['v4','v4-transformer'].includes(engine)){data.planning_mode=$('genPlanningMode').value;data.seed=$('genSeed').value.trim()||null;data.game_version=$('genGameVersion').value}$('genStartBtn').disabled=true;try{await post('/api/generate/start',data);notify(engine.toUpperCase()+' 谱面任务已启动');await refresh()}catch(e){notify(e.message,true);await refresh()}}
 async function stopGenerate(){if(!confirm('确认停止当前谱面生成任务？'))return;try{await post('/api/generate/stop');notify('谱面生成已停止');await refresh()}catch(e){notify(e.message,true)}}
 function updateEffectiveBatch(){const b=document.querySelector('[data-key="batch_size"]'),a=document.querySelector('[data-key="gradient_accumulation"]');$('effectiveBatch').textContent=`等效 Batch ${(Number(b.value)||0)*(Number(a.value)||0)}`}
 async function saveConfig(event){event.preventDefault();const data={training:{},hardware:{}};document.querySelectorAll('#configForm input').forEach(x=>{data[x.dataset.section][x.dataset.key]=x.type==='checkbox'?x.checked:Number(x.value)});try{const v=await post('/api/config',data);configLoaded=false;notify('训练参数已保存');await refresh()}catch(e){notify(e.message,true)}}
@@ -392,7 +411,7 @@ function renderV3(v,legacyBusy){const p=v.progress||{},c=v.config||{};if(!v3Load
 async function saveV3(e){e.preventDefault();const data={};for(const x of $('v3Form').elements){if(!x.name)continue;data[x.name]=x.type==='checkbox'?x.checked:x.type==='number'?Number(x.value):x.value}try{await post('/api/v3/config',data);v3Loaded=false;notify('V3 参数已保存');await refresh()}catch(e){notify(e.message,true)}}
 async function v3Action(action){if(['cache','both'].includes(action)&&!confirm('将读取官谱创建独立新缓存，不覆盖旧数据。'+(action==='both'?'切片完成后将自动开始训练。':'')+'确认？'))return;try{const r=await post('/api/v3/'+action);notify(r.message||'V3 任务已提交');await refresh()}catch(e){notify(e.message,true)}}
 for(const id of ['overview','control','training','model','settings']){$(id).hidden=true}
-document.querySelector('.topbar').after($('model-overview'));$('model-overview').after($('hardware'));document.title='MCT 0.4.3 Preview · 控制台';document.querySelector('h1').textContent='MCT 控制台';
+document.querySelector('.topbar').after($('model-overview'));$('model-overview').after($('hardware'));document.title='MCT 0.5.0 Preview · 控制台';document.querySelector('h1').textContent='MCT 控制台';
 document.querySelectorAll('.nav a').forEach(a=>a.onclick=()=>{document.querySelectorAll('.nav a').forEach(x=>x.classList.remove('active'));a.classList.add('active')});document.querySelectorAll('#configForm input').forEach(x=>x.addEventListener('input',updateEffectiveBatch));window.addEventListener('resize',draw);selectEngine();refreshSystem();setInterval(refresh,2000);setInterval(refreshSystem,1000);
 </script>
 </body>

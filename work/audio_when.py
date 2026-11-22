@@ -1,0 +1,222 @@
+"""Freeze an audio-derived WHEN plan before configuration retrieval."""
+import math
+import hashlib
+import json
+from fractions import Fraction
+from functools import lru_cache
+
+import numpy as np
+
+from chart_schema_v3 import parse_object
+from mct_v4_core import HOP, SR, audio_grid_supported, object_tail, render_chart
+from rhythm_evidence import grid_evidence, onset_evidence
+
+
+def _grid_choice(onset, start, seconds_per_beat, width, count, resting, division, gap_from_previous):
+    grid = [Fraction(tick, division) for tick in range(8 * division) if tick / division < width - 1e-7]
+    if count <= 0 or len(grid) < count:
+        return (), -math.inf
+    scores = []
+    for beat in grid:
+        seconds = start + float(beat) * seconds_per_beat
+        evidence = grid_evidence(onset, seconds, SR / HOP, seconds_per_beat / division)
+        scores.append(evidence + (.12 if beat.denominator == 1 else .06 if beat.denominator == 2 else 0.))
+
+    # Consecutive points must be representable by the exporter, even when
+    # both points fall individually on a valid triplet grid.
+    group_width = 2 if resting else 1
+    groups = [int(beat) // group_width for beat in grid]
+    spread_bonus = .24
+    links = [
+        [(i, spread_bonus if groups[i] != groups[j] else 0.)
+         for i in range(j) if audio_grid_supported(beat - grid[i])]
+        for j, beat in enumerate(grid)
+    ]
+    paths = {}
+    for j, beat in enumerate(grid):
+        gap = beat if gap_from_previous is None else gap_from_previous + beat
+        if (gap_from_previous is None and beat == 0) or audio_grid_supported(gap):
+            paths[j] = (scores[j] + spread_bonus, (j,))
+    for _ in range(1, count):
+        next_paths = {}
+        for j, incoming in enumerate(links):
+            best = max(((paths[i][0] + bonus, paths[i][1]) for i, bonus in incoming if i in paths),
+                       key=lambda item: item[0], default=None)
+            if best is not None:
+                next_paths[j] = (best[0] + scores[j], best[1] + (j,))
+        paths = next_paths
+        if not paths:
+            return (), -math.inf
+    if not paths:
+        return (), -math.inf
+    score, chosen = max(paths.values(), key=lambda item: item[0])
+    return tuple(grid[i] for i in chosen), score / count
+
+
+def select_positions(onset, start, seconds_per_beat, width, count, resting=False, *, gap_from_previous=None):
+    """Choose one legal subdivision per phrase, including triplets when supported."""
+    choices = []
+    for division, complexity in ((2, 0.), (3, .035), (4, .055), (6, .09)):
+        beats, support = _grid_choice(onset, start, seconds_per_beat, width, count, resting, division, gap_from_previous)
+        if beats:
+            choices.append((support - complexity, beats))
+    return max(choices, key=lambda item: item[0])[1] if choices else ()
+
+
+def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recovery, *, evidence=None):
+    if any(not (math.isfinite(a) and math.isfinite(b) and 0 <= a < b) for a,b in recovery):
+        raise ValueError('休息提示需要有效的音频起止秒数')
+    if len(segments) != len(workload_plan['phrases']):
+        raise ValueError('WHEN 与负荷规划的段数不一致')
+    onset = evidence if evidence is not None else onset_evidence(audio, SR / HOP)
+    seconds_per_beat = 60 / bpm
+    phrases = []
+    absolute = []
+    for segment, quota in zip(segments, workload_plan['phrases']):
+        start, end = segment['start_seconds'], segment['end_seconds']
+        width = max(0., (min(end, segment.get('note_end_seconds', end)) - start) / seconds_per_beat)
+        marked = any(min(end,b) - max(start,a) >= (end-start)/2 - 1e-7 for a,b in recovery)
+        resting = marked or quota['role'] == 'recovery' or segment.get('semantic_label') == 'break'
+        if segment.get('silence'):
+            requested = 0
+        elif marked:
+            requested = max(1, round(width * .625))
+        else:
+            requested = max(1, quota['attacks'])
+            if not resting and width >= 7.99:
+                requested = max(8, requested)
+        count = 0
+        if requested:
+            capacity = math.ceil(max(0., width - 1e-7) * 6)
+            limit = min(capacity, 18 if not resting else max(1,requested))
+            counts = [n for n in available_counts if 0 < n <= limit]
+            if not counts:
+                raise ValueError(f'{start:.3f} 秒没有对应采音数的完整配置')
+        begin = Fraction(segment['begin_beat'])
+        gap = begin - absolute[-1] if absolute else None
+        positions = ()
+        if requested:
+            for count in sorted(counts, key=lambda n: (abs(n-requested), n)):
+                positions = select_positions(onset, start, seconds_per_beat, width, count, resting,
+                                             gap_from_previous=gap)
+                if positions:
+                    break
+            if not positions:
+                raise ValueError(f'{start:.3f} 秒没有能接续上一段且满足允许拍分的出音数量')
+        segment['when_beats'] = tuple(map(str,positions))
+        absolute.extend(begin + p for p in positions)
+        phrases.append(dict(start=start,end=end,role='silence' if segment.get('silence') else
+                            'marked_recovery' if marked else 'recovery' if resting else 'body',
+                            requested=requested,local_beats=list(segment['when_beats'])))
+    if not absolute or any(a >= b for a,b in zip(absolute,absolute[1:])):
+        raise ValueError('WHEN 计划为空或采音顺序有误')
+    timing = [str(Fraction(str(offset))+p*60/Fraction(str(bpm))) for p in absolute]
+    return dict(schema='mct-audio-when/1',selection='multi-band onset evidence + workload budgets',
+                phrases=phrases,recovery_hints=recovery,event_times=timing)
+
+
+def map_phrase(row, beats):
+    """Map complete EACH groups one-to-one, preserving object tokens."""
+    events = row['events']
+    if len(events) != len(beats) or any(not e['objects'] for e in events):
+        raise ValueError('配置无法逐点实现锁定的 WHEN')
+    return dict(row,events=[dict(e,beat=str(b)) for e,b in zip(events,beats)])
+
+
+def import_studio_when(path, audio_path, segments, offset, bpm, difficulty, level, duration):
+    """Bind Studio's audio-derived anchors to MCT's Audio job and phrase grid."""
+    raw = path.read_bytes()
+    doc = json.loads(raw)
+    with audio_path.open('rb') as stream:
+        audio_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if (doc.get('schema') != 'mct-studio-when/1' or doc.get('audio_sha256') != audio_hash
+            or doc.get('slot') != difficulty or doc.get('level') != level
+            or Fraction(str(doc['offset'])) != Fraction(str(offset)) or doc.get('bpm') != bpm):
+        raise ValueError('Studio WHEN 的音频、偏移、BPM 或难度与本任务不一致')
+    ticks = doc['anchor_ticks']
+    if (not ticks or doc['ticks_per_beat'] != 96 or
+            any(type(tick) is not int or tick < 0 for tick in ticks) or
+            any(a >= b for a,b in zip(ticks,ticks[1:]))):
+        raise ValueError('Studio WHEN 采音 tick 无效')
+    times = [Fraction(str(offset)) + Fraction(tick,96)*60/Fraction(str(bpm)) for tick in ticks]
+    if times != [Fraction(t) for t in doc['event_times']] or times[-1] >= Fraction(str(duration)):
+        raise ValueError('Studio WHEN 秒数与 tick 不符，或有采音超过音频边界')
+    phrases = []
+    reconstructed = []
+    for segment in segments:
+        begin = Fraction(segment['begin_beat'])
+        beats = [Fraction(tick,96)-begin for tick in ticks if begin <= Fraction(tick,96) < begin+8]
+        segment['when_beats'] = tuple(map(str,beats))
+        segment['silence'] = not beats
+        if beats:
+            # In this mode Studio is the authority on the last audible note.
+            segment.pop('note_end_seconds',None)
+        reconstructed.extend(begin+beat for beat in beats)
+        phrases.append(dict(start=segment['start_seconds'],end=segment['end_seconds'],
+                            role='studio_when' if beats else 'silence',requested=len(beats),
+                            local_beats=list(segment['when_beats'])))
+    if reconstructed != [Fraction(tick,96) for tick in ticks]:
+        raise ValueError('MCT 分段无法覆盖完整 Studio WHEN')
+    return dict(schema='mct-audio-when/1',selection='Studio native WHEN',
+                source_path=str(path.resolve()),source_sha256=hashlib.sha256(raw).hexdigest(),
+                phrases=phrases,recovery_hints=[],event_times=list(map(str,times)))
+
+
+@lru_cache(maxsize=65536)
+def note_span(token, bpm):
+    return object_tail(parse_object(token, bpm), bpm)
+
+
+def mapped_end(row, beats):
+    """Compute occupation on the target timeline without reparsing every row."""
+    return max(Fraction(beat) + note_span(token, event['bpm'])
+               for event,beat in zip(row['events'], beats) for token in event['objects'])
+
+
+def restore_slide_budget(states, choices, segments, composer, required, slide_count, checker, phase):
+    """Reopen one whole phrase at a time on the fixed timeline.
+
+    The short check rejects unplayable joins cheaply. The original whole-chart
+    gate remains the authority after these replacements.
+    """
+    path = list(max(states,key=lambda s:(sum(slide_count(row) for row in s[1]),-s[0]))[1])
+    total = sum(map(slide_count,path))
+    if total >= required:
+        return None
+    alternatives = {}
+    for index,items in choices.items():
+        current = slide_count(path[index])
+        ranked = [(slide_count(row)-current,score,row) for score,row in items
+                  if slide_count(row)>current]
+        if ranked:
+            alternatives[index] = sorted(ranked,key=lambda r:(-r[0],r[1]))[:48]
+    order = sorted(alternatives,key=lambda index:-alternatives[index][0][0])
+    for index in order:
+        low,high = max(0,index-2), min(len(segments),index+3)
+        origin = Fraction(segments[low]['begin_beat'])
+        bpm = segments[index]['bpm']
+        start = float((phase+origin*60/Fraction(str(bpm))) % 1)
+        end_beat = (high-low)*8
+        for begin in range(0,len(alternatives[index]),12):
+            batch=alternatives[index][begin:begin+12]
+            requests=[]
+            for _,_,trial in batch:
+                events=[]
+                for slot in range(low,high):
+                    row = trial if slot==index else path[slot]
+                    if row:
+                        base = Fraction(segments[slot]['begin_beat'])-origin
+                        events.extend(dict(event,beat=str(base+Fraction(event['beat']))) for event in row['events'])
+                text = render_chart(events,bpm,start,composer.difficulty,composer.level,'Locked WHEN',
+                                    end_beat=end_beat,preferred_tail_grid=True)
+                requests.append((text,'prefix',start+end_beat*60/bpm-2))
+            match=next(((delta,row) for (delta,_,row),report in zip(batch,checker.check_many(requests))
+                        if report['passed']),None)
+            if match:
+                delta,row=match
+                path[index]=row
+                total+=delta
+                break
+        if total>=required:
+            return (0.,path,None,None)
+    return None

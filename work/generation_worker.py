@@ -1,11 +1,27 @@
 """Persist the V4 subprocess outcome, including failures before composition."""
 import argparse
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
 import time
 from mct_v4_core import atomic_json
+
+
+def failure_detail(output):
+    """Keep the actual child exception visible even before composition exists."""
+    try:
+        with (Path(output).parent/'generation.log').open('rb') as handle:
+            handle.seek(0, 2)
+            handle.seek(max(0, handle.tell()-16000))
+            lines=handle.read().decode('utf-8',errors='replace').splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if re.match(r'^(?:[\w.]+(?:Error|Exception)|ExcludedSyntax):\s*\S',line):
+            return line.strip()
+    return None
 
 
 def outcome(output, code):
@@ -14,12 +30,23 @@ def outcome(output, code):
     except (OSError,ValueError):report={}
     audio=Path(report.get('audio',''))
     complete=code==0 and report.get('passed') is True and output.is_file() and audio.is_file()
-    if report.get('version') in ('0.4.0','0.4.1','0.4.3'):
+    if report.get('version') in ('0.4.0','0.4.1','0.4.3','0.5.0'):
         from generation_permits import verify_publication
         complete=complete and verify_publication(output)
     state='completed' if complete else 'rejected' if code==2 and report.get('passed') is False else 'failed'
+    reason=report.get('reason')
+    attempts=report.get('attempts',[])
+    if attempts:
+        last=attempts[-1]
+        detail=last.get('error') or last.get('gate',{}).get('checker_error')
+        if detail:
+            reason=(reason+'；具体原因：' if reason else '')+str(detail)
+        elif last.get('quality',{}).get('issues'):
+            quality=last['quality']
+            if any(i.get('type')=='RepairCompositionDrift' for i in quality['issues']):
+                reason=(reason+'；' if reason else '')+f"滑轨数量 {quality['metrics']['slides']}，至少需要 {quality['minimum_retained_slides']}"
     return dict(state=state,exit_code=code,output=str(output),updated=time.time(),
-        error=None if complete else report.get('reason') or '生成进程失败、输出包不完整或发布回执不匹配，请查看本次 generation.log',
+        error=None if complete else reason or failure_detail(output) or '生成进程失败、输出包不完整或发布回执不匹配，请查看本次 generation.log',
         report=str(output.parent/'composition.json') if report else None)
 
 
@@ -35,7 +62,7 @@ def main():
     try:
         child=subprocess.Popen(command,stdout=sys.stdout,stderr=sys.stderr,stdin=subprocess.DEVNULL,
                                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        code=child.wait();result=outcome(args.output,code)
+        code=child.wait();sys.stdout.flush();result=outcome(args.output,code)
     except Exception as exc:
         result=dict(state='failed',exit_code=None,error=str(exc),updated=time.time())
     # Resume only a task auto-paused for this generation. A user stop changes

@@ -115,6 +115,7 @@ def write_publication_receipt(output,audio,validation_report,planner,transformer
               'output':str(output),'output_sha256':digest,'audio':str(audio),'audio_sha256':sha256(audio),
               'validation_report':str(validation_report),'validation_sha256':sha256(validation_report),
               'planner':planner,'transformer':transformer}
+    if 'game_version' in report:document['game_version']=report['game_version']
     from mct_v4_core import atomic_json
     target=output.parent/'publication-receipt.json';atomic_json(target,document);return target,document
 
@@ -126,6 +127,7 @@ def verify_publication(output):
         return bool(document.get('schema')==PUBLICATION_SCHEMA and same_path(document['output'],output) and output.is_file() and
                     sha256(output)==document['output_sha256']==report.get('sha256') and audio.is_file() and sha256(audio)==document['audio_sha256'] and
                     report_path.is_file() and sha256(report_path)==document['validation_sha256'] and report.get('engine')=='MaiMuriDX' and
+                    document.get('game_version')==report.get('game_version') and
                     report.get('passed') is True and not report.get('parse_errors') and report.get('static_count')==0 and report.get('dynamic_count')==0)
     except (KeyError,OSError,TypeError,ValueError):return False
 

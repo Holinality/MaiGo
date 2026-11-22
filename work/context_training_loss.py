@@ -9,7 +9,35 @@ from collections import defaultdict
 import torch
 from torch.nn import functional as F
 from musical_model import musical_loss
-from context_objective_version import OBJECTIVE_VERSION,LEGACY_OBJECTIVE_VERSION,SUPPORTED_OBJECTIVES,uses_audio_objective
+from context_objective_version import OBJECTIVE_VERSION,ROLE_OBJECTIVE_VERSION,SUPPORTED_OBJECTIVES,uses_audio_objective
+
+
+def phrase_articulation_loss(predicted, expected, roles, valid):
+    """Learn independent attack and chord density on valid bar-aligned slices.
+
+    The second feature counts objects beyond the first object at each attack.
+    Each known role contributes equally within a slice. Unknown and silent
+    valid bars still contribute, and padded or unlabelled plan bars do not.
+    """
+    valid = valid.bool()
+    if not valid.any():
+        return predicted.sum() * 0
+
+    def features(plan):
+        rates = torch.expm1(plan[..., :2].float().clamp(min=0, max=5))
+        attacks, objects = rates.unbind(dim=-1)
+        extras = (objects - attacks).clamp_min(0)
+        return torch.stack((plan[..., 0].float(), extras.log1p()), dim=-1)
+
+    errors = F.smooth_l1_loss(features(predicted), features(expected), reduction='none').mean(dim=-1)
+    if roles is None:
+        return errors[valid].mean()
+    # Group bars within each training slice, never across unrelated songs.
+    same_role = roles.unsqueeze(-1).eq(roles.unsqueeze(-2))
+    populations = (same_role & valid.unsqueeze(-2)).sum(dim=-1).clamp_min(1)
+    weights = valid / populations
+    slice_error = (errors * weights).sum(dim=-1) / weights.sum(dim=-1).clamp_min(1)
+    return slice_error[valid.any(dim=-1)].mean()
 
 
 def role_expression_loss(predicted,expected,roles,valid):
@@ -306,10 +334,14 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
         # The new run explicitly values held-out section arcs. The official
         # verse/chorus delta, not a fixed chorus-density rule, is the target.
         total=total+.1*contrast+.35*semantic+.12*audio_transition+.08*counterfactual
-    if objective_version==OBJECTIVE_VERSION:
+    if objective_version in (ROLE_OBJECTIVE_VERSION, OBJECTIVE_VERSION):
         distribution,variation=role_expression_loss(predictions['plan'],plan_target,section_roles,plan_valid)
         configuration=configuration_token_loss(predictions['token'],target)
         parts.update(role_distribution=float(distribution.detach()),role_variation=float(variation.detach()),
                      configuration_tokens=float(configuration.detach()))
         total=total+.2*distribution+.08*variation+.08*configuration
+    if objective_version == OBJECTIVE_VERSION:
+        articulation = phrase_articulation_loss(predictions['plan'], plan_target, section_roles, plan_valid)
+        parts['phrase_articulation'] = float(articulation.detach())
+        total = total + .18 * articulation
     return total,parts

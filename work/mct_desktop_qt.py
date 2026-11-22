@@ -1,4 +1,4 @@
-"""MCT 0.4.3 native Qt/QML dashboard (UTF-8, no embedded browser)."""
+"""MCT 0.5.0 native Qt/QML dashboard (UTF-8, no embedded browser)."""
 from __future__ import annotations
 
 import json
@@ -294,7 +294,7 @@ def main() -> int:
     ensure_api()
     if sys.platform == "win32":
         try:
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MCT.Console.Baseline.0.4.3")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MCT.Console.Baseline.0.5.0")
         except (AttributeError, OSError):
             pass
     QQuickStyle.setStyle("Basic")
@@ -302,12 +302,12 @@ def main() -> int:
     from release_runtime import configure_fonts
     configure_fonts()
     app.setApplicationName("MCT")
-    app.setApplicationDisplayName("MCT 0.4.3 Preview")
+    app.setApplicationDisplayName("MCT 0.5.0 Preview")
     app.setOrganizationName("MCT")
     icon_path = ICON if ICON.is_file() else WORK / "assets" / "mct-logo.svg"
     app.setWindowIcon(QIcon(str(icon_path)))
 
-    lock_path = Path(tempfile.gettempdir()) / "mct-baseline-0.4.3-desktop.lock"
+    lock_path = Path(tempfile.gettempdir()) / "mct-baseline-0.5.0-desktop.lock"
     lock = QLockFile(str(lock_path))
     lock.setStaleLockTime(0)
     if not lock.tryLock(0):

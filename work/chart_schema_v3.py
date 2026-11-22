@@ -134,6 +134,14 @@ def parse_object(text, bpm=120):
     start, flags, body = head.groups()
     if len(set(flags)) != len(flags):
         raise ValueError('Duplicate head modifier: ' + text)
+    # Majdata treats b between two route segments as a head BREAK marker.
+    # A b immediately before [duration] (or at branch end) marks the slide.
+    # Move only the former to the head, preserving routes and timing verbatim.
+    head_break_in_body = r'(?<=[1-8])b(?=(?:pp|qq|V[1-8]|[<>^szwvpq-])[1-8])'
+    if re.search(head_break_in_body, body):
+        if 'b' not in flags:
+            flags += 'b'
+        body = re.sub(head_break_in_body, '', body)
     branches = [parse_track(track, int(start), bpm) for track in body.split('*')]
     flags = ''.join(c for c in 'bx' if c in flags)
     return dict(kind='slide', head=int(start), head_break='b' in flags, head_ex='x' in flags,
@@ -175,10 +183,15 @@ def parse_chart(text, difficulty):
                 if raw:
                     raise ValueError('Empty EACH object')
                 continue
-            if re.fullmatch('[1-8]+', part):
-                objects.extend(parse_object(c, bpm) for c in part)
-            else:
-                objects.append(parse_object(part, bpm))
+            try:
+                if re.fullmatch('[1-8]+', part):
+                    objects.extend(parse_object(c, bpm) for c in part)
+                else:
+                    objects.append(parse_object(part, bpm))
+            except ValueError as exc:
+                context = (f'谱面解析失败：难度 {difficulty}，第 {len(cells)+1} 格，'
+                           f'时间 {float(now):.3f} 秒，音符 {part!r}：{exc}')
+                raise type(exc)(context) from exc
         duration = numeric(division[1:]) if division.startswith('#') else 240 / bpm / numeric(division)
         normalized = prefix + '/'.join(obj['text'] for obj in objects) + ','
         end_beat=beat+duration*bpm/60

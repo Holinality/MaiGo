@@ -262,6 +262,7 @@ class PlanningHarness:
             incremental_state=getattr(self.checker,'state_stats',{}),
             original_path_reused=self.original_path_reused,
             original_rejection=self.original_rejection,
+            local_backtracks=getattr(self,'backtracks',[]),
             static_mask_device=getattr(getattr(self.checker,'workers',[self.checker])[0],'device','cpu'),
             device_mask_batches=sum(getattr(w,'mask_batches',0) for w in getattr(self.checker,'workers',[self.checker])),
             publication_authority='unchanged independent quality_gate')

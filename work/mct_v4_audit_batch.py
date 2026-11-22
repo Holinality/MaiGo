@@ -14,7 +14,9 @@ def main():
     jobs = json.loads(a.jobs.read_text(encoding='utf-8'))
     with a.output.open('x', encoding='utf-8') as out:
         for index, job in enumerate(jobs):
-            report = audit(Path(job['file']), a.engine, job['difficulty'])
+            # Geometry tables belong to this one native engine process.
+            # The parser, report buffer and JudgeManager reset per candidate.
+            report = audit(Path(job['file']), a.engine, job['difficulty'], initialize_tables=index==0)
             out.write(json.dumps(dict(index=index, **report),ensure_ascii=False)+'\n')
             out.flush()
             print(json.dumps(dict(stage='muri_labels',batch=index+1,batches=len(jobs))),flush=True)

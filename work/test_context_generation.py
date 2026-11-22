@@ -61,6 +61,7 @@ class ContextGenerationTests(unittest.TestCase):
             stack.enter_context(patch.object(d.psutil,'Process'))
             d.psutil.Process.return_value.create_time.return_value=1.
             data=dict(engine='v4-transformer',checkpoint=str(ck),audio=str(audio),output=str(root/'output'),chart_type='dx')
+            data['mode']='audio'
             self.assertTrue(d.start_generation(data)['ok'])
             command=popen.call_args.args[0]
             self.assertTrue(any(str(x).endswith('generate_mct_v4.py') for x in command))

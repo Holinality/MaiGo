@@ -148,7 +148,7 @@ def status():
     cache_state=semantic_cache_state(saved.get('cache',''),saved.get('source',''),MULTISCALE_AUDIO_SCHEMA)
     old_cache_state=semantic_cache_state(saved.get('cache',''),saved.get('source',''),'bar-mean80-v1')
     from learning_profile_v4 import BASE_PROFILE,ENHANCED_PROFILE
-    return dict(version='0.4.3',pipeline_revision='20261020-audio-role-expression-format-v1',learning_profiles=[BASE_PROFILE,ENHANCED_PROFILE],active=active,progress=state,progress_age_seconds=progress_age,
+    return dict(version='0.5.0',pipeline_revision='20261122-phrase-articulation-v1',learning_profiles=[BASE_PROFILE,ENHANCED_PROFILE],active=active,progress=state,progress_age_seconds=progress_age,
                 progress_stalled=progress_stalled,bank=bank,checkpoint=ready.get('checkpoint'),
                 view=view(state,evaluation),job_folder=str(folder) if folder else '',
                 ready=ready,overview=overview(BASE),config=saved,log=log,
@@ -161,7 +161,7 @@ def status():
 def semantic_cache_state(cache,source='',expected_schema=None):
     """Explain cache readiness to the GUI instead of leaving a disabled button ambiguous."""
     if not cache:
-        return dict(semantic_cache_ready=False,cache_reason='尚未选择 MCT 0.4.3 多尺度语义缓存')
+        return dict(semantic_cache_ready=False,cache_reason='尚未选择 多尺度语义缓存')
     root=Path(cache)
     schema=read(root/'schema.json')
     if not schema:
@@ -173,16 +173,17 @@ def semantic_cache_state(cache,source='',expected_schema=None):
     from musical_structure import MULTISCALE_AUDIO_SCHEMA
     required=expected_schema or 'bar-mean80-v1'
     if schema.get('bar_audio_schema','bar-mean80-v1')!=required:
-        return dict(semantic_cache_ready=False,cache_reason='小节音频特征版本不匹配：0.4.3 需多尺度缓存；旧检查点可按原缓存续训')
+        return dict(semantic_cache_ready=False,cache_reason='小节音频特征版本不匹配：当前模型需多尺度缓存；旧检查点可按原缓存续训')
     if source and str(Path(schema.get('source','')).resolve()).casefold()!=str(Path(source).resolve()).casefold():
         return dict(semantic_cache_ready=False,cache_reason='缓存来源与当前官谱目录不一致')
     if not (root/'index.jsonl').is_file():
         return dict(semantic_cache_ready=False,cache_reason='缓存缺少事件索引 index.jsonl')
-    return dict(semantic_cache_ready=True,cache_reason='MCT 0.4.3 多尺度语义缓存校验通过' if required==MULTISCALE_AUDIO_SCHEMA else '旧版检查点原缓存校验通过')
+    return dict(semantic_cache_ready=True,cache_reason='多尺度语义缓存校验通过' if required==MULTISCALE_AUDIO_SCHEMA else '旧版检查点原缓存校验通过')
 
 
 def transformer_checkpoints(certified_only=False):
     from checkpoint_store import records
+    from context_objective_version import OBJECTIVE_VERSION
     from generation_permits import load_checkpoint_permit
     items=[]
     for folder in BASE.iterdir():
@@ -196,7 +197,8 @@ def transformer_checkpoints(certified_only=False):
                 [f'{kind}:{mode}:d{difficulty}' for kind in ('standard','dx')
                  for mode in ('audio','fit') for difficulty in range(1,8)])
             state='已预认证' if permit else '生成时严格验收'
-            version='0.4.3' if item['schema']==TRANSFORMER_SCHEMA else '0.4.1 旧权重'
+            version='0.5.0' if item.get('objective_version')==OBJECTIVE_VERSION else (
+                '0.4.3' if item['schema']==TRANSFORMER_SCHEMA else '0.4.1 旧权重')
             mechanism='强化规划/长音' if item.get('learning_profile')=='plan-sustain-v1' else '基础机制'
             item['label']=f"{version} · {mechanism} · {folder.name} · 第 {item['next_epoch']} 轮 / Batch {item['next_batch']} · {item['updates']} 次更新 · {state}"
             items.append(item)
@@ -236,7 +238,7 @@ def action(name,data):
         requested=str(data.pop('checkpoint','')).strip()
         candidates=[item for item in transformer_checkpoints() if item['schema']==TRANSFORMER_SCHEMA]
         init_checkpoint=select_finetune_checkpoint(candidates,requested,data.get('source') or read(SETTINGS).get('source'))
-        if not init_checkpoint:raise ValueError('后训练需要选择 0.4.3 多尺度 Transformer 检查点')
+        if not init_checkpoint:raise ValueError('后训练需要选择兼容的多尺度 Transformer 检查点')
     if name=='transformer-resume':
         requested=str(Path(data.pop('checkpoint','')).resolve()).casefold()
         selected=next((item for item in transformer_checkpoints() if item['path'].casefold()==requested),None)
@@ -344,9 +346,9 @@ def action(name,data):
         atomic(RECORD,dict(pid=child.pid,created=psutil.Process(child.pid).create_time(),folder=str(folder)))
         message=('从检查点续训：'+selected['label']) if selected else (
             '已用现有缓存开始自制谱面后训练，初始化于：'+init_checkpoint['label'] if init_checkpoint else
-            '已开始 0.4.3 多尺度重切片；校验通过后自动训练 Transformer' if name=='transformer-both' else
-            '已开始复用旧音频特征升级缓存；校验通过后自动训练 0.4.3 Transformer' if name=='transformer-upgrade'
-            else '从零开始 MCT 0.4.3 多尺度 Transformer 训练；不会读取旧权重')
+            '已开始 0.5.0 多尺度重切片；校验通过后自动训练 Transformer' if name=='transformer-both' else
+            '已开始复用旧音频特征升级缓存；校验通过后自动训练 0.5.0 Transformer' if name=='transformer-upgrade'
+            else '从零开始 MCT 0.5.0 多尺度 Transformer 训练；不会读取旧权重')
         return dict(ok=True,pid=child.pid,folder=str(folder),cache=config['cache'],message=message)
     bank,_=artifacts(source=config['source'],cache=config['cache'])
     bank_meta=read(Path(bank)/'manifest.json') if bank else {}
