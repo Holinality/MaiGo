@@ -57,7 +57,7 @@ def main():
                     cache=Path(config['cache'])
                     from context_transformer_v4 import ContextChartTransformer043
                     multiscale=config.get('architecture')==ContextChartTransformer043.architecture
-                    report.update(stage='cache',message='正在创建 MCT 0.4.3 多尺度语义训练缓存' if multiscale else '正在创建 MCT 0.4.1 语义训练缓存')
+                    report.update(stage='cache',message='正在创建多尺度语义训练缓存' if multiscale else '正在创建旧版语义训练缓存')
                     if operation=='transformer-upgrade':
                         from upgrade_multiscale_cache import upgrade
                         report.update(stage='cache-upgrade',message='复用旧音频特征，重建多尺度小节摘要')

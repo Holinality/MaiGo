@@ -148,7 +148,16 @@ def status():
     cache_state=semantic_cache_state(saved.get('cache',''),saved.get('source',''),MULTISCALE_AUDIO_SCHEMA)
     old_cache_state=semantic_cache_state(saved.get('cache',''),saved.get('source',''),'bar-mean80-v1')
     from learning_profile_v4 import BASE_PROFILE,ENHANCED_PROFILE
+    from context_objective_version import OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES
+    objective = state.get('objective_version')
+    if folder and not objective:
+        objective = read(folder/'metadata.json').get('objective_version')
+    if folder and active and not objective:
+        objective = read(folder/'config.json').get('objective_version')
+    if objective in SUPPORTED_OBJECTIVES:
+        state['training_version'] = objective.split('-')[1]
     return dict(version='0.5.0',pipeline_revision='20261122-phrase-articulation-v1',learning_profiles=[BASE_PROFILE,ENHANCED_PROFILE],active=active,progress=state,progress_age_seconds=progress_age,
+                objective_version=OBJECTIVE_VERSION,
                 progress_stalled=progress_stalled,bank=bank,checkpoint=ready.get('checkpoint'),
                 view=view(state,evaluation),job_folder=str(folder) if folder else '',
                 ready=ready,overview=overview(BASE),config=saved,log=log,
@@ -161,7 +170,7 @@ def status():
 def semantic_cache_state(cache,source='',expected_schema=None):
     """Explain cache readiness to the GUI instead of leaving a disabled button ambiguous."""
     if not cache:
-        return dict(semantic_cache_ready=False,cache_reason='尚未选择 多尺度语义缓存')
+        return dict(semantic_cache_ready=False,cache_reason='尚未选择多尺度语义缓存')
     root=Path(cache)
     schema=read(root/'schema.json')
     if not schema:
@@ -175,7 +184,7 @@ def semantic_cache_state(cache,source='',expected_schema=None):
     if schema.get('bar_audio_schema','bar-mean80-v1')!=required:
         return dict(semantic_cache_ready=False,cache_reason='小节音频特征版本不匹配：当前模型需多尺度缓存；旧检查点可按原缓存续训')
     if source and str(Path(schema.get('source','')).resolve()).casefold()!=str(Path(source).resolve()).casefold():
-        return dict(semantic_cache_ready=False,cache_reason='缓存来源与当前官谱目录不一致')
+        return dict(semantic_cache_ready=False,cache_reason='缓存来源与当前训练集不一致')
     if not (root/'index.jsonl').is_file():
         return dict(semantic_cache_ready=False,cache_reason='缓存缺少事件索引 index.jsonl')
     return dict(semantic_cache_ready=True,cache_reason='多尺度语义缓存校验通过' if required==MULTISCALE_AUDIO_SCHEMA else '旧版检查点原缓存校验通过')
@@ -281,6 +290,7 @@ def action(name,data):
     if name=='save':
         atomic(SETTINGS,config);return dict(ok=True,message='已保存 MCT 参数，下一次启动生效')
     if name in ('transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):
+        from context_objective_version import LEGACY_OBJECTIVE_VERSION, OBJECTIVE_VERSION
         audits=sorted(BASE.glob('catalog-*/audit.json'),key=lambda p:p.stat().st_mtime,reverse=True)
         if not audits:raise ValueError('缺少标准/DX 与真实定数核对报告，不能启动 Transformer')
         audit=audits[0]
@@ -303,10 +313,10 @@ def action(name,data):
             state=semantic_cache_state(config.get('cache',''),config.get('source',''),'bar-mean80-v1')
             if not state['semantic_cache_ready']:raise ValueError(state['cache_reason']+'；请选择完整的旧语义缓存')
             config['upgrade_from']=str(Path(config['cache']).resolve())
-            config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct043-upgraded')).resolve())
+            config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct050-upgraded')).resolve())
         elif name=='transformer-both':
             # A new directory is mandatory: an old/incomplete cache is never overwritten.
-            config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct043')).resolve())
+            config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct050')).resolve())
         else:
             expected='bar-mean80-v1' if selected and selected['schema']==LEGACY_TRANSFORMER_SCHEMA else None
             state=semantic_cache_state(config.get('cache',''),config.get('source',''),expected or MULTISCALE_AUDIO_SCHEMA)
@@ -335,6 +345,9 @@ def action(name,data):
                           gradient_accumulation=selected['training_layout'][1])
         if init_checkpoint:
             config.update(init_checkpoint=init_checkpoint['path'])
+        config['objective_version']=OBJECTIVE_VERSION
+        if selected:
+            config['objective_version']=selected.get('objective_version') or LEGACY_OBJECTIVE_VERSION
         if not selected:
             from reference_context_v4 import REFERENCE_POLICY
             config['reference_policy']=REFERENCE_POLICY
@@ -345,7 +358,7 @@ def action(name,data):
                                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         atomic(RECORD,dict(pid=child.pid,created=psutil.Process(child.pid).create_time(),folder=str(folder)))
         message=('从检查点续训：'+selected['label']) if selected else (
-            '已用现有缓存开始自制谱面后训练，初始化于：'+init_checkpoint['label'] if init_checkpoint else
+            '已用现有缓存启动 0.5.0 后训练，初始权重为 '+init_checkpoint['label'] if init_checkpoint else
             '已开始 0.5.0 多尺度重切片；校验通过后自动训练 Transformer' if name=='transformer-both' else
             '已开始复用旧音频特征升级缓存；校验通过后自动训练 0.5.0 Transformer' if name=='transformer-upgrade'
             else '从零开始 MCT 0.5.0 多尺度 Transformer 训练；不会读取旧权重')

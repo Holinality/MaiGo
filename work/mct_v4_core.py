@@ -271,7 +271,11 @@ def render_chart(events, bpm, offset, difficulty, level, title='MCT Audio', end_
         # {division} on the same simple grid as Audio notes without moving any
         # existing note; permit at most one extra beat past the requested end.
         final=times[-1]+math.ceil(final-times[-1])
-    body = f'({bpm:.12g})'
+    # WHEN receipts use the decimal representation of the detected clock.
+    # Retain it in the exported time controls so exact rational validation
+    # compares the same tempo and offset.
+    bpm_text = str(bpm)
+    body = f'({bpm_text})'
     def cell(gap, content):
         # MaiMuriDX accepts integer {division}, not {#seconds}/decimal
         # divisions. A rational gap is represented with exact empty commas.
@@ -286,10 +290,10 @@ def render_chart(events, bpm, offset, difficulty, level, title='MCT Audio', end_
                 signature=match[1]
                 if '##' in signature:
                     wait,signature=signature.split('##',1)
-                    return '['+wait+'##'+f'{bpm:.12g}#'+signature+']'
-                return '['+f'{bpm:.12g}#'+signature+']'
+                    return '['+wait+'##'+f'{bpm_text}#'+signature+']'
+                return '['+f'{bpm_text}#'+signature+']'
             anchored=re.sub(r'\[([^\]]+)\]',fixed_clock,content)
-            return f'({float(F(str(bpm))/gap):.12g}){{4}}'+anchored+f',({bpm:.12g})'
+            return f'({float(F(bpm_text)/gap):.12g}){{4}}'+anchored+f',({bpm_text})'
         return '{'+str(division)+'}'+content+','*commas
     if times[0] > 0:
         body += cell(times[0], '')
@@ -297,7 +301,7 @@ def render_chart(events, bpm, offset, difficulty, level, title='MCT Audio', end_
         gap = (times[i+1] if i+1 < len(times) else final)-beat
         body += cell(gap, '/'.join(grouped[beat]))
     title = str(title).replace('\n', ' ').replace('\r', ' ').replace('&', ' ')
-    return (f'&title={title}\n&artist=\n&first={offset:.12g}\n&wholebpm={bpm:.12g}\n'
+    return (f'&title={title}\n&artist=\n&first={offset}\n&wholebpm={bpm_text}\n'
             f'&des=MCT {VERSION} Hybrid - review required\n&lv_{difficulty}={level:g}\n'
             f'&inote_{difficulty}={body}E\n')
 

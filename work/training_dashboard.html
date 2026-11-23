@@ -112,8 +112,8 @@
 
     <section id="syntax-v3">
       <div class="card panel" style="margin-bottom:20px">
-        <div class="panel-title"><b>MCT 0.5.0 · 音频与配置学习</b><span id="v4State" class="tag">正在连接</span></div>
-        <p class="mode-note">V4 联合生成：Transformer 学习音频、标准 / DX 类型、定数与段落规划；官谱配置模型保留连续配置与衔接，两者共同通过严格无理验收。</p>
+        <div class="panel-title"><b id="v4TrainingTitle">MCT 0.5.0 Transformer 训练</b><span id="v4State" class="tag">正在连接</span></div>
+        <p class="mode-note">新训练按主歌、副歌等段落分别学习出音密度和同一拍位的叠加物件。训练集相同且缓存已通过校验时，可直接使用现有切片。</p>
         <div class="gen-field"><label>官谱目录</label><div class="path-row"><input id="v4Source"><button class="btn" onclick="pickFile('output','v4Source')">选择目录</button></div></div>
         <div class="gen-field"><label>已有音频缓存目录</label><div class="path-row"><input id="v4Cache"><button class="btn" onclick="pickFile('output','v4Cache')">选择缓存</button></div></div>
         <div class="generate-grid" style="margin-top:12px">
@@ -129,10 +129,10 @@
         </div>
         <div class="control-row" style="margin:16px 0">
           <label class="mode-note"><input id="v4Enhanced" type="checkbox" disabled> 强化配置规划与长音记忆（新增模块需后训练）</label>
-          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">0.5.0 多尺度重切片并训练</button>
+          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">重切片并训练 0.5.0</button>
           <button class="btn" id="v4TransformerUpgrade" onclick="v4Action('transformer-upgrade')">复用旧缓存升级并训练</button>
-          <button class="btn" id="v4Transformer" onclick="v4Action('transformer')">从零训练 Transformer</button>
-          <button class="btn primary" id="v4Finetune" onclick="v4Action('transformer-finetune')">用现有缓存后训练</button>
+          <button class="btn" id="v4Transformer" onclick="v4Action('transformer')">使用现有缓存从零训练</button>
+          <button class="btn primary" id="v4Finetune" onclick="v4Action('transformer-finetune')">使用现有缓存微调</button>
           <button class="btn" id="v4Save" onclick="v4Action('save')">保存参数</button>
           <button class="btn" id="v4Build" onclick="v4Action('build')">构建配置库</button>
           <button class="btn" id="v4Both" onclick="v4Action('both')">构建并训练规划器</button>
@@ -141,11 +141,12 @@
           <button class="btn" id="v4Resume" onclick="v4Action('resume')">继续</button>
           <button class="btn danger" id="v4Stop" onclick="v4Action('stop')">停止任务</button>
         </div>
-        <label for="v4Checkpoint">Transformer 断点续训（总轮数包含已完成的轮数）</label>
+        <p id="v4CacheState" class="mode-note"></p>
+        <label for="v4Checkpoint">断点续训 / 微调的初始检查点</label>
         <div class="control-row"><select id="v4Checkpoint" style="min-width:0;flex:1" onchange="refresh()"><option value="">选择已保存的检查点</option></select><button class="btn primary" id="v4ContinueCheckpoint" onclick="v4Action('transformer-resume')" disabled>从检查点续训</button></div>
-        <p class="mode-note">后训练可选择上方兼容的检查点；留空优先接着当前素材已完成的后训练模型，否则使用已有预训练模型。启动消息会显示实际初始模型；复用已校验缓存，重置优化器并降低学习率。</p>
+        <p class="mode-note">要用旧权重学习 0.5.0 的新目标，请选择检查点后点「使用现有缓存微调」。微调重置优化器，学习率上限 0.00002。留空时自动选择，启动提示会列出所用检查点。</p>
         <p id="v4Saved" class="mode-note"></p>
-        <p class="mode-note">Transformer 实验训练：独立 38.3M 事件模型，Batch 1 × 累积 8；续训恢复模型、优化器和批次进度，不重新切片。从零训练会另建任务，旧权重保留。实验检查点尚未通过生成验收，不替换当前模型。</p>
+        <p class="mode-note">断点续训恢复检查点记录的训练目标、优化器和批次进度。总轮数包含已完成的轮数。</p>
         <div id="v4Metrics" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:16px 0"></div>
         <div style="padding:20px;border:1px solid #ffffff88;border-radius:20px;background:#ffffff60"><div id="v4ProgressText">等待任务</div><div class="bar" style="height:26px;margin-top:12px"><i id="v4Bar"></i></div><p id="v4PhaseText"></p></div>
         <p id="v4Ready" class="mode-note">规划器训练完成不等于整谱质量验收完成。</p>
@@ -371,8 +372,13 @@ function renderV4(d){
  const picker=$('v4Checkpoint'),selected=picker.value,choices=v.transformer_checkpoints||[],signature=JSON.stringify(choices.map(x=>[x.path,x.label]));
  if(picker.dataset.signature!==signature){picker.replaceChildren(new Option('选择已保存的检查点',''));for(const item of choices)picker.add(new Option(item.label,item.path));picker.value=selected;picker.dataset.signature=signature}
  picker.disabled=busy;$('v4ContinueCheckpoint').disabled=busy||other||!picker.value;
- $('v4Saved').textContent=p.checkpoint?`最近安全保存：${p.saved_updates} 次更新 · ${p.checkpoint}`:'续训不会回退到从头训练；检查点不兼容时会明确报错。';
- $('v4State').textContent=busy?(p.state==='paused'?'已暂停':'运行中'):({complete:'已完成',failed:'失败',stopped:'已停止',interrupted:'异常中断'})[p.state]||'未运行';
+ const trainingVersion=v.version||'0.5.0';
+ $('v4TrainingTitle').textContent=`MCT ${trainingVersion} Transformer 训练`;
+ $('v4TransformerBoth').textContent=`重切片并训练 ${trainingVersion}`;
+ $('v4CacheState').textContent=v.semantic_cache_ready?`多尺度缓存已校验 · 可用于 ${trainingVersion} 训练`:(v.cache_reason||'正在检查缓存');
+ $('v4Saved').textContent=p.checkpoint?`最近安全保存 ${p.saved_updates} 次更新 · ${p.checkpoint}`:'';
+ const taskState=busy?(p.state==='paused'?'已暂停':'运行中'):({complete:'已完成',failed:'失败',stopped:'已停止',interrupted:'异常中断'})[p.state]||'未运行';
+ $('v4State').textContent=taskState==='未运行'?taskState:`${busy?'本次任务':'上次任务'}${p.training_version?' · '+p.training_version:''} · ${taskState}`;
  ['v4Build','v4Both','v4TransformerBoth'].forEach(id=>$(id).disabled=busy||other);$('v4TransformerUpgrade').disabled=busy||other||!v.upgrade_cache_ready;$('v4TransformerUpgrade').title=v.upgrade_cache_reason||'';$('v4Transformer').disabled=busy||other||!v.semantic_cache_ready;$('v4Transformer').title=v.cache_reason||'';$('v4Finetune').disabled=busy||other||!v.semantic_cache_ready||!(v.transformer_checkpoints||[]).some(x=>x.schema==='mct-context-event-transformer-0.4.3-multiscale');$('v4Finetune').title=v.cache_reason||'';$('v4Save').disabled=busy;$('v4Train').disabled=busy||other||!v.bank;$('v4Pause').disabled=!busy||p.state==='paused';$('v4Resume').disabled=!busy||p.state!=='paused';$('v4Stop').disabled=!busy;
  $('v4ProgressText').textContent=p.error||`总训练进度 ${Math.round((detail.total||0)*100)}% · Epoch ${p.epoch||0}/${p.epochs||$('v4Epochs').value}`;
  setBar('v4Bar',100*(detail.total||0));$('v4PhaseText').textContent=`${detail.stage||'等待'} · ${p.batch||0}/${p.batches||0} · 当前阶段 ${Math.round((detail.batch||0)*100)}%`;

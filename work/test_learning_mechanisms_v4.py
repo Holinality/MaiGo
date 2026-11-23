@@ -120,6 +120,7 @@ class EnhancedTrainingTests(unittest.TestCase):
         from v3_worker import train,Reporter
         from checkpoint_store import latest
         from generate_context_v4 import load_model
+        from context_objective_version import OBJECTIVE_VERSION, ROLE_OBJECTIVE_VERSION
         class EnhancedDataset(TinyDataset):
             sustain_active_windows=1
             def __getitem__(self,index):
@@ -130,7 +131,8 @@ class EnhancedTrainingTests(unittest.TestCase):
             root=Path(tmp);first=root/'first';first.mkdir();second=root/'second';second.mkdir()
             audit=root/'audit.json';audit.write_text('{"charts":[]}',encoding='utf-8')
             initial=root/'base.pt';cfg=small();base=ContextChartTransformer043(cfg)
-            torch.save(dict(schema=base.architecture,alphabet=ALPHABET,model_config=asdict(cfg),model=base.state_dict()),initial)
+            torch.save(dict(schema=base.architecture,alphabet=ALPHABET,model_config=asdict(cfg),
+                            model=base.state_dict(),objective_version=ROLE_OBJECTIVE_VERSION),initial)
             config=dict(architecture=base.architecture,catalog_audit=str(audit),batch_size=1,gradient_accumulation=1,
                         epochs=1,learning_rate=.00002,weight_decay=.01,num_workers=0,clip_grad_norm=1.,hours=0,compile=False,
                         init_checkpoint=str(initial),learning_profile=ENHANCED_PROFILE)
@@ -138,6 +140,7 @@ class EnhancedTrainingTests(unittest.TestCase):
                 train(config,root/'cache',first,Reporter(first))
                 checkpoint=latest(first);saved=torch.load(checkpoint,map_location='cpu',weights_only=False)
                 self.assertEqual(saved['learning_profile'],ENHANCED_PROFILE)
+                self.assertEqual(saved['objective_version'],OBJECTIVE_VERSION)
                 self.assertGreater(saved['enhanced_updates'],0)
                 resume=dict(config,epochs=2,resume=str(checkpoint));resume.pop('init_checkpoint')
                 train(resume,root/'cache',second,Reporter(second))

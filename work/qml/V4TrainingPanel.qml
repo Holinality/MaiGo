@@ -19,6 +19,9 @@ GlassCard {
     property string selectedCheckpoint: ""
     property bool showPlannerTools: false
     property bool transformerProgress: p.architecture==="context_transformer"||p.operation==="transformer"||p.operation==="transformer-both"||p.operation==="transformer-upgrade"
+    readonly property string trainingVersion: status.version || "0.5.0"
+    readonly property string taskStatus: active ? (p.state==="paused" ? "已暂停" : status.progress_stalled ? "进度未更新" : "运行中")
+                                               : ({complete:"已完成",failed:"失败",stopped:"已停止",interrupted:"异常中断"})[p.state] || "未运行"
     function restoreConfig(){const c=status.config||{};if((configLoaded&&!active)||c.epochs===undefined)return;source.text=String(c.source||defaultSource);cache.text=String(c.cache||defaultCache);epochs.text=String(c.epochs);batch.text=String(c.batch_size||4);accum.text=String(c.gradient_accumulation||8);workers.text=String(c.num_workers===undefined?2:c.num_workers);lr.text=String(c.learning_rate||0.0003);hours.text=String(c.hours===undefined?8:c.hours);audit.text=String(c.audit_samples||64);decay.text=String(c.weight_decay===undefined?0.01:c.weight_decay);clip.text=String(c.grad_clip||1);configLoaded=true}
     onStatusChanged:Qt.callLater(restoreConfig)
     Component.onCompleted:restoreConfig()
@@ -32,12 +35,14 @@ GlassCard {
         anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:20
         spacing:14
         RowLayout {Layout.fillWidth:true
-            Text {text:"MCT 0.4.3 多尺度 Transformer 训练";color:"#28567b";font.pixelSize:18;font.bold:true}
+            Text {objectName:"transformerTrainingTitle";text:"MCT "+panel.trainingVersion+" Transformer 训练";color:"#28567b";font.pixelSize:18;font.bold:true}
             Item {Layout.fillWidth:true}
-            Pill {text:panel.active?(panel.p.state==="paused"?"已暂停":panel.status.progress_stalled?"进度未更新":"运行中"):(panel.transformerProgress?(({complete:"已完成",failed:"失败",stopped:"已停止",interrupted:"异常中断"})[panel.p.state]||"未运行"):"Transformer 未运行")}
+            Pill {objectName:"transformerTaskStatus";text:panel.transformerProgress && panel.taskStatus!=="未运行"
+                       ? (panel.active?"本次任务":"上次任务")+(panel.p.training_version?" · "+panel.p.training_version:"")+" · "+panel.taskStatus
+                       : panel.active?"规划器运行中":"未运行"}
         }
         Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";font.pixelSize:12
-            text:"新版主链路：官谱与音频 → 主歌/副歌语义切片 → 完整性校验 → 上下文 Transformer。兼容规划器仅保留在折叠工具中，不会冒充 Transformer。"}
+            text:"新训练按主歌、副歌等段落分别学习出音密度和同一拍位的叠加物件。训练集相同且缓存已通过校验时，可直接使用现有切片。"}
         Text {Layout.fillWidth:true;visible:!!panel.status.progress_stalled;wrapMode:Text.Wrap;color:"#a44468";font.pixelSize:12
             text:"任务进程仍在，但超过 2 分钟没有进度更新。请查看本次日志；可安全请求暂停或停止，不会自动删除缓存和检查点。"}
         RowLayout {Layout.fillWidth:true
@@ -60,10 +65,10 @@ GlassCard {
         }
         Flow {Layout.fillWidth:true;spacing:9
             SoftToggle {id:enhanced;text:"强化配置规划与长音记忆 · 下次训练生效";checked:((panel.status.config||{}).learning_profile||"plan-sustain-v1")==="plan-sustain-v1";enabled:!panel.active&&!!panel.status.learning_profiles;disabledReason:"训练期间不能修改；旧服务需加载新链路"}
-            FancyButton {text:"多尺度重切片并训练 0.4.3";primary:true;enabled:!panel.active&&!panel.otherBusy&&!panel.pending;onClicked:panel.run("transformer-both")}
+            FancyButton {objectName:"transformerRebuildTrain";text:"重切片并训练 "+panel.trainingVersion;primary:true;enabled:!panel.active&&!panel.otherBusy&&!panel.pending;onClicked:panel.run("transformer-both")}
             FancyButton {text:"复用旧缓存升级并训练";enabled:!!panel.status.upgrade_cache_ready&&!panel.active&&!panel.otherBusy&&!panel.pending;disabledReason:panel.status.upgrade_cache_reason||"需要完整的旧版语义缓存";onClicked:panel.run("transformer-upgrade")}
-            FancyButton {text:"使用已校验缓存训练";enabled:!!panel.status.semantic_cache_ready&&!panel.active&&!panel.otherBusy&&!panel.pending;disabledReason:panel.status.cache_reason||"需要 MCT 0.4.3 多尺度缓存";onClicked:panel.run("transformer")}
-            FancyButton {text:"使用现有缓存后训练";primary:true;enabled:!!panel.status.semantic_cache_ready&&!panel.active&&!panel.otherBusy&&!panel.pending;disabledReason:panel.status.cache_reason||"需要完整的 0.4.3 多尺度缓存";onClicked:panel.run("transformer-finetune")}
+            FancyButton {text:"使用现有缓存从零训练";enabled:!!panel.status.semantic_cache_ready&&!panel.active&&!panel.otherBusy&&!panel.pending;disabledReason:panel.status.cache_reason||"需要完整的多尺度缓存";onClicked:panel.run("transformer")}
+            FancyButton {text:"使用现有缓存微调";primary:true;enabled:!!panel.status.semantic_cache_ready&&!panel.active&&!panel.otherBusy&&!panel.pending;disabledReason:panel.status.cache_reason||"需要完整的多尺度缓存";onClicked:panel.run("transformer-finetune")}
             FancyButton {text:"保存参数";enabled:!panel.active&&!panel.pending&&!panel.controller.actionPending;onClicked:panel.run("save")}
             FancyButton {text:panel.showPlannerTools?"收起兼容规划器":"兼容规划器工具";enabled:!panel.active&&!panel.pending;onClicked:panel.showPlannerTools=!panel.showPlannerTools}
             FancyButton {visible:panel.showPlannerTools;text:"构建配置库";enabled:!panel.active&&!panel.otherBusy&&!panel.pending;onClicked:panel.run("build")}
@@ -74,9 +79,9 @@ GlassCard {
             FancyButton {text:"停止任务";danger:true;enabled:panel.active&&!panel.controller.actionPending;onClicked:panel.run("stop")}
         }
         Rectangle {Layout.fillWidth:true;implicitHeight:48;radius:16;color:panel.status.semantic_cache_ready||panel.status.upgrade_cache_ready?"#704ee0b2":"#70fff2f2";border.color:panel.status.semantic_cache_ready||panel.status.upgrade_cache_ready?"#8859c9aa":"#88e8a8b1"
-            Text {anchors.fill:parent;anchors.margins:14;verticalAlignment:Text.AlignVCenter;wrapMode:Text.Wrap;color:panel.status.semantic_cache_ready||panel.status.upgrade_cache_ready?"#28567b":"#914a5d";text:panel.status.semantic_cache_ready?"✓ 0.4.3 缓存可直接训练":panel.status.upgrade_cache_ready?"✓ 旧缓存可升级；旧音频特征无需重采":"⚠ "+(panel.status.cache_reason||"正在检查缓存")}
+            Text {anchors.fill:parent;anchors.margins:14;verticalAlignment:Text.AlignVCenter;wrapMode:Text.Wrap;color:panel.status.semantic_cache_ready||panel.status.upgrade_cache_ready?"#28567b":"#914a5d";text:panel.status.semantic_cache_ready?"✓ 多尺度缓存已校验 · 可用于 "+panel.trainingVersion+" 训练":panel.status.upgrade_cache_ready?"✓ 旧缓存可升级并复用音频特征":"⚠ "+(panel.status.cache_reason||"正在检查缓存")}
         }
-        Text {text:"Transformer 断点续训（总轮数包含已经完成的轮数）";color:"#28567b";font.bold:true}
+        Text {text:"断点续训 / 微调的初始检查点";color:"#28567b";font.bold:true}
         RowLayout {Layout.fillWidth:true
             SoftCombo {id:resumePicker;Layout.fillWidth:true;Layout.minimumWidth:0;model:panel.status.transformer_checkpoints||[];textRole:"label";enabled:!panel.active
                 implicitHeight:48;leftPadding:18;rightPadding:42;hoverEnabled:true
@@ -97,8 +102,8 @@ GlassCard {
                 displayText:currentIndex>=0?currentText:"选择已保存的检查点"}
             FancyButton {text:"从检查点续训";primary:true;enabled:!!panel.selectedCheckpoint&&!panel.active&&!panel.otherBusy&&!panel.pending;onClicked:panel.run("transformer-resume")}
         }
-        Text {Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;color:"#46566b";text:panel.p.checkpoint?"最近安全保存："+panel.p.saved_updates+" 次更新 · "+panel.p.checkpoint:"续训恢复模型与优化器进度，不重新切片；从零训练会另建任务，旧权重保留。"}
-        Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";font.pixelSize:12;text:"后训练：上方可选择 0.4.3 检查点；留空优先接着当前素材已完成的后训练模型，否则使用已有预训练模型。复用当前缓存并重置优化器；启动消息显示实际初始模型，学习率上限 0.00002。"}
+        Text {Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;color:"#46566b";text:panel.p.checkpoint?"最近安全保存："+panel.p.saved_updates+" 次更新 · "+panel.p.checkpoint:"断点续训恢复检查点记录的训练目标、优化器和批次进度。总轮数包含已完成的轮数。"}
+        Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";font.pixelSize:12;text:"要用旧权重学习 "+panel.trainingVersion+" 的新目标，请选择检查点后点「使用现有缓存微调」。微调重置优化器，学习率上限 0.00002。留空时自动选择，启动提示会列出所用检查点。"}
         Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";font.pixelSize:12;text:"强化机制：规划参与事件解码，训练后期完全使用预测计划；长音状态只读取已发生动作。质量标注可放在训练集的 mct_quality.json。新增模块需完成有效训练后才能加载生成。"}
         Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";font.pixelSize:12
               text:"Transformer：独立 38.3M 事件模型，使用上方 Batch、梯度累积、加载进程及学习参数；后训练沿用所选权重。到达时限会保存并停止，切片完整后直接训练。"}
@@ -126,7 +131,7 @@ GlassCard {
                     contentItem:Item {Rectangle {width:parent.width*overallProgress.visualPosition;height:parent.height;radius:10;color:"#73b7ea";Behavior on width {NumberAnimation {duration:450;easing.type:Easing.OutCubic}}}}
                 }
                 Text {text:"当前阶段进度 · "+Math.round((panel.details.batch||0)*100)+"% · "+(panel.details.stage||"等待");color:"#46566b"}
-                Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";text:panel.status.checkpoint?"规划器已训练 · 0.4.3 多尺度权重仍需训练和整谱验收":"完整配置库、新检查点与端到端认证就绪后，才开放 0.4.3 生成"}
+                Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";visible:!!panel.p.training_version;text:"任务训练目标 · "+(panel.p.training_version||"")}
             }
         }
         Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";text:"音乐结构当前为能量/重复段落估计，不冒充已识别主歌、副歌；通过无理检查也不等于官谱质量。"}

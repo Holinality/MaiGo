@@ -177,10 +177,6 @@ def train(config,cache,output,report,benchmark=False):
         metadata['geometry_policy']=geometry_policy
         metadata['sustain_active_windows']=getattr(train_data,'sustain_active_windows',0)
         metadata['sustain_truncated_actions']=getattr(train_data,'sustain_truncated_actions',0)
-    atomic(output/'metadata.json',metadata)
-    report.update(train_samples=len(train_data),validation_samples=len(val_data),device=hw['gpu'],
-                  parameters=metadata['parameters'],architecture=checkpoint_schema,learning_profile=learning_profile,
-                  sustain_active_windows=getattr(train_data,'sustain_active_windows',0))
     first_epoch=1;skip_batches=0;updates=0;restored_rng=None;resumed_totals=(0,0);restored_extra=None
     teacher_decay_epochs=config['epochs']
     if config.get('resume'):
@@ -202,7 +198,6 @@ def train(config,cache,output,report,benchmark=False):
                 raise ValueError('检查点采样策略未知，拒绝改变续训批次顺序')
             metadata['objective_version']=effective_objective
             metadata['sampling_policy']=sampling_policy
-            atomic(output/'metadata.json',metadata)
         if contextual and checkpoint.get('catalog_sha256')!=catalog_digest:
             raise ValueError('续训定数/类型核对快照已变化，请使用原快照')
         if checkpoint.get('cache')!=str(cache.resolve()): raise ValueError('续训必须使用相同缓存')
@@ -219,6 +214,13 @@ def train(config,cache,output,report,benchmark=False):
         restored_rng=(checkpoint['rng_cpu'],checkpoint['rng_cuda'])
         restored_extra=(checkpoint.get('rng_python'),checkpoint.get('rng_numpy'))
         resumed_totals=(checkpoint.get('train_loss_sum',0),checkpoint.get('train_tokens',0))
+    if contextual and config.get('objective_version',effective_objective)!=effective_objective:
+        raise ValueError('任务记录与当前训练目标不一致，请从训练工作台重新启动')
+    atomic(output/'metadata.json',metadata)
+    report.update(train_samples=len(train_data),validation_samples=len(val_data),device=hw['gpu'],
+                  parameters=metadata['parameters'],architecture=checkpoint_schema,learning_profile=learning_profile,
+                  objective_version=effective_objective,
+                  sustain_active_windows=getattr(train_data,'sustain_active_windows',0))
     epochs=config['epochs'];accum=config['gradient_accumulation']
     # Compilation is optional; eager CUDA remains available on unsupported Windows setups.
     forward=model

@@ -1,4 +1,5 @@
 """Bounded CUDA train/validate/checkpoint test with synthetic data and tiny model."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ import torch
 from model_v2 import ModelConfig
 from v3_worker import train, Reporter
 from checkpoint_store import latest
+from context_objective_version import OBJECTIVE_VERSION, ROLE_OBJECTIVE_VERSION
 
 class TinyDataset:
     def __init__(self,*args):self.records=[dict(audio_sha256='fixture-song')]
@@ -35,6 +37,10 @@ class TrainTests(unittest.TestCase):
                 train(config,root/'cache',first,Reporter(first))
                 saved=torch.load(latest(first),map_location='cpu',weights_only=False)
                 self.assertEqual(saved['schema'],config['architecture'])
+                self.assertEqual(saved['objective_version'],OBJECTIVE_VERSION)
+                progress=json.loads((first/'progress.json').read_text(encoding='utf-8'))
+                self.assertEqual(progress['objective_version'],OBJECTIVE_VERSION)
+                self.assertIn('phrase_articulation',progress['loss_parts'])
                 self.assertFalse(saved['generation_validated'])
                 self.assertEqual(saved['next_epoch'],2)
                 self.assertFalse((first/'ready.json').exists())
@@ -42,5 +48,18 @@ class TrainTests(unittest.TestCase):
                 resumed=torch.load(latest(second),map_location='cpu',weights_only=False)
                 self.assertEqual(resumed['next_epoch'],3)
                 self.assertGreater(resumed['updates'],saved['updates'])
+                self.assertEqual(resumed['objective_version'],OBJECTIVE_VERSION)
+
+                old = root/'old.pt'
+                torch.save({**saved, 'objective_version': ROLE_OBJECTIVE_VERSION}, old)
+                old.with_suffix('.json').write_bytes(latest(first).with_suffix('.json').read_bytes())
+                third=root/'third';third.mkdir()
+                train(dict(config,epochs=2,resume=str(old),objective_version=ROLE_OBJECTIVE_VERSION),
+                      root/'cache',third,Reporter(third))
+                legacy=torch.load(latest(third),map_location='cpu',weights_only=False)
+                progress=json.loads((third/'progress.json').read_text(encoding='utf-8'))
+                self.assertEqual(legacy['objective_version'],ROLE_OBJECTIVE_VERSION)
+                self.assertEqual(progress['objective_version'],ROLE_OBJECTIVE_VERSION)
+                self.assertNotIn('phrase_articulation',progress['loss_parts'])
 
 if __name__=='__main__':unittest.main()

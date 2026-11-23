@@ -40,6 +40,7 @@ class V041Tests(unittest.TestCase):
     def test_one_click_transformer_allocates_new_cache_and_new_operation(self):
         import mct_v4_dashboard as dashboard
         import v3_dashboard
+        from context_objective_version import OBJECTIVE_VERSION
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);base=root/'output';base.mkdir();source=root/'charts';source.mkdir()
             audit=base/'catalog-test'/'audit.json';audit.parent.mkdir();audit.write_text('{}',encoding='utf-8')
@@ -56,6 +57,8 @@ class V041Tests(unittest.TestCase):
             job=json.loads((Path(result['folder'])/'config.json').read_text(encoding='utf-8'))
             self.assertEqual(job['operation'],'transformer-both')
             self.assertEqual(job['architecture'],dashboard.TRANSFORMER_SCHEMA)
+            self.assertEqual(job['objective_version'],OBJECTIVE_VERSION)
+            self.assertTrue(job['cache'].endswith('-mct050'))
             self.assertIn('cache-syntax-v3',job['cache'])
             # V3 must not accidentally consume 0.4.3's 112-wide bar cache.
             self.assertEqual(json.loads((root/'v3.json').read_text(encoding='utf-8'))['cache'],'')
