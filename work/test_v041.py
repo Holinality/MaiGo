@@ -58,7 +58,7 @@ class V041Tests(unittest.TestCase):
             self.assertEqual(job['operation'],'transformer-both')
             self.assertEqual(job['architecture'],dashboard.TRANSFORMER_SCHEMA)
             self.assertEqual(job['objective_version'],OBJECTIVE_VERSION)
-            self.assertTrue(job['cache'].endswith('-mct050'))
+            self.assertTrue(job['cache'].endswith('-mct051'))
             self.assertIn('cache-syntax-v3',job['cache'])
             # V3 must not accidentally consume 0.4.3's 112-wide bar cache.
             self.assertEqual(json.loads((root/'v3.json').read_text(encoding='utf-8'))['cache'],'')

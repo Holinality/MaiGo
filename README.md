@@ -1,14 +1,12 @@
 <div align="center">
 
-<img src="work/assets/mct-logo.svg" alt="MCT" width="72">
+<img src="work/assets/mct-logo.svg" alt="Mai Go!!!!!" width="72">
 
-# MCT
-
-Mai Chart Transformer
+# Mai Go!!!!!
 
 舞萌 / maimai 谱面生成与训练工具
 
-0.5.0 预览版 · Windows · NVIDIA
+v0.5.1 · Windows · NVIDIA
 
 [下载源码](https://github.com/Holinality/MCT/archive/refs/heads/main.zip) · [下载配置库](https://github.com/Holinality/MCT/releases/download/v0.4.3-baseline-preview/MCT_baseline_assets_0.4.3.zip) · [使用文档](docs/README.md)
 
@@ -16,7 +14,7 @@ Mai Chart Transformer
 
 MCT 可以根据音频生成 simai 谱面，也可以保留原谱的采音，重新安排配置。支持标准谱和 DX 谱，提供桌面界面与网页界面。
 
-当前附带 **V4 配置规划器基线**，共 142,705 个参数。模型预测配置特征，程序从参考配置库中选择片段，再根据节奏和前后文组合成谱面。0.5.0 可继续用原来的基线配置库。Transformer 训练需自行准备数据与检查点。
+当前附带 **V4 配置规划器基线**，共 142,705 个参数。模型预测配置特征，程序从参考配置库中选择片段，再根据节奏和前后文组合成谱面。v0.5.1 可继续用原来的基线配置库。Transformer 训练需自行准备数据与检查点。
 
 ## 安装
 
@@ -42,7 +40,11 @@ MCT 可以根据音频生成 simai 谱面，也可以保留原谱的采音，重
 
 V4 的默认规划方式为「重音优先」，可切换到联合规划或其他模式。难度类别指 `EXPERT`、`MASTER` 等栏目；定数指 `12.0`、`13.7` 这样的难度数值，两者分别填写。详细说明见[使用文档](docs/README.md)。
 
-导出目录包含 `maidata.txt`、音频和检查报告，可导入制谱器试听。生成页面会显示谱面评分，Fit 另显示与原谱的配置重合比例。评分细项见 [0.5.0 生成与训练](docs/MCT_050.md)。
+导出目录包含 `maidata.txt`、音频和检查报告。音频同目录的 `bg.png` 或 `bg.jpg` 会一并写入，MP3 的内嵌封面也可作为背景。导出通过验收后，点击「MiaView 实时预览」即可播放、拖动进度并查看键位轨迹。详细轨道可用「在 MiaCode 打开」，将 MiaCode 解压到项目的 `tools` 或通过 `MIACODE_EXE` 指定其可执行文件。
+
+v0.5.1 在候选排序中考虑左右手占用、快速移手和配置间的衔接。Transformer 的新训练和微调会从实际谱面学习短时间的键位变化、切片交界处的接法及小节间的配置变化。原检查点断点续训沿用记录的训练目标。实现参考了 [ChroMAI 手顺评估](https://github.com/baiqieji233/ChroMAI/blob/main/src/maichart/composer_v2/hand_flow.py) 和 [maimai Chart Studio 的移动偏好](https://github.com/HuaHuaOfficial/maimai-chart-studio/blob/main/src/chart_runtime/harness/sampling.py#L307-L352)。
+
+生成页面显示谱面评分，Fit 另显示与原谱的配置重合比例。评分细项见 [生成与训练](docs/MCT_050.md)。
 
 ## 界面预览
 

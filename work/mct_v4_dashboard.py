@@ -8,6 +8,7 @@ import subprocess
 import time
 import zipfile
 import psutil
+from app_version import APP_NAME, VERSION
 
 ROOT=Path(__file__).resolve().parents[1]
 BASE=ROOT/'output-mct-v4'
@@ -156,7 +157,7 @@ def status():
         objective = read(folder/'config.json').get('objective_version')
     if objective in SUPPORTED_OBJECTIVES:
         state['training_version'] = objective.split('-')[1]
-    return dict(version='0.5.0',pipeline_revision='20261122-phrase-articulation-v1',learning_profiles=[BASE_PROFILE,ENHANCED_PROFILE],active=active,progress=state,progress_age_seconds=progress_age,
+    return dict(app_name=APP_NAME,version=VERSION,pipeline_revision='hand-flow-v1',learning_profiles=[BASE_PROFILE,ENHANCED_PROFILE],active=active,progress=state,progress_age_seconds=progress_age,
                 objective_version=OBJECTIVE_VERSION,
                 progress_stalled=progress_stalled,bank=bank,checkpoint=ready.get('checkpoint'),
                 view=view(state,evaluation),job_folder=str(folder) if folder else '',
@@ -192,7 +193,7 @@ def semantic_cache_state(cache,source='',expected_schema=None):
 
 def transformer_checkpoints(certified_only=False):
     from checkpoint_store import records
-    from context_objective_version import OBJECTIVE_VERSION
+    from context_objective_version import SUPPORTED_OBJECTIVES
     from generation_permits import load_checkpoint_permit
     items=[]
     for folder in BASE.iterdir():
@@ -206,7 +207,8 @@ def transformer_checkpoints(certified_only=False):
                 [f'{kind}:{mode}:d{difficulty}' for kind in ('standard','dx')
                  for mode in ('audio','fit') for difficulty in range(1,8)])
             state='已预认证' if permit else '生成时严格验收'
-            version='0.5.0' if item.get('objective_version')==OBJECTIVE_VERSION else (
+            objective=item.get('objective_version')
+            version=objective.split('-')[1] if objective in SUPPORTED_OBJECTIVES else (
                 '0.4.3' if item['schema']==TRANSFORMER_SCHEMA else '0.4.1 旧权重')
             mechanism='强化规划/长音' if item.get('learning_profile')=='plan-sustain-v1' else '基础机制'
             item['label']=f"{version} · {mechanism} · {folder.name} · 第 {item['next_epoch']} 轮 / Batch {item['next_batch']} · {item['updates']} 次更新 · {state}"
@@ -313,10 +315,10 @@ def action(name,data):
             state=semantic_cache_state(config.get('cache',''),config.get('source',''),'bar-mean80-v1')
             if not state['semantic_cache_ready']:raise ValueError(state['cache_reason']+'；请选择完整的旧语义缓存')
             config['upgrade_from']=str(Path(config['cache']).resolve())
-            config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct050-upgraded')).resolve())
+            config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct051-upgraded')).resolve())
         elif name=='transformer-both':
             # A new directory is mandatory: an old/incomplete cache is never overwritten.
-            config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct050')).resolve())
+            config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct051')).resolve())
         else:
             expected='bar-mean80-v1' if selected and selected['schema']==LEGACY_TRANSFORMER_SCHEMA else None
             state=semantic_cache_state(config.get('cache',''),config.get('source',''),expected or MULTISCALE_AUDIO_SCHEMA)
@@ -358,10 +360,10 @@ def action(name,data):
                                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         atomic(RECORD,dict(pid=child.pid,created=psutil.Process(child.pid).create_time(),folder=str(folder)))
         message=('从检查点续训：'+selected['label']) if selected else (
-            '已用现有缓存启动 0.5.0 后训练，初始权重为 '+init_checkpoint['label'] if init_checkpoint else
-            '已开始 0.5.0 多尺度重切片；校验通过后自动训练 Transformer' if name=='transformer-both' else
-            '已开始复用旧音频特征升级缓存；校验通过后自动训练 0.5.0 Transformer' if name=='transformer-upgrade'
-            else '从零开始 MCT 0.5.0 多尺度 Transformer 训练；不会读取旧权重')
+            f'已用现有缓存启动 {VERSION} 微调，初始权重为 '+init_checkpoint['label'] if init_checkpoint else
+            f'已开始 {VERSION} 多尺度重切片，校验通过后自动训练 Transformer' if name=='transformer-both' else
+            f'已开始升级缓存，校验通过后自动训练 {VERSION} Transformer' if name=='transformer-upgrade'
+            else f'已从零启动 {VERSION} Transformer 训练')
         return dict(ok=True,pid=child.pid,folder=str(folder),cache=config['cache'],message=message)
     bank,_=artifacts(source=config['source'],cache=config['cache'])
     bank_meta=read(Path(bank)/'manifest.json') if bank else {}

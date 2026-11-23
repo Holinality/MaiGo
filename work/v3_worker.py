@@ -216,6 +216,10 @@ def train(config,cache,output,report,benchmark=False):
         resumed_totals=(checkpoint.get('train_loss_sum',0),checkpoint.get('train_tokens',0))
     if contextual and config.get('objective_version',effective_objective)!=effective_objective:
         raise ValueError('任务记录与当前训练目标不一致，请从训练工作台重新启动')
+    if contextual and effective_objective==OBJECTIVE_VERSION:
+        report.update(stage='load_features',message='正在标注相邻切片的实际落点衔接')
+        for dataset in (train_data,val_data):
+            dataset.prepare_hand_flow()
     atomic(output/'metadata.json',metadata)
     report.update(train_samples=len(train_data),validation_samples=len(val_data),device=hw['gpu'],
                   parameters=metadata['parameters'],architecture=checkpoint_schema,learning_profile=learning_profile,
@@ -310,6 +314,8 @@ def train(config,cache,output,report,benchmark=False):
                 target=batch.pop('target').cuda(non_blocking=True)
                 quality_weights=batch.pop('quality_weights',None)
                 plan_targets={k:batch.pop(k).cuda(non_blocking=True) for k in ('plan_target','rhythm_target','plan_valid','forbidden_tokens')}
+                if 'hand_flow_weights' in batch:
+                    plan_targets['hand_flow_weights']=batch.pop('hand_flow_weights').cuda(non_blocking=True)
                 batch={k:({n:t.cuda(non_blocking=True) for n,t in v.items()} if isinstance(v,dict) else v.cuda(non_blocking=True)) for k,v in batch.items()}
                 group=min(accum,training_batches-(index//accum)*accum)
                 profiler=torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,torch.profiler.ProfilerActivity.CUDA]) if benchmark and not steps_measured else nullcontext()
@@ -373,6 +379,8 @@ def train(config,cache,output,report,benchmark=False):
                     target=batch.pop('target').cuda(non_blocking=True)
                     batch.pop('quality_weights',None)
                     plan_targets={k:batch.pop(k).cuda(non_blocking=True) for k in ('plan_target','rhythm_target','plan_valid','forbidden_tokens')}
+                    if 'hand_flow_weights' in batch:
+                        plan_targets['hand_flow_weights']=batch.pop('hand_flow_weights').cuda(non_blocking=True)
                     batch={k:({n:t.cuda(non_blocking=True) for n,t in v.items()} if isinstance(v,dict) else v.cuda(non_blocking=True)) for k,v in batch.items()}
                     with torch.autocast('cuda',dtype=dtype,enabled=use_amp):
                         predictions=forward(**batch,previous_padding=target.eq(0))

@@ -15,10 +15,10 @@ from pathlib import Path
 import re
 
 import numpy as np
+from app_version import RELEASE_NAME, VERSION
 from chart_schema_v3 import parse_chart, parse_object
 from chart_schema_v2 import note_timing
 
-VERSION = '0.5.0'
 SCHEMA = 'mct-phrase-context-0.4.0'
 SR, HOP = 22050, 256
 FIELDS = ('log_attacks_per_beat', 'log_objects_per_beat', 'slide_share',
@@ -253,7 +253,7 @@ def audio_context(audio, start, end, duration, level, difficulty, bpm, chart_typ
     return np.asarray(pooled, dtype=np.float32)
 
 
-def render_chart(events, bpm, offset, difficulty, level, title='MCT Audio', end_beat=None,
+def render_chart(events, bpm, offset, difficulty, level, title='Mai Go!!!!! Audio', end_beat=None,
                  preferred_tail_grid=False):
     """Lossless rational event grid. No forced 16-slot rhythm quantisation."""
     grouped = {}
@@ -302,7 +302,7 @@ def render_chart(events, bpm, offset, difficulty, level, title='MCT Audio', end_
         body += cell(gap, '/'.join(grouped[beat]))
     title = str(title).replace('\n', ' ').replace('\r', ' ').replace('&', ' ')
     return (f'&title={title}\n&artist=\n&first={offset}\n&wholebpm={bpm_text}\n'
-            f'&des=MCT {VERSION} Hybrid - review required\n&lv_{difficulty}={level:g}\n'
+            f'&des={RELEASE_NAME} Hybrid\n&lv_{difficulty}={level:g}\n'
             f'&inote_{difficulty}={body}E\n')
 
 

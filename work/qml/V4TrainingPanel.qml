@@ -19,7 +19,7 @@ GlassCard {
     property string selectedCheckpoint: ""
     property bool showPlannerTools: false
     property bool transformerProgress: p.architecture==="context_transformer"||p.operation==="transformer"||p.operation==="transformer-both"||p.operation==="transformer-upgrade"
-    readonly property string trainingVersion: status.version || "0.5.0"
+    readonly property string trainingVersion: status.version || "0.5.1"
     readonly property string taskStatus: active ? (p.state==="paused" ? "已暂停" : status.progress_stalled ? "进度未更新" : "运行中")
                                                : ({complete:"已完成",failed:"失败",stopped:"已停止",interrupted:"异常中断"})[p.state] || "未运行"
     function restoreConfig(){const c=status.config||{};if((configLoaded&&!active)||c.epochs===undefined)return;source.text=String(c.source||defaultSource);cache.text=String(c.cache||defaultCache);epochs.text=String(c.epochs);batch.text=String(c.batch_size||4);accum.text=String(c.gradient_accumulation||8);workers.text=String(c.num_workers===undefined?2:c.num_workers);lr.text=String(c.learning_rate||0.0003);hours.text=String(c.hours===undefined?8:c.hours);audit.text=String(c.audit_samples||64);decay.text=String(c.weight_decay===undefined?0.01:c.weight_decay);clip.text=String(c.grad_clip||1);configLoaded=true}
@@ -35,14 +35,14 @@ GlassCard {
         anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:20
         spacing:14
         RowLayout {Layout.fillWidth:true
-            Text {objectName:"transformerTrainingTitle";text:"MCT "+panel.trainingVersion+" Transformer 训练";color:"#28567b";font.pixelSize:18;font.bold:true}
+            Text {objectName:"transformerTrainingTitle";text:(status.app_name||"Mai Go!!!!!")+" v"+panel.trainingVersion+" · Transformer 训练";color:"#28567b";font.pixelSize:18;font.bold:true}
             Item {Layout.fillWidth:true}
             Pill {objectName:"transformerTaskStatus";text:panel.transformerProgress && panel.taskStatus!=="未运行"
                        ? (panel.active?"本次任务":"上次任务")+(panel.p.training_version?" · "+panel.p.training_version:"")+" · "+panel.taskStatus
                        : panel.active?"规划器运行中":"未运行"}
         }
         Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:"#46566b";font.pixelSize:12
-            text:"新训练按主歌、副歌等段落分别学习出音密度和同一拍位的叠加物件。训练集相同且缓存已通过校验时，可直接使用现有切片。"}
+            text:"训练学习快速出音的键位变化和上下段配置衔接，并加强已标记的非法组合监督。训练集相同且缓存已通过校验时，可直接使用现有切片。"}
         Text {Layout.fillWidth:true;visible:!!panel.status.progress_stalled;wrapMode:Text.Wrap;color:"#a44468";font.pixelSize:12
             text:"任务进程仍在，但超过 2 分钟没有进度更新。请查看本次日志；可安全请求暂停或停止，不会自动删除缓存和检查点。"}
         RowLayout {Layout.fillWidth:true

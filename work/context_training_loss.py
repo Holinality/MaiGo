@@ -9,7 +9,8 @@ from collections import defaultdict
 import torch
 from torch.nn import functional as F
 from musical_model import musical_loss
-from context_objective_version import OBJECTIVE_VERSION,ROLE_OBJECTIVE_VERSION,SUPPORTED_OBJECTIVES,uses_audio_objective
+from context_objective_version import (ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
+                                       ROLE_OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES, uses_audio_objective)
 
 
 def phrase_articulation_loss(predicted, expected, roles, valid):
@@ -38,6 +39,38 @@ def phrase_articulation_loss(predicted, expected, roles, valid):
     weights = valid / populations
     slice_error = (errors * weights).sum(dim=-1) / weights.sum(dim=-1).clamp_min(1)
     return slice_error[valid.any(dim=-1)].mean()
+
+
+def hand_flow_losses(predicted_plan, expected_plan, valid, logits, target, geometry_weights):
+    """Learn measured motion/repeat changes and the real keys at close contacts.
+
+    A large jump is positive supervision if it occurs in the source. Silence
+    and padded bars do not define a geometry change. Token priorities are
+    derived from the chart clock before batching.
+    """
+    zero_plan = predicted_plan.sum() * 0
+    active = valid.bool() & (expected_plan[..., 0] > 0)
+    neighbors = active[:, :-1] & active[:, 1:]
+    flow = zero_plan
+    if neighbors.any():
+        fields = (7, 8, 11)  # Repeat share, circular motion, simultaneous share.
+        actual = predicted_plan[..., fields].float()
+        expected = expected_plan[..., fields].float()
+        actual_change = (actual[:, 1:] - actual[:, :-1])[neighbors]
+        expected_change = (expected[:, 1:] - expected[:, :-1])[neighbors]
+        flow = F.smooth_l1_loss(actual_change, expected_change)
+    if geometry_weights is None:
+        return flow, logits.sum() * 0
+    from chart_schema_v3 import ALPHABET
+    first_key = ALPHABET.index('1') + 3
+    last_key = first_key + 8
+    selected = (geometry_weights > 0) & (target >= first_key) & (target < last_key)
+    if not selected.any():
+        return flow, logits.sum() * 0
+    weights = geometry_weights[selected].float()
+    ce = F.cross_entropy(logits[..., first_key:last_key].float()[selected],
+                         target[selected] - first_key, reduction='none')
+    return flow, (ce * weights).sum() / weights.sum()
 
 
 def role_expression_loss(predicted,expected,roles,valid):
@@ -291,7 +324,7 @@ def plan_domain_loss(predicted,valid):
 
 def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens=None,
                  section_roles=None,bar_audio=None,counterfactual_plan=None,counterfactual_different=None,
-                 objective_version=OBJECTIVE_VERSION,quality_weights=None):
+                 objective_version=OBJECTIVE_VERSION,quality_weights=None,hand_flow_weights=None):
     if quality_weights is not None:
         weights=quality_weights.detach().float()
         if weights.shape!=(len(target),) or not torch.isfinite(weights).all() or torch.any((weights<0)|(weights>4)):
@@ -303,12 +336,17 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
             if not weight:continue
             loss,detail=context_loss({k:at(v,index) for k,v in predictions.items()},at(target,index),
                 at(plan_target,index),at(rhythm_target,index),at(plan_valid,index),at(forbidden_tokens,index),
-                at(section_roles,index),at(bar_audio,index),at(counterfactual_plan,index),at(counterfactual_different,index),objective_version)
+                at(section_roles,index),at(bar_audio,index),at(counterfactual_plan,index),at(counterfactual_different,index),
+                objective_version,hand_flow_weights=at(hand_flow_weights,index))
             total=total+loss*weight
             for key,value in detail.items():parts[key]=parts.get(key,0.)+value*float(weight)
         mass=weights.sum()
         return total/mass,{key:value/float(mass) for key,value in parts.items()}
-    base,parts=musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens)
+    # Full-chart hold occupancy and impossible slide endpoints are proven
+    # negatives from the cache. Strengthen that signal in hand-flow training.
+    constraint_weight = .22 if objective_version == OBJECTIVE_VERSION else .1
+    base,parts=musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
+                            constraint_weight=constraint_weight)
     transition,allocation,budget=structure_objectives(predictions['plan'],plan_target,plan_valid)
     family_budget,configuration_relation=configuration_objectives(predictions['plan'],plan_target,plan_valid)
     domain=plan_domain_loss(predictions['plan'],plan_valid)
@@ -334,14 +372,19 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
         # The new run explicitly values held-out section arcs. The official
         # verse/chorus delta, not a fixed chorus-density rule, is the target.
         total=total+.1*contrast+.35*semantic+.12*audio_transition+.08*counterfactual
-    if objective_version in (ROLE_OBJECTIVE_VERSION, OBJECTIVE_VERSION):
+    if objective_version in (ROLE_OBJECTIVE_VERSION, ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION):
         distribution,variation=role_expression_loss(predictions['plan'],plan_target,section_roles,plan_valid)
         configuration=configuration_token_loss(predictions['token'],target)
         parts.update(role_distribution=float(distribution.detach()),role_variation=float(variation.detach()),
                      configuration_tokens=float(configuration.detach()))
         total=total+.2*distribution+.08*variation+.08*configuration
-    if objective_version == OBJECTIVE_VERSION:
+    if objective_version in (ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION):
         articulation = phrase_articulation_loss(predictions['plan'], plan_target, section_roles, plan_valid)
         parts['phrase_articulation'] = float(articulation.detach())
         total = total + .18 * articulation
+    if objective_version == OBJECTIVE_VERSION:
+        flow, geometry = hand_flow_losses(predictions['plan'], plan_target, plan_valid,
+                                          predictions['token'], target, hand_flow_weights)
+        parts.update(hand_flow=float(flow.detach()), hand_geometry=float(geometry.detach()))
+        total = total + .15 * flow + .10 * geometry
     return total,parts

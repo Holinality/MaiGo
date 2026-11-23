@@ -1,8 +1,9 @@
-"""MCT 0.4.3 semantic hybrid generation; never downgrade slides to tap repairs."""
+"""Audio- and source-locked hybrid generation with independent chart validation."""
 from __future__ import annotations
 import argparse
 from collections import Counter
 from fractions import Fraction as F
+from functools import partial
 import hashlib
 import json
 import math
@@ -17,6 +18,7 @@ import time
 import numpy as np
 import torch
 import utf8_runtime
+from app_version import RELEASE_NAME
 from chart_schema_v2 import field, read_text
 from chart_schema_v3 import parse_chart
 from dataset_v2 import extract_audio, SR, HOP
@@ -29,6 +31,7 @@ from quality_gate import publish_candidate
 from difficulty_v041 import envelope, within
 from accent_priority import AccentProfile, DEFAULT_MODE, DEFAULT_PLANNING_MODE
 from rhythm_evidence import onset_evidence, onset_times
+from hand_flow import HandFlow
 from section_expression import build_section_expression
 from mct_game_versions import GAME_VERSIONS, parse_game_version, phrase_supported, validate_version_type
 
@@ -119,6 +122,7 @@ class Composer:
         self.rm=ck['risk_mean'].numpy();self.rs=ck['risk_std'].numpy()
         self.risk_limit=float(torch.sigmoid(torch.tensor(ck['evaluation']['risk_threshold'])))
         self.transition_cache={}
+        self.hand_flow=HandFlow()
         self.tempo_fallbacks=Counter()
         rf=np.stack([risk_features(r['events'],r['beats']) for r in self.rows])
         with torch.inference_mode():
@@ -503,7 +507,7 @@ def configuration_transition_cost(previous,row,previous_target,target,scale):
     return float(np.minimum(np.abs(actual-desired)/units,3).mean())
 
 
-def fit_future_cost(row,target,next_choices,next_target,scale):
+def fit_future_cost(row,target,next_choices,next_target,scale,hand_join=None):
     """Look one source-locked phrase ahead without reading target notes.
 
     The next shortlist has already been constrained to the source attack grid.
@@ -513,12 +517,17 @@ def fit_future_cost(row,target,next_choices,next_target,scale):
     if not next_choices:return 0.
     tail=endpoints(row)[1]
     costs=[]
-    for local,next_row in next_choices:
+    # Bound this advisory preview; the actual beam still evaluates all joins.
+    nearby=next_choices[:8] if hand_join is not None else next_choices
+    for local,next_row in nearby:
         transition=configuration_transition_cost(row,next_row,target,next_target,scale)
-        head=endpoints(next_row)[0]
-        motion=(sum(min(min((a-b)%8,(b-a)%8) for b in tail) for a in head)/len(head)
-                if tail and head else 0.)
-        costs.append(.25*transition+.12*motion+.08*min(local,10.))
+        if hand_join is not None:
+            motion=.36*hand_join(next_row)
+        else:
+            head=endpoints(next_row)[0]
+            motion=(.12*sum(min(min((a-b)%8,(b-a)%8) for b in tail) for a in head)/len(head)
+                    if tail and head else 0.)
+        costs.append(.25*transition+motion+.08*min(local,10.))
     return min(costs)
 
 
@@ -567,7 +576,8 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
     if prepared:
         for index in prepared:
             following=next((j for j in range(index+1,len(segments)) if j in prepared),None)
-            if following is not None:future[index]=prepared[following]
+            if following is not None:future[index]=following
+    hand_flow=getattr(composer,'hand_flow',None)
     index=0;frontiers={}
     while index<len(segments):
         segment=segments[index]
@@ -590,6 +600,17 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                                               source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']] if 'source_events' in segment else None,
                                               **frozen)
         targets.append(target.tolist());next_beam=[]
+        row_costs={}
+        following=future.get(index)
+        for _,row in choices:
+            cost=hand_flow.phrase(index,segment,row)[1] if hand_flow is not None else 0.
+            if following is not None:
+                next_choices,next_target=prepared[following]
+                hand_join=(partial(hand_flow.seam,index,segment,row,following,segments[following])
+                           if hand_flow is not None else None)
+                cost+=fit_future_cost(row,target,next_choices,next_target,composer.ys,
+                                      hand_join)
+            row_costs[row['id']]=cost
         if 'when_beats' in segment:
             locked_choices[index]=choices
         for score,path,used,songs in beam:
@@ -608,12 +629,10 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                     if not audio_grid_supported(gap):continue
                 cost=score+local+.5*used[row['motif']]+.1*songs[row['song']]
                 cost+=phrase_repeat_cost(path,row)
+                cost+=row_costs[row['id']]
                 if 'where_geometry' in row:
                     # Count complete structures even if their source or D8 placement differs.
                     cost+=sum(1 for old in path if old and old['where_geometry']==row['where_geometry'])
-                if index in future:
-                    next_choices,next_target=future[index]
-                    cost+=fit_future_cost(row,target,next_choices,next_target,composer.ys)
                 if reference_slides:
                     # Preserve composition during repair, not merely reject a
                     # depleted chart after searching all its phrases.
@@ -633,10 +652,13 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                     # including slide/hold occupation across this boundary.
                     # Strongly demote, rather than silently repair, unsafe joins.
                     cost+=12*transition
-                    incoming,outgoing=endpoints(row)[0],endpoints(previous)[1]
-                    if incoming and outgoing:
-                        motion=sum(min(min((a-b)%8,(b-a)%8) for b in outgoing) for a in incoming)/len(incoming)
-                        cost+=.12*motion
+                    if hand_flow is not None:
+                        cost+=1.3*hand_flow.seam(previous_index,segments[previous_index],previous,index,segment,row)
+                    else:
+                        incoming,outgoing=endpoints(row)[0],endpoints(previous)[1]
+                        if incoming and outgoing:
+                            motion=sum(min(min((a-b)%8,(b-a)%8) for b in outgoing) for a in incoming)/len(incoming)
+                            cost+=.12*motion
                     cost+=max(0,float(previous['y'][-2]))*.6
                     if row['motif']==previous['motif']:cost+=2
                     if previous_index is not None and targets[previous_index] is not None:
@@ -776,7 +798,7 @@ def render_fit(source,difficulty,segments,path,level,offset):
             else:rendered.append(cell['text'])
     from generate_syntax_v3 import apply_fit_metadata, set_maidata_field
     source=apply_fit_metadata(source,difficulty,level,offset)
-    source=set_maidata_field(source,f'des_{difficulty}',f'MCT {VERSION} Fit - review required')
+    source=set_maidata_field(source,f'des_{difficulty}',f'{RELEASE_NAME} Fit')
     body=segments[0]['cells'][0]['controls']+''.join(rendered)+'E\n'
     return re.sub(rf'(?ms)(^&inote_{difficulty}=)([^&]*)(?=^&|\Z)',lambda m:m[1]+body,source,count=1)
 
@@ -1138,12 +1160,20 @@ def main():
                 from generation_permits import write_publication_receipt
                 receipt_path,_=write_publication_receipt(a.output,track,state['report'],composer.provenance,
                     composer.transformer.provenance if composer.transformer else None,mode=a.mode,chart_type=a.chart_type)
+                from background_assets import copy_background
+                try:
+                    background=copy_background(a.audio,a.output.parent)
+                except OSError as exc:
+                    background=None
+                    print(json.dumps(dict(stage='background_skipped',message=str(exc)),ensure_ascii=False),flush=True)
                 final=dict(passed=True,output=str(a.output),audio=str(track),version=VERSION,seed=seed,timing=timing,
                            mode=a.mode,chart_type=a.chart_type,difficulty=a.difficulty,level=a.level,
                            publication_receipt=str(receipt_path),
                            planner=composer.provenance,
                            generation_type='transformer_planned_training_phrase_retrieval' if composer.transformer else 'audio_conditioned_phrase_retrieval',copied_geometry=True,
                            original_composition=False,quality=review,chart_score=chart_score,
+                           hand_flow=composer.hand_flow.report(segments,path),
+                           background=str(background) if background else None,
                            section_expression=composer.section_expression.report(),
                            transformer=composer.transformer.provenance if composer.transformer else None,
                            risk_ranking=dict(weight=composer.risk_weight,validation=composer.risk_validation),

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from mct_v4_core import atomic_json
+from app_version import VERSION
 
 
 def failure_detail(output):
@@ -30,7 +31,7 @@ def outcome(output, code):
     except (OSError,ValueError):report={}
     audio=Path(report.get('audio',''))
     complete=code==0 and report.get('passed') is True and output.is_file() and audio.is_file()
-    if report.get('version') in ('0.4.0','0.4.1','0.4.3','0.5.0'):
+    if report.get('version') in ('0.4.0','0.4.1','0.4.3','0.5.0',VERSION):
         from generation_permits import verify_publication
         complete=complete and verify_publication(output)
     state='completed' if complete else 'rejected' if code==2 and report.get('passed') is False else 'failed'

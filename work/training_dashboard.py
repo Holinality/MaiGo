@@ -19,6 +19,8 @@ from threading import RLock, Timer
 
 import psutil
 import utf8_runtime
+from app_version import APP_NAME, RELEASE_NAME, VERSION
+from chart_preview import PreviewRegistry, open_miacode, send_media
 from release_runtime import initialize
 initialize()
 import v3_dashboard
@@ -822,6 +824,8 @@ def payload() -> dict:
     return {
         "release_root": str(ROOT),
         "game_versions": GAME_VERSIONS,
+        "app_name": APP_NAME,
+        "release_name": RELEASE_NAME,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "control_token": CONTROL_TOKEN,
         "training": training_info(),
@@ -850,11 +854,51 @@ def payload() -> dict:
     }
 
 
+PREVIEWS = PreviewRegistry()
+MIACODE_CANDIDATES = ()
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "MCTDashboard/0.5.0"
+    server_version = f"MaiGo/{VERSION}"
+
+    def serve_preview(self, path):
+        route = path.split('/')
+        if len(route) != 4:
+            self.send_error(404)
+            return
+        job = PREVIEWS.get(route[2])
+        if job is None:
+            self.send_error(404)
+            return
+        document, track, background = job
+        if route[3] == 'data':
+            self.send_json(200, document)
+        elif route[3] in ('audio', 'background'):
+            media = track if route[3] == 'audio' else background
+            if media is None or not media.is_file():
+                self.send_error(404)
+                return
+            try:
+                send_media(self, media)
+            except OSError:
+                # Seeking or closing the player can cancel an in-flight range.
+                self.close_connection = True
+        elif route[3] == '':
+            body = Path(__file__).with_name('chart_preview.html').read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_error(404)
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path.startswith('/preview/'):
+            self.serve_preview(path)
+            return
         if path == "/api/status":
             body = json.dumps(payload(), ensure_ascii=False).encode("utf-8")
             self.send_response(200)
@@ -946,6 +990,18 @@ class Handler(BaseHTTPRequestHandler):
                     result = start_generation(data)
                 elif path == "/api/generate/stop":
                     result = stop_generation()
+                elif path in ("/api/generate/preview", "/api/generate/miacode"):
+                    if data:
+                        raise ValueError('预览仅打开最近一次通过验收的导出')
+                    generated = generation_info()
+                    if not generated.get('output_ready') or generated.get('engine') not in ('v4','v4-transformer'):
+                        raise ValueError('尚无可预览的已验收输出')
+                    output = Path(generated['output'])
+                    if path.endswith('/preview'):
+                        result = {'ok': True, 'url': PREVIEWS.register(output)}
+                    else:
+                        open_miacode(output, ROOT, MIACODE_CANDIDATES)
+                        result = {'ok': True, 'message': '已在 MiaCode 中打开谱面'}
                 else:
                     self.send_json(404, {"ok": False, "error": "接口不存在"})
                     return
@@ -958,7 +1014,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Maimai Transformer local training dashboard")
+    parser = argparse.ArgumentParser(description=RELEASE_NAME)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=int(os.environ.get("MCT_PORT","5070")))
     parser.add_argument("--open", action="store_true")

@@ -48,11 +48,11 @@ def constraint_loss(logits,forbidden_tokens):
     mass=(probabilities*forbidden_tokens).sum(-1)
     return -torch.log1p(-mass.clamp(max=1-1e-6))[forbidden_tokens.any(-1)].mean()
 
-def musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens=None):
+def musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens=None,*,constraint_weight=.1):
     token=F.cross_entropy(predictions['token'].flatten(0,1),target.flatten(),ignore_index=0)
     constraint=constraint_loss(predictions['token'],forbidden_tokens)
     valid=plan_valid.bool()
-    if not valid.any():return token+.1*constraint,dict(token=float(token.detach()),plan=0.,rhythm=0.,joint=0.,constraint=float(constraint.detach()))
+    if not valid.any():return token+constraint_weight*constraint,dict(token=float(token.detach()),plan=0.,rhythm=0.,joint=0.,constraint=float(constraint.detach()))
     predicted=predictions['plan'][valid].float();expected=plan_target[valid].float()
     plan=F.smooth_l1_loss(predicted,expected)
     rhythm_valid=valid & (rhythm_target.sum(-1)>0)
@@ -60,5 +60,5 @@ def musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
     # Joint co-occurrence structure: not twelve independent type-count heads.
     centered_p=predicted-predicted.mean(0);centered_t=expected-expected.mean(0)
     joint=F.mse_loss(centered_p.T@centered_p/max(1,len(predicted)),centered_t.T@centered_t/max(1,len(expected)))
-    total=token+.2*plan+.1*rhythm+.05*joint+.1*constraint
+    total=token+.2*plan+.1*rhythm+.05*joint+constraint_weight*constraint
     return total,dict(token=float(token.detach()),plan=float(plan.detach()),rhythm=float(rhythm.detach()),joint=float(joint.detach()),constraint=float(constraint.detach()))

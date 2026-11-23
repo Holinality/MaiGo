@@ -89,6 +89,9 @@ class ContextDataset(SyntaxDataset):
         return [1/(len(by_bin[self.tempo_bin(r['bpm'])])*per_song[(self.tempo_bin(r['bpm']),r['audio_sha256'])])
                 for r in self.records]
 
+    def prepare_hand_flow(self):
+        from training_hand_flow import annotate_windows
+        annotate_windows(self.records)
 
     def reference(self, r):
         from reference_context_v4 import REFERENCE_POLICY, choose_reference
@@ -144,6 +147,9 @@ class ContextDataset(SyntaxDataset):
         if self.split=='train':
             if random.random()<.2:item['reference_phrase']=[]
             if random.random()<.1:item['prior_phrase']=[]
+        if 'hand_flow_positions' in r:
+            item['hand_flow_positions']=r['hand_flow_positions']
+            item['hand_flow_boundary']=r['hand_flow_boundary'] if item['prior_phrase'] else ()
         return item
 
 
@@ -177,6 +183,12 @@ class SongInterleaveSampler(Sampler):
 
 def collate(batch):
     result=syntax_collate(batch)
+    if any('hand_flow_positions' in item for item in batch):
+        flow_weights=torch.zeros_like(result['target'],dtype=torch.float32)
+        for i,item in enumerate(batch):
+            flow_weights[i,item.get('hand_flow_positions',())]=1.
+            flow_weights[i,item.get('hand_flow_boundary',())]=2.
+        result['hand_flow_weights']=flow_weights
     result['chart_type']=torch.tensor([r['chart_type'] for r in batch],dtype=torch.long)
     weights=[r.get('quality_weight',1.) for r in batch]
     if any(weight!=1. for weight in weights):result['quality_weights']=torch.tensor(weights,dtype=torch.float32)

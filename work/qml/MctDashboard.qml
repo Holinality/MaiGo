@@ -8,7 +8,7 @@ ApplicationWindow {
     width: 1440; height: 900
     minimumWidth: 1080; minimumHeight: 700
     visible: true
-    title: "MCT 0.5.0 Preview"
+    title: st.release_name || "Mai Go!!!!! v0.5.1"
     color: "#f5f7ff"
     property int page: 0
     property bool formLoaded: false
@@ -164,17 +164,10 @@ ApplicationWindow {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 7
-                                Text { text: "MCT"; color: "#28567b"; font.family: "Segoe UI Variable Display"; font.pixelSize: 19; font.weight: Font.Bold }
-                                Rectangle {
-                                    Layout.preferredWidth: 76
-                                    Layout.preferredHeight: 21
-                                    radius: 11
-                                    color: "#8cd9efff"
-                                    Text { anchors.centerIn: parent; text: "0.5.0 preview"; color: "#4e88ba"; font.family: "Segoe UI"; font.pixelSize: 9; font.weight: Font.DemiBold }
-                                }
+                                Text { Layout.fillWidth:true; text: st.app_name || "Mai Go!!!!!"; color: "#28567b"; font.family: "Segoe UI Variable Display"; font.pixelSize: 19; font.weight: Font.Bold; elide:Text.ElideRight }
                                 Item { Layout.fillWidth: true }
                             }
-                            Text { Layout.fillWidth:true; text: "Mai Chart Transformer"; color: "#7489a0"; font.family: "Segoe UI"; font.pixelSize: 9; elide: Text.ElideRight }
+                            Text { Layout.fillWidth:true; text: "v"+(root.v4.version||"0.5.1"); color: "#4e88ba"; font.family: "Segoe UI"; font.pixelSize: 10; elide: Text.ElideRight }
                         }
                     }
                 }
@@ -221,8 +214,8 @@ ApplicationWindow {
                     color: "#4dffffff"; border.width: 1; border.color: "#72ffffff"
                     RowLayout { anchors.fill: parent; anchors.leftMargin: 30; anchors.rightMargin: 30
                         ColumnLayout { spacing: 2
-                            Text { text: "MCT 控制台"; color: "#30364c"; font.family: "Microsoft YaHei UI"; font.pixelSize: 22; font.weight: Font.Bold }
-                            Text { text: "Mai Chart Transformer · 0.5.0 Preview"; color: "#46566b"; font.family: "Segoe UI"; font.pixelSize: 12 }
+                            Text { text: st.app_name || "Mai Go!!!!!"; color: "#30364c"; font.family: "Microsoft YaHei UI"; font.pixelSize: 22; font.weight: Font.Bold }
+                            Text { text: "谱面生成与训练"; color: "#46566b"; font.family: "Segoe UI"; font.pixelSize: 12 }
                         }
                         Item { Layout.fillWidth: true }
                         Pill { text: backend.connected ? "●  已同步" : "●  连接中"; textColor: backend.connected ? "#4e9c81" : "#c2768c" }
@@ -252,7 +245,7 @@ ApplicationWindow {
                                     RowLayout { anchors.fill: parent; anchors.margins: 25; spacing: 20
                                         ColumnLayout { spacing: 7
                                             Text { text: "MCT / TRAINING WORKSPACE"; color: "#6d9fd5"; font.family: "Segoe UI"; font.pixelSize: 10; font.letterSpacing: 2 }
-                                            Text { text: "Mai Chart Transformer 0.5.0"; color: "#30364c"; font.family: "Segoe UI"; font.pixelSize: 24; font.weight: Font.Bold }
+                                            Text { text: root.title; color: "#30364c"; font.family: "Segoe UI"; font.pixelSize: 24; font.weight: Font.Bold }
                                             Text { text: "V4 上下文 Transformer · 标准 / DX · 定数与配置衔接学习"; color: "#46566b"; font.family: "Microsoft YaHei UI"; font.pixelSize: 12 }
                                         }
                                         Item { Layout.fillWidth: true }
@@ -490,9 +483,18 @@ ApplicationWindow {
                             ScrollBar.vertical: SoftScrollBar {}
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                             ColumnLayout{width:generationScroll.availableWidth;spacing:14
-                                RowLayout{Layout.fillWidth:true;Text{text:"谱面生成 / 修改 · MCT 0.5.0";color:"#30364c";font.family:"Microsoft YaHei UI";font.pixelSize:19;font.weight:Font.Bold} Item{Layout.fillWidth:true} Pill{text:generation.active?(generation.progress_stalled?"日志未更新":"运行中"):({completed:"验收通过",cancelled:"已取消",failed:"生成失败",interrupted:"异常中断",rejected:"验收未通过"})[generation.state]||"未运行"}}
+                                RowLayout{Layout.fillWidth:true;Text{text:"谱面生成 / 修改";color:"#30364c";font.family:"Microsoft YaHei UI";font.pixelSize:19;font.weight:Font.Bold} Item{Layout.fillWidth:true} Pill{text:generation.active?(generation.progress_stalled?"日志未更新":"运行中"):({completed:"验收通过",cancelled:"已取消",failed:"生成失败",interrupted:"异常中断",rejected:"验收未通过"})[generation.state]||"未运行"}}
                                 Text{Layout.fillWidth:true;visible:!!generation.progress_stalled;text:"生成进程仍在，但超过 3 分钟没有日志更新。可查看任务日志或停止本次生成；不会误报为已完成。";wrapMode:Text.Wrap;color:"#a44468";font.pixelSize:12}
                                 Text{Layout.fillWidth:true;visible:!!generation.error;text:generation.error||"";wrapMode:Text.Wrap;color:"#a44468";font.pixelSize:13}
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 9
+                                    FancyButton { objectName:"openChartPreview"; text:"MiaView 实时预览"; primary:true
+                                        enabled: backend.connected && !backend.actionPending && !!generation.output_ready && (generation.result || ({})).playability === "passed"
+                                        disabledReason:"谱面验收并导出后可预览"; onClicked:backend.openChartPreview() }
+                                    FancyButton { text:"在 MiaCode 打开"; enabled:backend.connected && !backend.actionPending && !!generation.output_ready && (generation.result || ({})).playability === "passed"
+                                        disabledReason:"谱面验收并导出后可打开"; onClicked:backend.openMiaCode() }
+                                }
                                 Text {
                                     Layout.fillWidth: true
                                     readonly property var result: generation.result || ({})

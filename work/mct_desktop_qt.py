@@ -1,4 +1,4 @@
-"""MCT 0.5.0 native Qt/QML dashboard (UTF-8, no embedded browser)."""
+"""Native desktop console with an on-demand chart preview."""
 from __future__ import annotations
 
 import json
@@ -16,10 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Property, QLockFile, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QFileDialog
+from app_version import APP_NAME, RELEASE_NAME
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -270,6 +271,56 @@ class DashboardBackend(QObject):
     def stopGenerate(self) -> None:
         self._submit_post("/api/generate/stop")
 
+    @Slot()
+    def openChartPreview(self) -> None:
+        if not self._begin_action():
+            return
+        def load_preview():
+            path = self._post("/api/generate/preview", {})["url"]
+            if not path.startswith('/preview/'):
+                raise ValueError('预览地址无效')
+            document = self._get(path + 'data')
+            image = None
+            if document.get('background'):
+                try:
+                    with urllib.request.urlopen(API_ROOT + path + 'background', timeout=8) as response:
+                        image = response.read(16 * 1024 * 1024 + 1)
+                        if len(image) > 16 * 1024 * 1024:
+                            image = None
+                except OSError:
+                    pass
+            return path, document, image
+
+        future = self._pool.submit(load_preview)
+
+        def done() -> None:
+            try:
+                path, document, background = future.result()
+                try:
+                    from native_chart_preview import ChartPreviewDialog
+                except ImportError:
+                    QDesktopServices.openUrl(QUrl(API_ROOT + path))
+                    return
+                old = getattr(self, '_chart_preview', None)
+                if old is not None:
+                    old.close()
+                dialog = ChartPreviewDialog(document, API_ROOT + path + 'audio', background)
+                dialog.finished.connect(lambda _: setattr(self, '_chart_preview', None))
+                self._chart_preview = dialog
+                dialog.show()
+                dialog.raise_()
+                dialog.activateWindow()
+            except Exception as exc:
+                self.toast.emit(str(exc), True)
+            finally:
+                self._end_action()
+
+        future.add_done_callback(lambda _f: QTimer.singleShot(0, self, done))
+
+    @Slot()
+    def openMiaCode(self) -> None:
+        self._submit_post("/api/generate/miacode", {})
+
     @Slot(str, result=str)
     def pickPath(self, kind: str) -> str:
         if kind == "output" or kind == "source_dir":
@@ -287,6 +338,9 @@ class DashboardBackend(QObject):
     def shutdown(self) -> None:
         self.status_timer.stop()
         self.system_timer.stop()
+        dialog = getattr(self, '_chart_preview', None)
+        if dialog is not None:
+            dialog.close()
         self._pool.shutdown(wait=False, cancel_futures=True)
 
 
@@ -301,9 +355,9 @@ def main() -> int:
     app = QApplication(sys.argv)
     from release_runtime import configure_fonts
     configure_fonts()
-    app.setApplicationName("MCT")
-    app.setApplicationDisplayName("MCT 0.5.0 Preview")
-    app.setOrganizationName("MCT")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(RELEASE_NAME)
+    app.setOrganizationName(APP_NAME)
     icon_path = ICON if ICON.is_file() else WORK / "assets" / "mct-logo.svg"
     app.setWindowIcon(QIcon(str(icon_path)))
 
