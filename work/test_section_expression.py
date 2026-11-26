@@ -39,6 +39,21 @@ class SectionExpressionTests(unittest.TestCase):
         expression = self.build()
         self.assertLess(expression.apply(self.target, 5, 7)[0], self.target[0])
 
+    def test_spectral_balance_breaks_equal_loudness_tie(self):
+        self.audio[:800, 76:78] = (0.2, 0.8)
+        self.audio[:400, :21] = -5.0
+        self.audio[:400, 21:43] = -20.0
+        self.audio[:400, 43:64] = -80.0
+        self.audio[400:800, :21] = -80.0
+        self.audio[400:800, 21:43] = -20.0
+        self.audio[400:800, 43:64] = -5.0
+        expression = self.build()
+        chorus = expression.apply(self.target, 5, 7)
+        verse = expression.apply(self.target, 1, 3)
+        self.assertGreater(chorus[0], verse[0])
+        sections = expression.report()['sections']
+        self.assertGreater(sections[1]['band_tilt'], sections[0]['band_tilt'])
+
     def test_equal_activity_and_fit_are_neutral(self):
         comparable = self.audio.copy()
         self.audio[400:800, 76:78] = self.audio[:400, 76:78]

@@ -50,5 +50,20 @@ class CheckpointTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):store.save(self.value(2),d)
             self.assertEqual(store.latest(d),saved)
 
+    def test_best_snapshot_survives_retention(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            saved=store.save(self.value(1),folder)
+            store.mark_best(folder,saved,.42,1)
+            for step in range(2,8):
+                store.save(self.value(step),folder)
+            records=store.records(folder)
+            self.assertEqual(len(records),4)
+            self.assertIn(saved,{Path(item['path']) for item in records})
+            best=store.best(folder)
+            self.assertEqual(Path(best['checkpoint']),saved)
+            self.assertEqual(best['selection_score'],.42)
+            self.assertTrue(next(item for item in records if Path(item['path'])==saved)['is_best'])
+
 
 if __name__=='__main__':unittest.main()

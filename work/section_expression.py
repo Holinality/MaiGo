@@ -20,6 +20,7 @@ class _Section:
     label: str
     onset: float
     energy: float
+    band_tilt: float = 0.0
     bias: float = 0.0
 
     @property
@@ -63,13 +64,14 @@ class SectionExpression:
             'sections': [
                 {'start_seconds': section.start, 'end_seconds': section.end,
                  'label': section.label, 'onset': section.onset, 'energy': section.energy,
+                 'band_tilt': section.band_tilt,
                  'bias': section.bias}
                 for section in self.sections
             ],
         }
 
 
-def _summarize(audio: np.ndarray, start: float, end: float, rate: float) -> tuple[float, float] | None:
+def _summarize(audio: np.ndarray, start: float, end: float, rate: float) -> tuple[float, float, float] | None:
     left = max(0, round(start * rate))
     right = min(len(audio), round(end * rate))
     frames = audio[left:right, 76:78]
@@ -77,7 +79,24 @@ def _summarize(audio: np.ndarray, start: float, end: float, rate: float) -> tupl
         return None
     onset = float(np.mean(np.maximum(frames[:, 0], 0)))
     energy = float(np.median(np.maximum(frames[:, 1], 0)))
-    return onset, energy
+    # Aurora-style low/mid/high balance, computed from the existing 64-band
+    # log-mel frame. Only within-song relative tilt is retained; no global
+    # loudness or genre rule is introduced.
+    spectrum = audio[left:right, :64]
+    if not len(spectrum) or not np.isfinite(spectrum).all():
+        return None
+    # log-mel values are normally negative because they are relative to the
+    # loudest frame. Softmax over the three band means preserves their relative
+    # balance without requiring non-negative raw energy.
+    band_db = np.asarray([
+        np.mean(spectrum[:, :21]),
+        np.mean(spectrum[:, 21:43]),
+        np.mean(spectrum[:, 43:64]),
+    ], dtype=np.float64)
+    weights = np.exp((band_db - band_db.max()) / 2.0)
+    shares = weights / max(float(weights.sum()), 1e-12)
+    band_tilt = float(shares[2] - shares[0])
+    return onset, energy, band_tilt
 
 
 def build_section_expression(audio: np.ndarray, sections: list[dict], *, fit: bool = False,
@@ -102,8 +121,8 @@ def build_section_expression(audio: np.ndarray, sections: list[dict], *, fit: bo
         summary = _summarize(audio, start, end, rate)
         if summary is None:
             continue
-        onset, energy = summary
-        observed.append(_Section(start, end, label, onset, energy))
+        onset, energy, band_tilt = summary
+        observed.append(_Section(start, end, label, onset, energy, band_tilt))
     by_role = {label: [section for section in observed if section.label == label]
                for label in ('verse', 'chorus')}
     if not by_role['verse'] or not by_role['chorus']:
@@ -113,15 +132,18 @@ def build_section_expression(audio: np.ndarray, sections: list[dict], *, fit: bo
     # between similarly paced sections should not create fake contrast.
     onsets = np.array([section.onset for section in observed])
     energies = np.array([section.energy for section in observed])
+    tilts = np.array([section.band_tilt for section in observed])
     onset_scale = max(0.15, float(np.ptp(onsets)))
     energy_scale = max(0.35, float(np.ptp(energies)))
+    tilt_scale = max(0.08, float(np.ptp(tilts)))
     result = []
     for section in observed:
         others = by_role['verse' if section.label == 'chorus' else 'chorus']
         other = min(others, key=lambda item: abs(section.midpoint - item.midpoint))
         motion = (section.onset - other.onset) / onset_scale
         energy = (section.energy - other.energy) / energy_scale
-        evidence = 0.55 * motion + 0.45 * energy
+        spectrum = (section.band_tilt - other.band_tilt) / tilt_scale
+        evidence = 0.45 * motion + 0.30 * energy + 0.25 * spectrum
         # Rhythm and energy can disagree. A moderate deadband avoids treating
         # loud sustained vocals as a command to increase note density.
         active = min(1.0, max(0.0, (abs(evidence) - 0.2) / 0.8))
@@ -130,5 +152,5 @@ def build_section_expression(audio: np.ndarray, sections: list[dict], *, fit: bo
         if section.energy < 0.03:
             bias = 0.0
         result.append(_Section(section.start, section.end, section.label,
-                               section.onset, section.energy, bias))
+                               section.onset, section.energy, section.band_tilt, bias))
     return SectionExpression(tuple(result))

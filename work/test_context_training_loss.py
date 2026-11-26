@@ -2,11 +2,41 @@ import unittest
 import torch
 from context_training_loss import (structure_objectives, configuration_objectives,
     audio_transition_loss,audio_counterfactual_loss,displaced_bar_audio,context_loss,
-    cross_song_plan_diversity)
+    cross_song_plan_diversity,mert_chart_alignment_loss)
 from context_objective_version import OBJECTIVE_VERSION,LEGACY_OBJECTIVE_VERSION
 from chart_schema_v3 import VOCAB_SIZE
 
 class StructureTests(unittest.TestCase):
+    def test_mert_bar_probe_is_supervised_by_the_real_chart_plan(self):
+        expected=torch.zeros(1,4,12);expected[:,:,0]=torch.arange(4.)
+        rhythm=torch.zeros(1,4,16);rhythm[:,:,0]=1.
+        probe=torch.zeros(1,4,12,requires_grad=True)
+        logits=torch.zeros(1,4,16,requires_grad=True)
+        valid=torch.ones(1,4,dtype=torch.bool)
+        plan,beat=mert_chart_alignment_loss(
+            probe,logits,expected,rhythm,valid)
+        self.assertGreater(float(plan),0)
+        self.assertGreater(float(beat),0)
+        (plan+beat).backward()
+        self.assertGreater(float(probe.grad.abs().sum()),0)
+        self.assertGreater(float(logits.grad.abs().sum()),0)
+
+    def test_mert_counterfactual_penalizes_wrong_chart_association(self):
+        plan=torch.zeros(1,4,12);plan[:,:,0]=torch.arange(4.)
+        rhythm=torch.zeros(1,4,16);rhythm[:,:,0]=1.
+        predictions=dict(token=torch.zeros(1,2,VOCAB_SIZE),
+                         plan=plan.clone(),rhythm=rhythm.clone(),
+                         mert_plan=plan.clone(),mert_rhythm=rhythm.clone())
+        args=dict(target=torch.ones(1,2,dtype=torch.long),plan_target=plan,
+                  rhythm_target=rhythm,plan_valid=torch.ones(1,4,dtype=torch.bool))
+        baseline,parts=context_loss(predictions,**args)
+        flagged,flagged_parts=context_loss(
+            predictions,**args,counterfactual_mert_plan=plan+.01,
+            counterfactual_mert_different=torch.tensor([True]))
+        self.assertGreater(float(flagged),float(baseline))
+        self.assertGreater(flagged_parts['mert_counterfactual'],0)
+        self.assertEqual(parts['mert_counterfactual'],0)
+
     def test_cross_song_diversity_detects_collapsed_plans(self):
         quiet=torch.zeros(12);busy=torch.zeros(12);busy[0]=1.;busy[2]=.4
         group=('dx',5,13.5)
@@ -70,6 +100,12 @@ class StructureTests(unittest.TestCase):
         before=saved.copy();result=transformer_execution_settings(saved)
         self.assertEqual(result,dict(batch_size=3,gradient_accumulation=7,num_workers=5,compile=True))
         self.assertEqual(saved,before)
+
+    def test_best_checkpoint_is_preferred_for_finetune(self):
+        from mct_v4_dashboard import select_finetune_checkpoint
+        candidates=[dict(path='latest.pt',saved_at=30,updates=30),
+                    dict(path='best.pt',saved_at=10,updates=10,is_best=True)]
+        self.assertEqual(select_finetune_checkpoint(candidates)['path'],'best.pt')
     def test_negative_rates_and_shares_receive_recovery_gradient(self):
         from context_training_loss import plan_domain_loss
         p=torch.full((1,4,12),-.2,requires_grad=True)

@@ -48,7 +48,13 @@ class ChartScoringTests(unittest.TestCase):
         self.assertEqual(result['dimensions']['onset_alignment']['matched_attacks'], 3)
         self.assertEqual(result['dimensions']['onset_alignment']['score'], 75)
         self.assertEqual(result['dimensions']['difficulty_profile']['reference_charts'], 30)
-        self.assertEqual(result['score_basis'], ['configuration_variety', 'difficulty_profile', 'onset_alignment'])
+        self.assertEqual(result['score_basis'], [
+            'configuration_variety', 'difficulty_profile', 'onset_alignment',
+            'human_likeness',
+        ])
+        self.assertEqual(result['schema'], 'mct-chart-score/2-human-calibrated')
+        self.assertIn('human_likeness', result['dimensions'])
+        self.assertLessEqual(result['score'], 72)
         standard = score_chart(text, 5, manifest=manifest, level=13.1, chart_type='standard')
         self.assertIsNone(standard['dimensions']['difficulty_profile'])
 
@@ -57,7 +63,9 @@ class ChartScoringTests(unittest.TestCase):
         validation = dict(passed=True, static_count=0, dynamic_count=0, parse_errors=0,
                           content_sha256=sha256(text.encode()).hexdigest())
         result = score_chart(text, 5, validation=validation)
-        self.assertIsNone(result['score'])
+        self.assertIsNotNone(result['score'])
+        self.assertLessEqual(result['score'], 72)
+        self.assertLessEqual(result['score'], 58)
         self.assertEqual(result['playability']['state'], 'passed')
         changed = score_chart(text + '\n', 5, validation=validation)
         self.assertEqual(changed['playability']['state'], 'unverified')

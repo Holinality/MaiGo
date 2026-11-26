@@ -1,6 +1,7 @@
 """Regression tests for exact timing, composition integrity and real audit."""
 from fractions import Fraction as F
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,10 +11,12 @@ import numpy as np
 from chart_schema_v2 import note_timing
 from chart_schema_v3 import parse_chart, parse_object
 from mct_v4_core import adapt_object, metrics, object_tail, occupied_end, render_chart
-from generate_mct_v4 import (fit_segments, profile_floor_deficits, prune_beam,
-                             render_fit, quality, select_diverse_candidates,
+from generate_mct_v4 import (fit_path_occupation, fit_segments, fit_source_tail_limit,
+                             mapped_tail_fits, profile_floor_deficits, prune_beam,
+                             render_fit, quality, select_diverse_candidates, sequence_plan,
                              configuration_transition_cost, phrase_rhythm_profile,
-                             phrase_rhythm_cost, phrase_repeat_cost, retrieval_diversity)
+                             phrase_rhythm_cost, phrase_repeat_cost, retrieval_diversity,
+                             style_sources_for_path)
 
 
 class CoreTests(unittest.TestCase):
@@ -42,6 +45,15 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(retrieval_diversity(rows),dict(phrases=3,unique_donors=2,
             unique_motifs=1,max_donor_reuse=2,adjacent_same_motif=2))
 
+    def test_charter_style_sources_keep_designer_and_tempo_evidence(self):
+        sources=style_sources_for_path(
+            [dict(bpm=120),dict(bpm=180)],
+            [dict(designer='A',source_chart='a.txt',bpm=118,motif='m1'),
+             dict(designer='B',source_chart='b.txt',bpm=176,motif='m2')])
+        self.assertEqual([item['designer'] for item in sources],['A','B'])
+        self.assertEqual([item['target_bpm'] for item in sources],[120,180])
+        self.assertEqual([item['source_bpm'] for item in sources],[118,176])
+
     def test_sequence_change_follows_target_arc_not_only_local_match(self):
         before=dict(y=np.zeros(16));flat=dict(y=np.zeros(16));rising=dict(y=np.zeros(16))
         rising['y'][0]=1.;rising['y'][2]=.2
@@ -59,6 +71,38 @@ class CoreTests(unittest.TestCase):
         late=[dict(beat='3',bpm=120,objects=['1-5[4:1]'])]
         self.assertLessEqual(occupied_end(early),F(4))
         self.assertGreater(occupied_end(late),F(4))
+
+    def test_fit_tail_limit_uses_mapped_source_grid(self):
+        row=dict(events=[dict(beat='0',bpm=120,objects=['1h[4:3]'])])
+        self.assertFalse(mapped_tail_fits(row,[6],8))
+        self.assertTrue(mapped_tail_fits(row,[4],8))
+
+    def test_fit_path_occupation_includes_final_hold_and_chart_end_limit(self):
+        segment=dict(begin_beat=384,
+                     source_events=[dict(beat='390')],
+                     cells=[dict(beat='384',end_beat='392')])
+        safe=dict(events=[dict(beat='0',bpm=120,objects=['1h[4:2]'])])
+        late=dict(events=[dict(beat='0',bpm=120,objects=['1h[4:3]'])])
+        self.assertEqual(fit_source_tail_limit([segment],0),8.)
+        self.assertEqual(fit_path_occupation([safe],[segment]),F(392))
+        self.assertEqual(fit_path_occupation([late],[segment]),F(393))
+
+    def test_sequence_plan_passes_absolute_fit_tail_limit(self):
+        from types import SimpleNamespace
+        seen={}
+        row=dict(id=1,motif='a',song='fixture',
+                 events=[dict(beat='0',bpm=120,objects=['1'])],
+                 stats=dict(objects=1,attacks=1,slides=0,holds=0,touches=0,each=0))
+        def shortlist(audio,start,end,bpm,**kwargs):
+            seen.update(kwargs)
+            return [(0.,row)],np.zeros(16)
+        composer=SimpleNamespace(band=None,chart_type='dx',shortlist=shortlist)
+        segment=dict(start_seconds=0,end_seconds=4,bpm=120,begin_beat=384,
+                     source_events=[dict(beat='390')],
+                     cells=[dict(beat='384',end_beat='392')])
+        path,_=sequence_plan(composer,np.zeros((10,80)),[segment],{},1)
+        self.assertEqual(seen['tail_limit_beats'],8.)
+        self.assertEqual(path,[row])
 
     def test_beam_keeps_minority_family_evidence(self):
         from types import SimpleNamespace
@@ -97,6 +141,21 @@ class CoreTests(unittest.TestCase):
             self.assertEqual([row['id'] for _,row in prepared[0][0]],[20])
             self.assertEqual(banned,{0:{10}})
 
+    def test_fit_audit_worker_count_is_bounded_and_overridable(self):
+        from unittest.mock import patch
+        from generate_mct_v4 import fit_audit_worker_count
+        with patch.dict(os.environ,{'MCT_FIT_AUDIT_WORKERS':'3'}), \
+             patch('generate_mct_v4.os.cpu_count',return_value=64):
+            self.assertEqual(fit_audit_worker_count(4096),3)
+        with patch.dict(os.environ,{'MCT_FIT_AUDIT_WORKERS':'1'}), \
+             patch('generate_mct_v4.os.cpu_count',return_value=64):
+            self.assertEqual(fit_audit_worker_count(2),1)
+        with patch.dict(os.environ,{},clear=False), \
+             patch('generate_mct_v4.os.cpu_count',return_value=64):
+            os.environ.pop('MCT_FIT_AUDIT_WORKERS',None)
+            self.assertGreaterEqual(fit_audit_worker_count(2048),1)
+            self.assertLessEqual(fit_audit_worker_count(2048),4)
+
     def test_quality_retry_preserves_clean_segments(self):
         from generate_mct_v4 import reject_replacements
         path=[{'id':10},{'id':20},{'id':30}];locked={0:path[0],2:path[2]};banned={}
@@ -116,6 +175,45 @@ class CoreTests(unittest.TestCase):
             with patch.object(d,'BASE',root):
                 bank,_=d.artifacts(source=root/'wanted',cache=root/'cache')
                 self.assertEqual(Path(bank),root/'older'/'bank')
+
+    def test_generation_catalog_lists_only_existing_current_models(self):
+        import mct_v4_dashboard as dashboard
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.assertEqual(dashboard.generation_engines(root/'missing.pt',[]),[])
+            planner=root/'planner.pt';planner.write_bytes(b'planner')
+            current=root/'current.pt';current.write_bytes(b'current')
+            legacy=root/'legacy.pt';legacy.write_bytes(b'legacy')
+            items=[
+                {'path':str(current),'schema':dashboard.TRANSFORMER_SCHEMA},
+                {'path':str(legacy),'schema':dashboard.LEGACY_TRANSFORMER_SCHEMA},
+                {'path':str(root/'missing-checkpoint.pt'),'schema':dashboard.TRANSFORMER_SCHEMA},
+            ]
+            engines=dashboard.generation_engines(planner,items)
+        self.assertEqual([item['kind'] for item in engines],['v5','v5-transformer'])
+
+    def test_overview_falls_back_to_real_planner_metadata_not_phantom_transformer(self):
+        from v4_overview import overview
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'output-mct-v4';job=base/'20260101-rules';job.mkdir(parents=True)
+            checkpoint=job/'planner.pt';checkpoint.write_bytes(b'planner')
+            (job/'ready.json').write_text(json.dumps({
+                'trained':True,'parameters':142705,'checkpoint':str(checkpoint)}),encoding='utf-8')
+            model=overview(base)['model']
+        self.assertEqual(model['name'],'V5 配置规划器 · 基线')
+        self.assertEqual(model['parameters'],142705)
+        self.assertIn('仅列出实际存在',model['generation_note'])
+
+    def test_external_checkpoint_is_ignored_when_local_is_newer(self):
+        import mct_v4_dashboard as dashboard
+        local=[{'path':'local.pt','saved_at':20.}]
+        self.assertEqual(
+            dashboard.add_newer_external_checkpoint(local,{'path':'external.pt','saved_at':10.}),
+            local)
+        newer={'path':'external.pt','saved_at':30.}
+        self.assertEqual(
+            dashboard.add_newer_external_checkpoint(local,newer),
+            [*local,newer])
 
     def test_cuda_failure_precedes_risk_label_work(self):
         from unittest.mock import patch
@@ -232,6 +330,34 @@ class CoreTests(unittest.TestCase):
             data=json.loads(report.read_text(encoding='utf-8'))
             self.assertEqual(data['parse_errors'],[])
             self.assertTrue(data['passed'])
+
+    def test_fit_audit_batch_prefilters_static_without_changing_verdict(self):
+        cfg=json.loads(Path(__file__).with_name('muri-checker.json').read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory(prefix='mct-fit-batch-') as temp:
+            root=Path(temp)
+            invalid=root/'invalid.txt'
+            invalid.write_text('&first=0\n&inote_5=(120){4}1h[4:4]/1,1,1,1,E\n',encoding='utf-8')
+            valid=root/'valid.txt'
+            valid.write_text('&inote_5=(120){4}1,,,2,,,E\n',encoding='utf-8')
+            jobs=root/'jobs.json'
+            jobs.write_text(json.dumps([
+                {'file':str(invalid),'difficulty':5},
+                {'file':str(valid),'difficulty':5},
+            ]),encoding='utf-8')
+            output=root/'labels.jsonl'
+            result=subprocess.run([
+                cfg['python'],'-X','utf8',str(Path(__file__).with_name('mct_v4_audit_batch.py')),
+                '--jobs',str(jobs),'--engine',cfg['engine'],'--output',str(output),
+            ],capture_output=True,text=True,encoding='utf-8',timeout=60)
+            self.assertEqual(result.returncode,0,result.stderr)
+            labels=[json.loads(line) for line in output.read_text(encoding='utf-8').splitlines()]
+            reports=[json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+        self.assertFalse(labels[0]['passed'])
+        self.assertGreater(labels[0]['static_count'],0)
+        self.assertTrue(labels[1]['passed'],labels[1])
+        summary=next(item for item in reports if item['stage']=='muri_prefilter')
+        self.assertEqual(summary['static_rejected'],1)
+        self.assertEqual(summary['full_checks'],1)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -4,11 +4,11 @@ from math import cos, pi, sin
 from time import monotonic
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
 
-_COLORS = {'tap': '#68d7ff', 'hold': '#80efb7', 'touch': '#ffbd71', 'touch_hold': '#ffdca3', 'slide': '#b6a4ff'}
+_COLORS = {'tap': '#73e2dc', 'hold': '#9ceae0', 'touch': '#ff91bd', 'touch_hold': '#ffc4dc', 'slide': '#aa9cff'}
 
 
 def _point(pad, radius=238):
@@ -59,10 +59,14 @@ class ChartSurface(QWidget):
     def paintEvent(self, event):
         pen = QPainter(self)
         pen.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen.fillRect(self.rect(), QColor('#10233b'))
+        background = QLinearGradient(0, 0, self.width(), self.height())
+        background.setColorAt(0, QColor('#f8fbff'))
+        background.setColorAt(.52, QColor('#fff4fa'))
+        background.setColorAt(1, QColor('#e9fffd'))
+        pen.fillRect(self.rect(), background)
         if not self.image.isNull():
             pen.drawPixmap(self.rect(), self.image)
-            pen.fillRect(self.rect(), QColor(11, 25, 41, 183))
+            pen.fillRect(self.rect(), QColor(255, 249, 253, 190))
         pen.translate(self.width()/2, self.height()/2)
         scale = min(self.width(), self.height())/640
         pen.scale(scale, scale)
@@ -72,12 +76,13 @@ class ChartSurface(QWidget):
             pen.setBrush(QColor(color) if filled else Qt.BrushStyle.NoBrush)
             pen.drawEllipse(point, radius, radius)
 
-        circle(QPointF(), 238., '#507baa')
+        circle(QPointF(), 238., '#e8a8c5')
+        circle(QPointF(), 223., '#9ce6df')
         for pad in range(1, 9):
             point = _point(pad)
-            circle(point, 22., '#2b5075', True)
-            circle(point, 22., '#8dc5ee')
-            pen.setPen(QColor('#e1efff'))
+            circle(point, 22., '#ffe8f1', True)
+            circle(point, 22., '#f4a9c8')
+            pen.setPen(QColor('#72556a'))
             pen.drawText(QRectF(point.x()-15, point.y()-16, 30, 32), Qt.AlignmentFlag.AlignCenter, str(pad))
         now = self.time_seconds
         for i in range(bisect_right(self.times, now+1.35)):
@@ -97,7 +102,7 @@ class ChartSurface(QWidget):
                                 path.moveTo(point)
                             else:
                                 path.lineTo(point)
-                    pen.setPen(QPen(QColor('#86a6ef'), 4))
+                    pen.setPen(QPen(QColor('#9b8dec'), 4))
                     pen.setBrush(Qt.BrushStyle.NoBrush)
                     pen.drawPath(path)
                     if -onset >= route['wait']:
@@ -117,14 +122,25 @@ class ChartSurface(QWidget):
 class ChartPreviewDialog(QDialog):
     def __init__(self, document, audio_url, background=None):
         super().__init__()
+        from release_runtime import configure_fonts
+        configure_fonts()
+        self.setFont(QFont('Microsoft YaHei UI', 10))
         self.setWindowTitle('Mai Go!!!!! · MiaView 实时预览')
         self.resize(730, 760)
-        self.setStyleSheet('QDialog{background:#102038;color:#f4f8ff} QLabel{color:#d8e6f8} QPushButton,QComboBox{padding:6px 14px}')
+        self.setStyleSheet('''
+            QDialog{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,#fff8fc,#eefcfa);color:#5b4558}
+            QLabel{color:#6b5564}
+            QPushButton,QComboBox{padding:7px 15px;border-radius:10px;border:1px solid #efb4cc;background:#fff}
+            QPushButton:hover{background:#ffe5f0;border-color:#f28eb6}
+            QSlider::groove:horizontal{height:7px;border-radius:3px;background:#ecd9e4}
+            QSlider::sub-page:horizontal{border-radius:3px;background:#f58bb9}
+            QSlider::handle:horizontal{width:17px;margin:-5px 0;border-radius:8px;background:#77ddd6;border:2px solid #fff}
+        ''')
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = QVBoxLayout(self)
         title = QLabel(document['title'])
         title.setTextFormat(Qt.TextFormat.PlainText)
-        title.setStyleSheet('font-size:22px;font-weight:600')
+        title.setStyleSheet('font-size:22px;font-weight:700;color:#8c4668')
         layout.addWidget(title)
         self.surface = ChartSurface(document, background)
         layout.addWidget(self.surface, 1)
@@ -144,7 +160,7 @@ class ChartPreviewDialog(QDialog):
             speed.addItem(f'{value:g}×', value)
         speed.setCurrentIndex(2)
         controls.addWidget(speed)
-        layout.addWidget(QLabel('轨迹示意与音频同步'))
+        layout.addWidget(QLabel('MiaView · Anon Stage · 轨迹与音频同步'))
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
         self.audio.setVolume(.68)

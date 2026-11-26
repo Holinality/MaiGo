@@ -24,6 +24,8 @@ try {
     $env:PYTHONUTF8='1';$env:CUDA_VISIBLE_DEVICES=[string]$GpuIndex
     & $pythonExe -X utf8 (Join-Path $repoRoot 'tools\fetch_checker.py')
     if($LASTEXITCODE -ne 0){throw '独立检查器下载或校验失败'}
+    & $pythonExe -X utf8 (Join-Path $repoRoot 'work\tools\fetch_miaview_player.py')
+    if($LASTEXITCODE -ne 0){throw 'MiaView 本地播放器下载或校验失败'}
     if(!$BankPackage){$BankPackage=Join-Path $repoRoot 'MCT_baseline_assets_0.4.3.zip'}
     if(Test-Path -LiteralPath $BankPackage){
         & $pythonExe -X utf8 (Join-Path $repoRoot 'tools\import_assets.py') $BankPackage

@@ -85,4 +85,5 @@ def summarize(cells,audio,sr,hop,sections=None,multiscale=False):
         from structure_analyzer_v041 import align
         roles=align(sections,bar_times)
     return dict(bar_audio=pooled,plan_target=targets,rhythm_target=groove,
-                plan_valid=valid,section_roles=roles)
+                plan_valid=valid,section_roles=roles,
+                bar_times=np.asarray(bar_times,np.float64))

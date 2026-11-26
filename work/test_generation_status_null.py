@@ -8,7 +8,7 @@ class GenerationStatusNullTest(unittest.TestCase):
     def test_planner_null_transformer(self):
         def read(path, default):
             if path == dashboard.GEN_PROCESS_PATH:
-                return {'engine': 'v4', 'output': 'C:/test/maidata.txt'}
+                return {'engine': 'v5', 'output': 'C:/test/maidata.txt'}
             if path.name == 'composition.json':
                 return {'transformer': None, 'passed': False}
             return default
@@ -18,4 +18,4 @@ class GenerationStatusNullTest(unittest.TestCase):
             result = dashboard.generation_info()
         self.assertFalse(result['active'])
         self.assertEqual(result['state'], 'rejected')
-        self.assertEqual(result['result']['checkpoint'], 'MCT 0.4.0 配置规划器')
+        self.assertEqual(result['result']['checkpoint'], 'V5 配置规划器')

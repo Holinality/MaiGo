@@ -9,6 +9,7 @@ import torch
 from strict_policy_v041 import apply_policy
 from difficulty_v041 import strain,within
 from context_training_loss import section_contrast_loss,semantic_role_contrast_loss
+from mert_audio import SCHEMA as MERT_SCHEMA
 
 
 class V041Tests(unittest.TestCase):
@@ -58,7 +59,7 @@ class V041Tests(unittest.TestCase):
             self.assertEqual(job['operation'],'transformer-both')
             self.assertEqual(job['architecture'],dashboard.TRANSFORMER_SCHEMA)
             self.assertEqual(job['objective_version'],OBJECTIVE_VERSION)
-            self.assertTrue(job['cache'].endswith('-mct051'))
+            self.assertTrue(job['cache'].endswith('-mct060-mert'))
             self.assertIn('cache-syntax-v3',job['cache'])
             # V3 must not accidentally consume 0.4.3's 112-wide bar cache.
             self.assertEqual(json.loads((root/'v3.json').read_text(encoding='utf-8'))['cache'],'')
@@ -75,10 +76,20 @@ class V041Tests(unittest.TestCase):
             calls=[]
             def build(source_arg,cache_arg,**kwargs):
                 calls.append('cache');cache_arg.mkdir(parents=True)
-                (cache_arg/'index.jsonl').touch()
+                (cache_arg/'identity.mert.npy').touch()
+                (cache_arg/'identity.mert-global.npy').touch()
+                np.savez(cache_arg/'identity.plan.npz',mert_bar_audio=np.zeros((1,1024),np.float16))
+                (cache_arg/'index.jsonl').write_text(json.dumps(dict(
+                    split='train',mert_file='identity.mert.npy',plan_file='identity.plan.npz',
+                    mert_global_file='identity.mert-global.npy'))+'\n',encoding='utf-8')
                 (cache_arg/'schema.json').write_text(json.dumps(dict(complete=True,source=str(source_arg),
                     semantic_structure=dashboard.SEMANTIC_ANALYZER,
-                    bar_audio_schema='bar-mean80-quarter8x4-v1')),encoding='utf-8')
+                    bar_audio_schema='bar-mean80-quarter8x4-v1',
+                    mert_audio_schema=MERT_SCHEMA,
+                    mert_model='m-a-p/MERT-v1-330M',
+                    mert_revision='5240c2708a5acaee1007f43fb9735c7dcd0b78c9',
+                    mert_features=1024,mert_rate=75,
+                    mert_bar_alignment='chart-bar-mean-v1')),encoding='utf-8')
             def train(config_arg,cache_arg,folder_arg,report_arg):
                 self.assertTrue((cache_arg/'index.jsonl').is_file());calls.append('train')
             with patch.object(dashboard,'RECORD',root/'active.json'),patch('sys.argv',['worker','--job',str(job)]),\
@@ -89,7 +100,7 @@ class V041Tests(unittest.TestCase):
             self.assertEqual(calls,['cache','train'])
             self.assertEqual(json.loads((job/'result.json').read_text(encoding='utf-8'))['state'],'complete')
 
-    def test_upgrade_job_preserves_old_cache_selection_until_ready(self):
+    def test_upgrade_job_rejects_mert_architecture_without_reslicing(self):
         import mct_v4_dashboard as dashboard
         import v3_dashboard
         with tempfile.TemporaryDirectory() as tmp:
@@ -107,13 +118,8 @@ class V041Tests(unittest.TestCase):
                  patch.object(dashboard.subprocess,'Popen',return_value=SimpleNamespace(pid=99)),\
                  patch.object(dashboard.psutil,'Process',return_value=SimpleNamespace(create_time=lambda:123.0)),\
                  patch.object(dashboard,'audit_training_source',return_value={'charts':[{'chart':str(source/'maidata.txt'),'status':'weak'}]}):
-                result=dashboard.action('transformer-upgrade',dict(source=str(source),cache=str(cache)))
-            job=json.loads((Path(result['folder'])/'config.json').read_text(encoding='utf-8'))
-            saved=json.loads((root/'v4.json').read_text(encoding='utf-8'))
-            self.assertEqual(job['upgrade_from'],str(cache.resolve()))
-            self.assertEqual(job['operation'],'transformer-upgrade')
-            self.assertNotEqual(job['cache'],str(cache))
-            self.assertEqual(Path(saved['cache']).resolve(),cache.resolve())
+                with self.assertRaisesRegex(ValueError,'MERT'):
+                    dashboard.action('transformer-upgrade',dict(source=str(source),cache=str(cache)))
 
     def test_strict_adapter_is_idempotent(self):
         core=SimpleNamespace(JUDGE_TPF=3,JUDGE_TPS=180,TAP_AVAILABLE=27,

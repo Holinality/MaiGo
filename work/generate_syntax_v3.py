@@ -121,13 +121,27 @@ def plan_audio_events(model,audio,bpm,offset,level,difficulty,device):
     from context_transformer_v4 import ContextChartTransformer043
     bars=audio_bar_features(audio,bpm,offset,isinstance(model,ContextChartTransformer043))
     sample=audio[:min(len(audio),max(8,round(12*SR/HOP)))]
+    mert_inputs={}
+    if hasattr(model,'mert_window'):
+        local,global_features=model.mert_window(0.,min(len(audio)*HOP/SR,12.))
+        mert_inputs=dict(mert_audio=torch.tensor(local[None],device=device),
+                         mert_lengths=torch.tensor([len(local)],device=device,dtype=torch.long),
+                         global_mert=torch.tensor(global_features[None],device=device),
+                         global_mert_lengths=torch.tensor([len(global_features)],device=device,dtype=torch.long))
+        if hasattr(model,'set_mert_bar_features'):
+            duration=len(audio)*HOP/SR
+            intervals=[(offset+i*4*60/bpm,min(duration,offset+(i+1)*4*60/bpm))
+                       for i in range(len(bars))]
+            model.set_mert_bar_features(intervals)
+            mert_inputs.update(model.mert_bar_inputs(len(bars)))
     metadata=torch.tensor([metadata_vector(dict(bpm=bpm,level=level,difficulty=difficulty),0)],device=device)
     amp=torch.autocast('cuda',dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if device.type=='cuda' and torch.cuda.get_device_capability()[0]>=7 else nullcontext()
     with torch.inference_mode(),amp:
         _,_,plan,rhythm=model.encode_context(
             audio=torch.tensor(sample[None],device=device),audio_lengths=torch.tensor([len(sample)],device=device),
             global_audio=torch.tensor(global_audio_plan(audio)[None],device=device),metadata=metadata,
-            bar_audio=torch.tensor(bars[None],device=device),bar_lengths=torch.tensor([len(bars)],device=device))
+            bar_audio=torch.tensor(bars[None],device=device),bar_lengths=torch.tensor([len(bars)],device=device),
+            **mert_inputs)
     return choose_audio_events(audio,bpm,offset,level,difficulty,plan[0].float().cpu().numpy(),rhythm[0].float().cpu().numpy())
 
 def sample_cell(model,memory,padding,history,bpm,generator,*,cell=None,guidance=None,max_tokens=256,temperature=.75):
@@ -230,6 +244,16 @@ def fit_candidate(model,audio,source,difficulty,level,device,seed,target_starts=
                 global_audio=torch.tensor(global_plan[None],device=device),
                 metadata=torch.tensor([metadata_vector(dict(bpm=window['bpm'],level=level,difficulty=difficulty),max(0,float(start))/(len(audio)*HOP/SR))],device=device),
                 bar_audio=torch.tensor(plan['bar_audio'][None],device=device),bar_lengths=torch.tensor([len(plan['bar_audio'])],device=device))
+            if hasattr(model,'mert_window'):
+                mert_local,mert_global=model.mert_window(float(start),float(end))
+                inputs.update(
+                    mert_audio=torch.tensor(mert_local[None],device=device),
+                    mert_lengths=torch.tensor([len(mert_local)],device=device,dtype=torch.long),
+                    global_mert=torch.tensor(mert_global[None],device=device),
+                    global_mert_lengths=torch.tensor([len(mert_global)],device=device,dtype=torch.long))
+                if hasattr(model,'set_mert_bar_features'):
+                    model.set_mert_bar_features(plan['bar_times'])
+                    inputs.update(model.mert_bar_inputs(len(plan['bar_audio'])))
             if hasattr(model,'set_phrase_context'):
                 model.set_phrase_context(window,rendered)
             memory,padding,predicted_plan,_=model.encode_context(**inputs)

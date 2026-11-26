@@ -8,6 +8,7 @@ from fractions import Fraction
 import hashlib
 import json
 import math
+import numpy as np
 import random
 from pathlib import Path
 import torch
@@ -17,7 +18,7 @@ from chart_catalog import eligible
 from structure_analyzer_v041 import ANALYZER
 
 class ContextDataset(SyntaxDataset):
-    def __init__(self, cache, split, audit_file,bar_audio_schema=None,reference_policy='verified-only-v1',learning_profile='audio-context-v1',geometry_policy='unaugmented-v1'):
+    def __init__(self, cache, split, audit_file,bar_audio_schema=None,reference_policy='verified-only-v1',learning_profile='audio-context-v1',geometry_policy='unaugmented-v1',causal_prefix_policy='off'):
         super().__init__(Path(cache), split)
         schema=json.loads((self.cache/'schema.json').read_text(encoding='utf-8'))
         if schema.get('semantic_structure')!=ANALYZER:
@@ -34,6 +35,11 @@ class ContextDataset(SyntaxDataset):
         self.reference_policy=reference_policy
         from learning_profile_v4 import validate_profile,ENHANCED_PROFILE
         self.learning_profile=validate_profile(learning_profile)
+        from training_schedule import CAUSAL_SUFFIX_POLICY
+        if causal_prefix_policy not in ('off', CAUSAL_SUFFIX_POLICY):
+            raise ValueError('Unknown causal target-prefix policy')
+        self.causal_prefix_policy=causal_prefix_policy
+        self.causal_prefix_windows=0
         self.sustain_active_windows=0;self.sustain_truncated_actions=0
         audit=json.loads(Path(audit_file).read_text(encoding='utf-8'))
         labeled={(str(Path(r['chart']).resolve()).casefold(),r['difficulty']):r
@@ -124,6 +130,7 @@ class ContextDataset(SyntaxDataset):
     def __getitem__(self, index):
         item=super().__getitem__(index)
         r=self.records[index];reference=self.reference(r)
+        from training_schedule import CAUSAL_SUFFIX_POLICY, causal_target_prefix, context_input_dropout
         # Cap context only; training targets remain untruncated.
         item.update(chart_type={'standard':0,'dx':1,'unknown':2}[r['chart_type']],
                     prior_phrase=r['prior_tokens'],
@@ -132,9 +139,9 @@ class ContextDataset(SyntaxDataset):
         if 'sustain_state' in r:
             item.update(sustain_state=r['sustain_state'],sustain_length=r['sustain_length'])
         from chart_geometry_v4 import GEOMETRY_POLICY,augment_item
+        digest=hashlib.sha256(f"{r['audio_sha256']}:{r['difficulty']}:{r['start']}:{self.epoch}".encode()).digest()
         if self.split=='train' and self.geometry_policy==GEOMETRY_POLICY:
             # Reproducible across workers and skipped-batch exact resumes.
-            digest=hashlib.sha256(f"{r['audio_sha256']}:{r['difficulty']}:{r['start']}:{self.epoch}".encode()).digest()
             # Half original; 3/8 rotations; 1/8 reflections. Never augment held-out songs.
             choice=digest[0]%8
             if choice>=4:item=augment_item(item,digest[1]%8,choice==7)
@@ -145,11 +152,42 @@ class ContextDataset(SyntaxDataset):
         # Train without a reference sometimes, so retrieval is not mandatory.
         # Validation is deterministic and never drops conditioning inputs.
         if self.split=='train':
-            if random.random()<.2:item['reference_phrase']=[]
-            if random.random()<.1:item['prior_phrase']=[]
+            drop_reference,drop_prior=context_input_dropout(
+                f"{r['audio_sha256']}:{r['difficulty']}:{r['start']}",self.epoch)
+            if drop_reference:item['reference_phrase']=[]
+            if drop_prior:item['prior_phrase']=[]
+            if self.causal_prefix_policy==CAUSAL_SUFFIX_POLICY:
+                item['target_prefix']=causal_target_prefix(
+                    item['tokens'],
+                    identity=f"{r['audio_sha256']}:{r['difficulty']}:{r['start']}",
+                    epoch=self.epoch,
+                )
+                self.causal_prefix_windows+=bool(item['target_prefix'])
+        else:
+            item['target_prefix']=0
         if 'hand_flow_positions' in r:
             item['hand_flow_positions']=r['hand_flow_positions']
             item['hand_flow_boundary']=r['hand_flow_boundary'] if item['prior_phrase'] else ()
+        return item
+
+
+class MERTContextDataset(ContextDataset):
+    """Context dataset whose local window includes cached MERT block-8 frames."""
+
+    def __getitem__(self, index):
+        item = super().__getitem__(index)
+        record = self.records[index]
+        if not record.get('mert_file') or not record.get('mert_global_file'):
+            raise ValueError('MERT cache identity is missing; rebuild the semantic cache')
+        if 'mert_bar_audio' not in item:
+            raise ValueError('MERT chart-bar association is missing; rebuild the semantic cache')
+        local = np.load(self.cache / record['mert_file'], mmap_mode='r', allow_pickle=False)
+        global_features = np.load(
+            self.cache / record['mert_global_file'], mmap_mode='r', allow_pickle=False)
+        from mert_audio import window
+        item['mert_audio'], item['global_mert'] = window(
+            local, global_features, float(Fraction(record['start'])),
+            float(Fraction(record['end'])))
         return item
 
 
@@ -183,6 +221,18 @@ class SongInterleaveSampler(Sampler):
 
 def collate(batch):
     result=syntax_collate(batch)
+    result['previous_padding']=result['previous']['token'].eq(0)
+    prefixes=torch.tensor([item.get('target_prefix',0) for item in batch],dtype=torch.long)
+    if prefixes.any():
+        for index,prefix in enumerate(prefixes.tolist()):
+            if not prefix:
+                continue
+            result['target'][index,:prefix]=0
+            if 'forbidden_tokens' in result:
+                result['forbidden_tokens'][index,:prefix]=False
+            if 'hand_flow_weights' in result:
+                result['hand_flow_weights'][index,:prefix]=0
+        result['target_prefix']=prefixes
     if any('hand_flow_positions' in item for item in batch):
         flow_weights=torch.zeros_like(result['target'],dtype=torch.float32)
         for i,item in enumerate(batch):
@@ -205,4 +255,31 @@ def collate(batch):
     result['section_roles']=torch.zeros(len(batch),bars,dtype=torch.long)
     for i,r in enumerate(batch):
         result['section_roles'][i,:len(r['section_roles'])]=torch.as_tensor(r['section_roles'],dtype=torch.long)
+    return result
+
+
+def mert_collate(batch):
+    result = collate(batch)
+    local_size = max(len(item['mert_audio']) for item in batch)
+    global_size = max(len(item['global_mert']) for item in batch)
+    bar_size = max(len(item['mert_bar_audio']) for item in batch)
+    local = torch.zeros(len(batch), local_size, 1024, dtype=torch.float32)
+    global_features = torch.zeros(len(batch), global_size, 1024, dtype=torch.float32)
+    mert_bars = torch.zeros(len(batch), bar_size, 1024, dtype=torch.float16)
+    local_lengths = torch.zeros(len(batch), dtype=torch.long)
+    global_lengths = torch.zeros(len(batch), dtype=torch.long)
+    mert_bar_lengths = torch.zeros(len(batch), dtype=torch.long)
+    for index, item in enumerate(batch):
+        values = torch.as_tensor(np.asarray(item['mert_audio'], np.float32))
+        globals_values = torch.as_tensor(np.asarray(item['global_mert'], np.float32))
+        bar_values = torch.as_tensor(np.asarray(item['mert_bar_audio'], np.float16))
+        local[index, :len(values)] = values
+        global_features[index, :len(globals_values)] = globals_values
+        mert_bars[index, :len(bar_values)] = bar_values
+        local_lengths[index] = len(values)
+        global_lengths[index] = len(globals_values)
+        mert_bar_lengths[index] = len(bar_values)
+    result.update(mert_audio=local, mert_lengths=local_lengths,
+                  global_mert=global_features, global_mert_lengths=global_lengths,
+                  mert_bar=mert_bars, mert_bar_lengths=mert_bar_lengths)
     return result

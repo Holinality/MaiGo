@@ -38,7 +38,8 @@ def dump(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 
 def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
-                progress=None, control=None, semantic_structure=True,multiscale_audio=False):
+                progress=None, control=None, semantic_structure=True,multiscale_audio=False,
+                mert_audio=False,mert_model=None,mert_device='auto'):
     if cache.exists() and any(cache.iterdir()):
         raise ValueError('Use a NEW empty v3 cache directory')
     paths = sorted(source.rglob('maidata.txt'))
@@ -51,9 +52,18 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
     began=time.time()
     from structure_analyzer_v041 import ANALYZER
     from musical_structure import MULTISCALE_AUDIO_SCHEMA
+    from mert_audio import (MODEL_ID, MODEL_REVISION, MERT_BAR_ALIGNMENT,
+                            SCHEMA as MERT_SCHEMA)
     dump(cache/'schema.json', dict(schema=SCHEMA, alphabet=ALPHABET, complete=False,
          max_tokens=max_tokens,semantic_structure=ANALYZER if semantic_structure else None,
-         bar_audio_schema=MULTISCALE_AUDIO_SCHEMA if multiscale_audio else 'bar-mean80-v1'))
+         bar_audio_schema=MULTISCALE_AUDIO_SCHEMA if multiscale_audio else 'bar-mean80-v1',
+         mert_audio_schema=MERT_SCHEMA if mert_audio else None,mert_model=MODEL_ID,
+         mert_revision=MODEL_REVISION,mert_features=1024,mert_rate=75 if mert_audio else None,
+         mert_bar_alignment=MERT_BAR_ALIGNMENT if mert_audio else None))
+    mert_extractor=None
+    if mert_audio:
+        from mert_audio import MERTExtractor
+        mert_extractor=MERTExtractor(mert_device,mert_model)
     for number, chart in enumerate(paths):
         if control: control()
         if progress:
@@ -121,6 +131,25 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
         if not (cache/audio_file).exists():
             np.save(cache/audio_file,audio.astype(np.float16))
             np.save(cache/(identity+'.global.npy'),global_audio_plan(audio).astype(np.float16))
+        mert_file=mert_global_file=None
+        semantic=semantic_global=None
+        if mert_extractor is not None:
+            mert_file=identity+'.mert.npy'
+            mert_global_file=identity+'.mert-global.npy'
+            if not (cache/mert_file).exists() or not (cache/mert_global_file).exists():
+                if progress:
+                    progress(dict(stage='mert',batch=number,batches=len(paths),
+                                  current=str(track),message='正在提取 MERT 75 Hz 语义特征'))
+                try:
+                    semantic,semantic_global=mert_extractor.extract_file(track)
+                except Exception as exc:
+                    raise RuntimeError(f'MERT extraction failed for {track}: {type(exc).__name__}: {exc}') from exc
+                np.save(cache/mert_file,semantic.astype(np.float16))
+                np.save(cache/mert_global_file,semantic_global.astype(np.float16))
+            else:
+                semantic=np.load(cache/mert_file,mmap_mode='r',allow_pickle=False)
+                semantic_global=np.load(
+                    cache/mert_global_file,mmap_mode='r',allow_pickle=False)
         split = ('validation' if int(identity[:8],16)%10 == 0 else 'test' if int(identity[:8],16)%10 == 1 else 'train')
         for profile in profiles[profile_start:]:
             profile.update(split=split,audio_sha256=identity)
@@ -140,7 +169,11 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
         plan_files={}
         for diff,cells in musical_by_diff.items():
             plan_file=hashlib.sha256((str(chart.resolve())+str(diff)+text).encode('utf-8')).hexdigest()+'.plan.npz'
-            np.savez_compressed(cache/plan_file,**summarize(cells,audio,SR,HOP,sections,multiscale=multiscale_audio))
+            plan_data=summarize(cells,audio,SR,HOP,sections,multiscale=multiscale_audio)
+            if semantic is not None:
+                from mert_audio import pool_bars
+                plan_data['mert_bar_audio']=pool_bars(semantic,plan_data['bar_times'])
+            np.savez_compressed(cache/plan_file,**plan_data)
             plan_files[diff]=plan_file
         for window in windows:
             start, end = float(Fraction(window['start'])), float(Fraction(window['end']))
@@ -149,7 +182,8 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
                 continue
             records.append(dict(window, chart=str(chart), audio_file=audio_file, split=split,
                                 plan_file=plan_files[window['difficulty']],
-                                structure_file=structure_file,audio_sha256=identity, audio_frames=len(audio)))
+                                structure_file=structure_file,audio_sha256=identity, audio_frames=len(audio),
+                                mert_file=mert_file,mert_global_file=mert_global_file))
         print(f'cache songs={number+1}/{len(paths)} windows={len(records)} errors={failures.errors} excluded={failures.excluded}',flush=True)
     (cache/'index.jsonl').write_text(''.join(json.dumps(r,ensure_ascii=False)+'\n' for r in records),encoding='utf-8')
     dump(cache/'failures.json',failures)
@@ -162,12 +196,17 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
                  constraint_exemptions=sum(p['constraint_exemptions'] for p in profiles),
                  semantic_structure=ANALYZER if semantic_structure else None,
                  bar_audio_schema=MULTISCALE_AUDIO_SCHEMA if multiscale_audio else 'bar-mean80-v1',
+                 mert_audio_schema=MERT_SCHEMA if mert_audio else None,mert_model=MODEL_ID,
+                 mert_revision=MODEL_REVISION,mert_features=1024,mert_rate=75 if mert_audio else None,
+                 mert_bar_alignment=MERT_BAR_ALIGNMENT if mert_audio else None,
                  source=str(source),window_seconds=window_seconds,sample_rate=SR,hop_length=HOP,
                  feature='64 mel + 12 chroma + onset/rms/centroid/zcr',
                  bpm_coverage=dict(min=min((p['bpm'] if 'bpm' in p else 0 for p in profiles),default=0),
                                    max=max((p['bpm'] if 'bpm' in p else 0 for p in profiles),default=0)),
                  splits={s:sum(r['split']==s for r in records) for s in ('train','validation','test')})
     dump(cache/'schema.json',summary)
+    if mert_extractor is not None:
+        mert_extractor.close()
     return summary
 
 class SyntaxDataset(Dataset):

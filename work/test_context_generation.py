@@ -50,8 +50,10 @@ class ContextGenerationTests(unittest.TestCase):
         import generation_permits
         with tempfile.TemporaryDirectory() as tmp,ExitStack() as stack:
             root=Path(tmp);ck=root/'trained.pt';ck.write_bytes(b'fixture');planner=root/'planner.pt';planner.write_bytes(b'fixture');audio=root/'track.mp3';audio.write_bytes(b'fixture')
-            stack.enter_context(patch.object(d.mct_v4_dashboard,'status',return_value={'active':False,'checkpoint':str(planner)}))
-            stack.enter_context(patch.object(d.mct_v4_dashboard,'transformer_checkpoints',return_value=[{'path':str(ck)}]))
+            checkpoint={'path':str(ck),'schema':d.mct_v4_dashboard.TRANSFORMER_SCHEMA}
+            stack.enter_context(patch.object(d.mct_v4_dashboard,'status',return_value={
+                'active':False,'checkpoint':str(planner),'generation_checkpoints':[checkpoint],
+                'generation_engines':[{'kind':'v5'},{'kind':'v5-transformer'}]}))
             stack.enter_context(patch.object(d.v3_dashboard,'status',return_value={'active':False}))
             stack.enter_context(patch.object(d,'generation_process',return_value=None))
             stack.enter_context(patch.object(d,'process_state',return_value=('stopped',None)))
@@ -60,7 +62,7 @@ class ContextGenerationTests(unittest.TestCase):
             popen=stack.enter_context(patch.object(d.subprocess,'Popen',return_value=MagicMock(pid=123)))
             stack.enter_context(patch.object(d.psutil,'Process'))
             d.psutil.Process.return_value.create_time.return_value=1.
-            data=dict(engine='v4-transformer',checkpoint=str(ck),audio=str(audio),output=str(root/'output'),chart_type='dx')
+            data=dict(engine='v5-transformer',checkpoint=str(ck),audio=str(audio),output=str(root/'output'),chart_type='dx')
             data['mode']='audio'
             self.assertTrue(d.start_generation(data)['ok'])
             command=popen.call_args.args[0]

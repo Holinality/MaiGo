@@ -8,7 +8,6 @@ import re
 import secrets
 import subprocess
 import threading
-import os
 
 from chart_schema_v3 import field, parse_chart, timing
 from chart_schema_v2 import read_text
@@ -37,7 +36,7 @@ def _display_note(note, bpm):
 def preview_document(chart, difficulty):
     text = read_text(chart)
     cells = parse_chart(text, difficulty)
-    return {'title': field(text, 'title') or chart.parent.name, 'difficulty': difficulty,
+    return {'title': field(text, 'title') or chart.parent.name, 'difficulty': difficulty, 'maidata': text,
             'events': [{'time': float(Fraction(cell['start'])),
                         'notes': [_display_note(note, cell['bpm']) for note in cell['objects']]}
                        for cell in cells if cell['objects']]}
@@ -141,14 +140,9 @@ def open_miacode(chart, root, candidates=()):
     from generation_permits import verify_publication
     if not verify_publication(chart):
         raise ValueError('请等待谱面完成发布验收')
-    configured = os.environ.get('MIACODE_EXE')
-    choices = [Path(configured).expanduser()] if configured else []
-    for tools in (root/'tools', root/'.tools'):
-        if tools.is_dir():
-            choices.extend(sorted(tools.glob('MiaCode*/MiaCode.exe'), reverse=True))
-    choices.extend(candidates)
-    exe = next((path.resolve() for path in choices if path.is_file() and path.name.casefold() == 'miacode.exe'), None)
+    from external_tools import find_miacode
+    exe = find_miacode(candidates)
     if exe is None:
-        raise FileNotFoundError('未找到 MiaCode.exe。可把 MiaCode 放入 tools，或设置 MIACODE_EXE。')
+        raise FileNotFoundError('未找到 MiaCode.exe。请在界面中点“选择 MiaCode”，或设置 MIACODE_EXE。')
     # MiaCode's startup parser accepts a positional maidata path.
     subprocess.Popen([str(exe), str(Path(chart).resolve())], cwd=exe.parent)

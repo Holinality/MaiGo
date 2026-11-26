@@ -1,5 +1,5 @@
 """GUI-managed v3 cache/training worker; cooperative controls and atomic state."""
-import argparse, json, time, os, random, importlib.util, tempfile
+import argparse, json, time, os, random, importlib.util, math, tempfile
 import utf8_runtime
 from pathlib import Path
 from contextlib import nullcontext
@@ -84,10 +84,15 @@ def train(config,cache,output,report,benchmark=False):
     from train_syntax_v3 import SyntaxDataset,collate,SyntaxTransformer,ModelConfig
     from musical_model import MusicalChartTransformer,musical_loss
     from chart_schema_v3 import SCHEMA,ALPHABET
-    from context_transformer_v4 import ContextChartTransformer,ContextChartTransformer043
+    from context_transformer_v4 import (ContextChartTransformer,ContextChartTransformer043,
+                                        ContextChartTransformer060,MERTModelConfig)
     architecture=config.get('architecture')
-    contextual=architecture in (ContextChartTransformer.architecture,ContextChartTransformer043.architecture)
-    multiscale=architecture==ContextChartTransformer043.architecture
+    contextual=architecture in (ContextChartTransformer.architecture,
+                                ContextChartTransformer043.architecture,
+                                ContextChartTransformer060.architecture)
+    multiscale=architecture in (ContextChartTransformer043.architecture,
+                                ContextChartTransformer060.architecture)
+    mert_mode=architecture==ContextChartTransformer060.architecture
     checkpoint_schema=architecture if contextual else SCHEMA
     catalog_digest=None
     if contextual:
@@ -99,9 +104,15 @@ def train(config,cache,output,report,benchmark=False):
     legacy_sampling='tempo-song-weighted-replacement-v1'
     fresh_sampling='song-interleave-once-v1'
     sampling_policy=fresh_sampling if contextual else None
+    from training_schedule import (CAUSAL_SUFFIX_POLICY, EARLY_STOPPING_PATIENCE,
+                                   LR_MIN_RATIO, LR_WARMUP_FRACTION, learning_rate_factor,
+                                   validation_decision)
+    causal_prefix_policy=config.get('causal_prefix_policy',CAUSAL_SUFFIX_POLICY) if contextual else 'off'
     reference_policy='verified-only-v1'
     from learning_profile_v4 import BASE_PROFILE,ENHANCED_PROFILE,validate_profile,teacher_mix,initialize_weights
-    learning_profile=validate_profile(config.get('learning_profile') or BASE_PROFILE)
+    learning_profile=validate_profile(
+        config.get('learning_profile') or (ENHANCED_PROFILE if mert_mode else BASE_PROFILE)
+    )
     from audio_padding_v4 import LEGACY_AUDIO,LENGTH_AWARE_AUDIO,validate_audio_policy
     audio_padding_policy=validate_audio_policy(config.get('audio_padding_policy',LENGTH_AWARE_AUDIO)) if contextual else LEGACY_AUDIO
     from plan_context_policy import LEGACY_PLAN_CONTEXT,AUDIO_PLAN_CONTEXT,validate_plan_context
@@ -119,14 +130,32 @@ def train(config,cache,output,report,benchmark=False):
             audio_padding_policy=validate_audio_policy(read_sidecar(Path(config['resume']).with_suffix('.json')).get('audio_padding_policy') or LEGACY_AUDIO)
             plan_context_policy=validate_plan_context(read_sidecar(Path(config['resume']).with_suffix('.json')).get('plan_context_policy') or LEGACY_PLAN_CONTEXT)
             geometry_policy=read_sidecar(Path(config['resume']).with_suffix('.json')).get('geometry_policy') or LEGACY_GEOMETRY
+            causal_prefix_policy=read_sidecar(Path(config['resume']).with_suffix('.json')).get('causal_prefix_policy','off')
     if contextual:
-        from context_dataset_v4 import ContextDataset, SongInterleaveSampler, collate
+        from context_dataset_v4 import (ContextDataset, MERTContextDataset,
+                                        SongInterleaveSampler, collate, mert_collate)
         from context_training_loss import context_loss as musical_loss, displaced_bar_audio
-        from context_objective_version import OBJECTIVE_VERSION, LEGACY_OBJECTIVE_VERSION,SUPPORTED_OBJECTIVES,uses_audio_objective
+        from context_objective_version import (OBJECTIVE_VERSION, PREVIOUS_OBJECTIVE_VERSION,
+                                               LEGACY_OBJECTIVE_VERSION,SUPPORTED_OBJECTIVES,uses_audio_objective)
         from musical_structure import MULTISCALE_AUDIO_SCHEMA
         bar_schema=MULTISCALE_AUDIO_SCHEMA if multiscale else 'bar-mean80-v1'
-        train_data=ContextDataset(cache,'train',config['catalog_audit'],bar_schema,reference_policy,learning_profile,geometry_policy)
-        val_data=ContextDataset(cache,'validation',config['catalog_audit'],bar_schema,reference_policy,learning_profile)
+        if mert_mode:
+            cache_schema=json.loads((Path(cache)/'schema.json').read_text(encoding='utf-8'))
+            from mert_audio import validate_schema as validate_mert_schema
+            try:
+                validate_mert_schema(cache_schema)
+            except ValueError as exc:
+                raise ValueError(
+                    '0.6 MERT architecture requires a complete MERT feature cache'
+                ) from exc
+        else:
+            cache_schema={}
+        dataset_class=MERTContextDataset if mert_mode else ContextDataset
+        collate_fn=mert_collate if mert_mode else collate
+        train_data=dataset_class(cache,'train',config['catalog_audit'],bar_schema,reference_policy,
+                                 learning_profile,geometry_policy,causal_prefix_policy)
+        val_data=dataset_class(cache,'validation',config['catalog_audit'],bar_schema,reference_policy,
+                               learning_profile,geometry_policy,'off')
     else:
         cache_schema=json.loads((Path(cache)/'schema.json').read_text(encoding='utf-8'))
         if cache_schema.get('bar_audio_schema','bar-mean80-v1')!='bar-mean80-v1':
@@ -145,15 +174,27 @@ def train(config,cache,output,report,benchmark=False):
     torch.backends.cuda.enable_mem_efficient_sdp(modern)
     torch.backends.cuda.enable_cudnn_sdp(modern)
     torch.backends.cuda.enable_math_sdp(True)
-    model_config=ModelConfig()
+    model_config_class=MERTModelConfig if mert_mode else ModelConfig
+    try:
+        model_config=model_config_class(**dict(config.get('model_config') or {}))
+    except TypeError as exc:
+        raise ValueError('检查点模型结构参数不兼容') from exc
     if contextual:
-        model=(ContextChartTransformer043 if multiscale else ContextChartTransformer)(model_config,learning_profile,audio_padding_policy,plan_context_policy).cuda()
+        model_class=(ContextChartTransformer060 if mert_mode else
+                     ContextChartTransformer043 if multiscale else ContextChartTransformer)
+        model=model_class(model_config,learning_profile,audio_padding_policy,plan_context_policy).cuda()
     else:
         model=MusicalChartTransformer(model_config).cuda()
     if config.get('init_checkpoint'):
         source_weights=torch.load(config['init_checkpoint'],map_location='cpu',weights_only=False)
         if source_weights.get('schema')!=checkpoint_schema or source_weights.get('alphabet')!=ALPHABET:
             raise ValueError('后训练初始检查点架构或词表不兼容')
+        if mert_mode:
+            from mert_audio import validate_schema as validate_mert_schema
+            try:
+                validate_mert_schema(source_weights)
+            except ValueError as exc:
+                raise ValueError('后训练初始检查点缺少完整 MERT 身份') from exc
         if source_weights.get('model_config')!=asdict(model_config):
             raise ValueError('后训练初始检查点模型结构不兼容')
         if contextual:initialize_weights(model,source_weights,learning_profile)
@@ -164,6 +205,7 @@ def train(config,cache,output,report,benchmark=False):
     scaler=torch.amp.GradScaler('cuda',enabled=hw['amp_mode']=='fp16')
     optimizer=torch.optim.AdamW(model.parameters(),lr=config['learning_rate'],weight_decay=config['weight_decay'],fused=hw['fused_optimizer'])
     metadata=dict(schema=checkpoint_schema,alphabet=ALPHABET,model_config=asdict(model_config),hardware=hw,
+                  model_version=getattr(model_class,'release_version',None),
                   config=config,parameters=sum(p.numel() for p in model.parameters()),
                   initialized_from=config.get('init_checkpoint'))
     effective_objective=OBJECTIVE_VERSION if contextual else None
@@ -175,14 +217,30 @@ def train(config,cache,output,report,benchmark=False):
         metadata['audio_padding_policy']=audio_padding_policy
         metadata['plan_context_policy']=plan_context_policy
         metadata['geometry_policy']=geometry_policy
+        metadata['causal_prefix_policy']=causal_prefix_policy
+        metadata['lr_schedule']='warmup-cosine-v1'
+        metadata['early_stopping_patience']=int(config.get('early_stopping_patience',EARLY_STOPPING_PATIENCE))
         metadata['sustain_active_windows']=getattr(train_data,'sustain_active_windows',0)
         metadata['sustain_truncated_actions']=getattr(train_data,'sustain_truncated_actions',0)
+        if mert_mode:
+            from mert_audio import (MODEL_ID,MODEL_REVISION,MERT_BAR_ALIGNMENT,
+                                    SCHEMA as MERT_SCHEMA)
+            metadata.update(mert_audio_schema=MERT_SCHEMA,mert_model=MODEL_ID,
+                            mert_revision=MODEL_REVISION,mert_features=1024,mert_rate=75,
+                            mert_bar_alignment=MERT_BAR_ALIGNMENT)
     first_epoch=1;skip_batches=0;updates=0;restored_rng=None;resumed_totals=(0,0);restored_extra=None
+    best_score=None;best_epoch=0;bad_validation_epochs=0;resume_lr_total_updates=None
     teacher_decay_epochs=config['epochs']
     if config.get('resume'):
         checkpoint=torch.load(config['resume'],map_location='cpu',weights_only=False)
         if checkpoint.get('schema')!=checkpoint_schema or checkpoint.get('alphabet')!=ALPHABET:
             raise ValueError('不能续训 v2 或不兼容的检查点')
+        if mert_mode:
+            from mert_audio import validate_schema as validate_mert_schema
+            try:
+                validate_mert_schema(checkpoint)
+            except ValueError as exc:
+                raise ValueError('续训检查点缺少完整 MERT 身份') from exc
         if contextual:
             if (checkpoint.get('audio_padding_policy') or LEGACY_AUDIO)!=audio_padding_policy:
                 raise ValueError('检查点与旁车文件音频策略不匹配，拒绝改变续训行为')
@@ -190,6 +248,8 @@ def train(config,cache,output,report,benchmark=False):
                 raise ValueError('检查点与旁车文件规划通路不匹配，拒绝改变续训行为')
             if (checkpoint.get('geometry_policy') or LEGACY_GEOMETRY)!=geometry_policy:
                 raise ValueError('检查点与旁车 D8 策略不匹配')
+            if (checkpoint.get('causal_prefix_policy') or 'off')!=causal_prefix_policy:
+                raise ValueError('检查点与旁车文件因果后缀策略不匹配')
             effective_objective=checkpoint.get('objective_version') or LEGACY_OBJECTIVE_VERSION
             if effective_objective not in SUPPORTED_OBJECTIVES:
                 raise ValueError('检查点训练目标未知，拒绝混合续训')
@@ -198,6 +258,8 @@ def train(config,cache,output,report,benchmark=False):
                 raise ValueError('检查点采样策略未知，拒绝改变续训批次顺序')
             metadata['objective_version']=effective_objective
             metadata['sampling_policy']=sampling_policy
+            metadata['causal_prefix_policy']=causal_prefix_policy
+            metadata['early_stopping_patience']=int(config.get('early_stopping_patience',EARLY_STOPPING_PATIENCE))
         if contextual and checkpoint.get('catalog_sha256')!=catalog_digest:
             raise ValueError('续训定数/类型核对快照已变化，请使用原快照')
         if checkpoint.get('cache')!=str(cache.resolve()): raise ValueError('续训必须使用相同缓存')
@@ -208,24 +270,51 @@ def train(config,cache,output,report,benchmark=False):
             group['lr']=config['learning_rate'];group['weight_decay']=config['weight_decay']
         scaler.load_state_dict(checkpoint.get('scaler',{}))
         first_epoch=checkpoint['next_epoch'];skip_batches=checkpoint['next_batch'];updates=checkpoint['updates']
+        resume_lr_total_updates=checkpoint.get('lr_total_updates')
         teacher_decay_epochs=checkpoint.get('teacher_decay_epochs',config['epochs'])
         if first_epoch > config['epochs']:
             raise ValueError('检查点已完成所填总轮数，请增加总轮数后续训；不会从头重训')
         restored_rng=(checkpoint['rng_cpu'],checkpoint['rng_cuda'])
         restored_extra=(checkpoint.get('rng_python'),checkpoint.get('rng_numpy'))
         resumed_totals=(checkpoint.get('train_loss_sum',0),checkpoint.get('train_tokens',0))
+        sidecar=read_sidecar(Path(config['resume']).with_suffix('.json'))
+        if sidecar.get('is_best') and sidecar.get('selection_score') is not None:
+            best_score=float(sidecar['selection_score'])
+            best_epoch=int(sidecar.get('best_epoch',0))
+        # Resuming from "latest" must not forget a better earlier snapshot.
+        history_best=read_sidecar(Path(config['resume']).parent/'best.json')
+        if history_best.get('selection_score') is not None:
+            best_score=float(history_best['selection_score'])
+            best_epoch=int(history_best.get('best_epoch',0))
+    if contextual and causal_prefix_policy not in ('off',CAUSAL_SUFFIX_POLICY):
+        raise ValueError('未知因果后缀训练策略')
+    patience=int(config.get('early_stopping_patience',EARLY_STOPPING_PATIENCE))
+    if patience<1 or patience>50:
+        raise ValueError('早停耐心值必须为 1–50 轮')
     if contextual and config.get('objective_version',effective_objective)!=effective_objective:
         raise ValueError('任务记录与当前训练目标不一致，请从训练工作台重新启动')
-    if contextual and effective_objective==OBJECTIVE_VERSION:
+    if contextual and effective_objective in (OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION):
         report.update(stage='load_features',message='正在标注相邻切片的实际落点衔接')
         for dataset in (train_data,val_data):
             dataset.prepare_hand_flow()
+    hand_flow_windows=(sum(bool(r.get('hand_flow_positions')) for r in train_data.records)
+                       if contextual and effective_objective in (OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION) else 0)
+    hand_flow_boundaries=(sum(bool(r.get('hand_flow_boundary')) for r in train_data.records)
+                          if contextual and effective_objective in (OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION) else 0)
     atomic(output/'metadata.json',metadata)
     report.update(train_samples=len(train_data),validation_samples=len(val_data),device=hw['gpu'],
                   parameters=metadata['parameters'],architecture=checkpoint_schema,learning_profile=learning_profile,
                   objective_version=effective_objective,
-                  sustain_active_windows=getattr(train_data,'sustain_active_windows',0))
+                  sustain_active_windows=getattr(train_data,'sustain_active_windows',0),
+                  hand_flow_windows=hand_flow_windows,hand_flow_boundaries=hand_flow_boundaries)
     epochs=config['epochs'];accum=config['gradient_accumulation']
+    warmup_fraction=float(config.get('warmup_fraction',LR_WARMUP_FRACTION))
+    min_lr_ratio=float(config.get('min_lr_ratio',LR_MIN_RATIO))
+    batches_per_epoch=max(1,math.ceil(len(train_data)/config['batch_size']))
+    total_updates=max(1,math.ceil(batches_per_epoch/accum)*epochs)
+    if resume_lr_total_updates is not None:
+        total_updates=max(1,int(resume_lr_total_updates))
+    learning_rate_factor(0,total_updates,warmup_fraction=warmup_fraction,min_ratio=min_lr_ratio)
     # Compilation is optional; eager CUDA remains available on unsupported Windows setups.
     forward=model
     if config.get('compile'):
@@ -233,6 +322,7 @@ def train(config,cache,output,report,benchmark=False):
         forward=torch.compile(model,dynamic=True)
     def save(next_epoch,next_batch):
         value=dict(schema=checkpoint_schema,alphabet=ALPHABET,model_config=asdict(model_config),cache=str(cache.resolve()),
+                   model_version=getattr(model_class,'release_version',None),
                    catalog_audit=config.get('catalog_audit'),catalog_sha256=catalog_digest,generation_validated=False if contextual else None,
                    initialized_from=config.get('init_checkpoint'),
                    training_layout=[config['batch_size'],config['gradient_accumulation']],
@@ -249,6 +339,19 @@ def train(config,cache,output,report,benchmark=False):
             value['audio_padding_policy']=audio_padding_policy
             value['plan_context_policy']=plan_context_policy
             value['geometry_policy']=geometry_policy
+            value['causal_prefix_policy']=causal_prefix_policy
+            value['lr_schedule']='warmup-cosine-v1'
+            value['warmup_fraction']=warmup_fraction
+            value['min_lr_ratio']=min_lr_ratio
+            value['early_stopping_patience']=patience
+            value['lr_total_updates']=total_updates
+            if mert_mode:
+                value['mert_audio_schema']=cache_schema.get('mert_audio_schema')
+                value['mert_model']=cache_schema.get('mert_model')
+                value['mert_revision']=cache_schema.get('mert_revision')
+                value['mert_features']=cache_schema.get('mert_features')
+                value['mert_rate']=cache_schema.get('mert_rate')
+                value['mert_bar_alignment']=cache_schema.get('mert_bar_alignment')
             value['plan_context_updates']=updates if plan_context_policy==AUDIO_PLAN_CONTEXT else 0
             value['enhanced_updates']=updates if learning_profile==ENHANCED_PROFILE else 0
             value['sustain_active_windows']=getattr(train_data,'sustain_active_windows',0)
@@ -256,8 +359,10 @@ def train(config,cache,output,report,benchmark=False):
             from checkpoint_store import save as save_snapshot
             saved=save_snapshot(value,output)
             report.update(checkpoint=str(saved),saved_updates=updates,checkpoint_saved_at=time.time())
+            return saved
         else:
             temp=output/'latest.tmp.pt';torch.save(value,temp);temp.replace(output/'latest.pt')
+            return output/'latest.pt'
     workers=config['num_workers']
     def loader(data,epoch,shuffle,skip=0):
         generator=torch.Generator().manual_seed(seed+epoch)
@@ -275,16 +380,22 @@ def train(config,cache,output,report,benchmark=False):
             from torch.utils.data import RandomSampler,BatchSampler
             from resume_sampler import SkipBatches
             layout=dict(batch_sampler=SkipBatches(BatchSampler(RandomSampler(data,generator=generator),config['batch_size'],False),skip))
-        return DataLoader(data,**layout,collate_fn=collate,
-            num_workers=workers,pin_memory=True,persistent_workers=workers>0,
+        return DataLoader(data,**layout,collate_fn=collate_fn if contextual else collate,
+            num_workers=workers,pin_memory=True,
+            # Epoch-dependent geometry/context augmentation must reach workers.
+            persistent_workers=workers>0 and not contextual,
             **({'prefetch_factor':2} if workers else {}),generator=generator)
     epoch=first_epoch;next_batch=skip_batches;pending=0
+    lr_factor=learning_rate_factor(
+        updates,total_updates,warmup_fraction=warmup_fraction,min_ratio=min_lr_ratio)
     steps_measured=[];kernel_names=[]
     # Training budget excludes cache construction and model initialization.
     report.started=time.time();report.paused=0
     report.update(stage='train',elapsed_seconds=0)
     if contextual:report.update(audio_padding_policy=audio_padding_policy)
     if contextual:report.update(plan_context_policy=plan_context_policy)
+    if contextual:report.update(causal_prefix_policy=causal_prefix_policy,lr_schedule='warmup-cosine-v1',
+                                early_stopping_patience=patience)
     if contextual and not config.get('resume') and not config.get('init_checkpoint') and config['learning_rate']<=2e-5:
         warning='当前是从零训练，学习率不高于 2e-5；这不是后训练。若想接已有模型学习，请选择后训练及初始检查点。'
         report.update(training_warning=warning)
@@ -312,6 +423,8 @@ def train(config,cache,output,report,benchmark=False):
                     if not pending: report.control()
                 start=last_step
                 target=batch.pop('target').cuda(non_blocking=True)
+                previous_padding=batch.pop('previous_padding',target.eq(0)).cuda(non_blocking=True)
+                batch.pop('target_prefix',None)
                 quality_weights=batch.pop('quality_weights',None)
                 plan_targets={k:batch.pop(k).cuda(non_blocking=True) for k in ('plan_target','rhythm_target','plan_valid','forbidden_tokens')}
                 if 'hand_flow_weights' in batch:
@@ -324,7 +437,7 @@ def train(config,cache,output,report,benchmark=False):
                     mix=teacher_mix(epoch,teacher_decay_epochs) if learning_profile==ENHANCED_PROFILE else 0.
                     if learning_profile==ENHANCED_PROFILE:
                         conditioning=dict(plan_target=plan_targets['plan_target'],plan_valid=plan_targets['plan_valid'],plan_teacher_mix=mix)
-                    predictions=forward(**batch,previous_padding=target.eq(0),**conditioning)
+                    predictions=forward(**batch,previous_padding=previous_padding,**conditioning)
                     if contextual:
                         plan_targets['section_roles']=batch['section_roles']
                         plan_targets['objective_version']=effective_objective
@@ -340,6 +453,16 @@ def train(config,cache,output,report,benchmark=False):
                                 _,_,fake_plan,_=model.encode_context(**{k:v for k,v in altered.items() if k!='previous'})
                                 plan_targets['counterfactual_plan']=fake_plan
                                 plan_targets['counterfactual_different']=different
+                        if mert_mode and index%8==4:
+                            shifted,different=displaced_bar_audio(
+                                batch['mert_bar'],batch['mert_bar_lengths'])
+                            if different.any():
+                                altered=dict(batch,mert_bar=shifted)
+                                _,_,_,_,fake_mert_plan,_=model.encode_context(
+                                    **{k:v for k,v in altered.items() if k!='previous'},
+                                    return_mert_probe=True)
+                                plan_targets['counterfactual_mert_plan']=fake_mert_plan
+                                plan_targets['counterfactual_mert_different']=different
                     if quality_weights is not None and contextual:plan_targets['quality_weights']=quality_weights.cuda(non_blocking=True)
                     loss,loss_parts=musical_loss(predictions,target,**plan_targets)
                     if not torch.isfinite(loss): raise RuntimeError('Loss 非有限数')
@@ -348,6 +471,10 @@ def train(config,cache,output,report,benchmark=False):
                     kernel_names=[e.key for e in prof.key_averages() if any(s in e.key.lower() for s in ('flash','efficient_attention','cudnn_attention','scaled_dot'))]
                 pending+=1
                 if pending==group or index+1==training_batches:
+                    lr_factor=learning_rate_factor(
+                        updates,total_updates,warmup_fraction=warmup_fraction,min_ratio=min_lr_ratio)
+                    for parameter_group in optimizer.param_groups:
+                        parameter_group['lr']=config['learning_rate']*lr_factor
                     scaler.unscale_(optimizer);nn.utils.clip_grad_norm_(model.parameters(),config['clip_grad_norm'])
                     scaler.step(optimizer);scaler.update();optimizer.zero_grad(set_to_none=True);pending=0;updates+=1
                 torch.cuda.synchronize()
@@ -356,7 +483,8 @@ def train(config,cache,output,report,benchmark=False):
                 tokens=int(target.ne(0).sum());tokens_total+=tokens;total+=float(loss.detach())*tokens
                 next_batch=index+1
                 report.update(state='running',stage='train',epoch=epoch,epochs=epochs,batch=next_batch,batches=training_batches,
-                    loss=total/tokens_total,loss_parts=loss_parts,lr=optimizer.param_groups[0]['lr'],learning_rate=optimizer.param_groups[0]['lr'],updates=updates,
+                    loss=total/tokens_total,loss_parts=loss_parts,lr=optimizer.param_groups[0]['lr'],learning_rate=optimizer.param_groups[0]['lr'],
+                    lr_factor=lr_factor,lr_schedule='warmup-cosine-v1',updates=updates,
                     tokens_per_second=tokens/elapsed,step_seconds=elapsed,
                     eta_seconds=(training_batches-next_batch)*sum(steps_measured[-20:])/min(20,len(steps_measured)),
                     gpu_memory_gb=torch.cuda.max_memory_allocated()/1024**3,parameters=metadata['parameters'])
@@ -369,26 +497,29 @@ def train(config,cache,output,report,benchmark=False):
                     return
                 if not pending and updates%100==0: save(epoch,next_batch)
             next_batch=training_batches
-            save(epoch,next_batch)
-            model.eval();vtotal=vcount=0;audio_gain_total=audio_gain_count=0;chorus_error_total=chorus_count=0
+            epoch_checkpoint=save(epoch+1,0)
+            model.eval();vtotal=vcount=vtoken=vplan=vconfiguration=0
+            audio_gain_total=audio_gain_count=0;chorus_error_total=chorus_count=0
             diversity_profiles=[];diversity_seen=set()
             validation_loader=loader(val_data,epoch,False)
             with torch.inference_mode():
                 for index,batch in enumerate(validation_loader):
                     report.control()
                     target=batch.pop('target').cuda(non_blocking=True)
+                    previous_padding=batch.pop('previous_padding',target.eq(0)).cuda(non_blocking=True)
+                    batch.pop('target_prefix',None)
                     batch.pop('quality_weights',None)
                     plan_targets={k:batch.pop(k).cuda(non_blocking=True) for k in ('plan_target','rhythm_target','plan_valid','forbidden_tokens')}
                     if 'hand_flow_weights' in batch:
                         plan_targets['hand_flow_weights']=batch.pop('hand_flow_weights').cuda(non_blocking=True)
                     batch={k:({n:t.cuda(non_blocking=True) for n,t in v.items()} if isinstance(v,dict) else v.cuda(non_blocking=True)) for k,v in batch.items()}
                     with torch.autocast('cuda',dtype=dtype,enabled=use_amp):
-                        predictions=forward(**batch,previous_padding=target.eq(0))
+                        predictions=forward(**batch,previous_padding=previous_padding)
                         if contextual:
                             plan_targets['section_roles']=batch['section_roles']
                             plan_targets['objective_version']=effective_objective
                             if uses_audio_objective(effective_objective):plan_targets['bar_audio']=batch['bar_audio']
-                        loss,_=musical_loss(predictions,target,**plan_targets)
+                        loss,validation_parts=musical_loss(predictions,target,**plan_targets)
                         if contextual:
                             from context_training_loss import semantic_role_delta_error
                             role_error,role_count=semantic_role_delta_error(predictions['plan'],plan_targets['plan_target'],
@@ -417,20 +548,50 @@ def train(config,cache,output,report,benchmark=False):
                                 audio_gain_total+=float((fake_error-true_error)[valid].sum())
                                 audio_gain_count+=int(valid.sum())
                     count=int(target.ne(0).sum());vcount+=count;vtotal+=float(loss)*count
+                    vtoken+=float(validation_parts.get('token',0.))*count
+                    vplan+=float(validation_parts.get('plan',0.))*count
+                    vconfiguration+=float(validation_parts.get('configuration_tokens',0.))*count
                     report.update(stage='validation',batch=index+1,batches=len(validation_loader))
-            save(epoch+1,0)
             from context_training_loss import cross_song_plan_diversity
             diversity=cross_song_plan_diversity(diversity_profiles) if contextual else dict(ratio=None,pairs=0)
-            report.update(validation_loss=vtotal/max(vcount,1),
+            validation_loss=vtotal/max(vcount,1)
+            validation_token_loss=vtoken/max(vcount,1)
+            validation_plan_loss=vplan/max(vcount,1)
+            validation_configuration_loss=vconfiguration/max(vcount,1)
+            selection_score=(validation_token_loss+.10*validation_plan_loss
+                             +.02*validation_configuration_loss)
+            improved,best_score,bad_validation_epochs,early_stopped=validation_decision(
+                selection_score,best_score,bad_validation_epochs,patience)
+            if improved:
+                best_epoch=epoch
+                if contextual:
+                    from checkpoint_store import mark_best
+                    mark_best(output,epoch_checkpoint,best_score,epoch,'validation_token_plan_composite')
+            report.update(validation_loss=validation_loss,
+                          validation_token_loss=validation_token_loss,
+                          validation_plan_loss=validation_plan_loss,
+                          validation_configuration_loss=validation_configuration_loss,
+                          selection_score=selection_score,best_validation_loss=best_score,best_epoch=best_epoch,
+                          bad_validation_epochs=bad_validation_epochs,early_stopping_patience=patience,
                           chorus_delta_mae=(chorus_error_total/chorus_count if chorus_count else None),
                           audio_alignment_gain=(audio_gain_total/audio_gain_count if audio_gain_count else None),
                           cross_song_diversity_ratio=diversity['ratio'],cross_song_diversity_pairs=diversity['pairs'])
             with (output/'history.jsonl').open('a',encoding='utf-8') as log:
-                log.write(json.dumps(dict(epoch=epoch,train_loss=total/max(tokens_total,1),validation_loss=vtotal/max(vcount,1),
+                log.write(json.dumps(dict(epoch=epoch,train_loss=total/max(tokens_total,1),
+                    validation_loss=validation_loss,validation_token_loss=validation_token_loss,
+                    validation_plan_loss=validation_plan_loss,
+                    validation_configuration_loss=validation_configuration_loss,
+                    selection_score=selection_score,best_validation_loss=best_score,best_epoch=best_epoch,
+                    bad_validation_epochs=bad_validation_epochs,early_stopped=early_stopped,
                     chorus_delta_mae=(chorus_error_total/chorus_count if chorus_count else None),
                     audio_alignment_gain=(audio_gain_total/audio_gain_count if audio_gain_count else None),
                     cross_song_diversity_ratio=diversity['ratio'],cross_song_diversity_pairs=diversity['pairs']))+'\n')
             next_batch=0
+            if early_stopped:
+                report.update(state='running',stage='early_stopping',message=(
+                    f'验证指标连续 {patience} 轮未改善；保留第 {best_epoch} 轮最佳检查点'),updates=updates)
+                print(f'early stopping after {patience} stale validation epochs; best epoch {best_epoch}',flush=True)
+                break
     except StopJob:
         # Controls are checked only at optimizer boundaries: no partial gradients lost.
         save(epoch,next_batch)
@@ -443,8 +604,15 @@ def main():
     try:
         if job['mode'] in ('cache','both'):
             from train_syntax_v3 import build_cache
+            architecture=str(job['config'].get('architecture',''))
+            mert=architecture.startswith('mct-context-event-transformer-0.6')
+            multiscale=architecture.startswith(('mct-context-event-transformer-0.4.3',
+                                                'mct-context-event-transformer-0.6'))
             build_cache(Path(job['config']['source']),Path(job['cache']),max_tokens=job['config']['max_tokens'],
-                        window_seconds=job['config']['window_seconds'],progress=lambda d:report.update(**d),control=report.control)
+                        window_seconds=job['config']['window_seconds'],multiscale_audio=multiscale,
+                        mert_audio=mert,mert_device=job['config'].get('mert_device','auto'),
+                        mert_model=job['config'].get('mert_model'),
+                        progress=lambda d:report.update(**d),control=report.control)
         if job['mode'] in ('train','both','benchmark'):
             train(job['config'],Path(job['cache']),output,report,job['mode']=='benchmark')
         report.update(state='completed',stage='completed')

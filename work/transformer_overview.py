@@ -1,6 +1,7 @@
-"""V4-only UI metadata. Never fill missing fields with legacy model statistics."""
+"""V5 UI metadata. Never fill missing fields with legacy model statistics."""
 import json
 from checkpoint_store import records
+from core_version import CORE_VERSION
 TRANSFORMER_SCHEMA='mct-context-event-transformer-0.4.3-multiscale'
 LEGACY_TRANSFORMER_SCHEMA='mct-context-event-transformer-0.4.1-semantic'
 
@@ -27,6 +28,6 @@ def overview(base):
     model.update(parameters=metadata.get('parameters'),
                  precision='BF16 / FP16 AMP',profile='真实歌曲结构监督 · 尚未验收生成' if record else '0.4.3 尚无训练权重',
                  checkpoint=record.get('path',''),
-                 generation_note='V4 Transformer 已与官谱连续配置规划器联合接入 Audio / Fit；逐谱严格验收，不再自由字符续写。')
+                 generation_note=f'{CORE_VERSION} Transformer 已与官谱连续配置规划器联合接入 Audio / Fit；逐谱严格验收，不再自由字符续写。')
     return dict(model=model,data=dict(splits=dict(train=progress.get('train_samples'),
                                                  validation=progress.get('validation_samples'))))

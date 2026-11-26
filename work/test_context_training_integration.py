@@ -12,7 +12,7 @@ from checkpoint_store import latest
 from context_objective_version import OBJECTIVE_VERSION, ROLE_OBJECTIVE_VERSION
 
 class TinyDataset:
-    def __init__(self,*args):self.records=[dict(audio_sha256='fixture-song')]
+    def __init__(self,cache,split,*args):self.split=split;self.records=[dict(audio_sha256='fixture-song')]
     def __len__(self):return 1
     def sample_weights(self):return [1.]
     def prepare_hand_flow(self):
@@ -23,7 +23,8 @@ class TinyDataset:
                     bar_audio=np.ones((3,80),np.float32),plan_target=np.ones((3,12),np.float32),
                     rhythm_target=np.full((3,16),1/16,np.float32),plan_valid=np.ones(3,np.bool_),
                     section_roles=np.array([9,10,10],np.int64),
-                    chart_type=1,prior_phrase=[3,4],reference_phrase=[5,6])
+                    chart_type=1,prior_phrase=[3,4],reference_phrase=[5,6],
+                    target_prefix=1 if self.split=='train' else 0)
         if getattr(self,'hand_flow',False):
             item.update(hand_flow_positions=[1],hand_flow_boundary=[2])
         return item
@@ -47,6 +48,10 @@ class TrainTests(unittest.TestCase):
                 self.assertEqual(progress['objective_version'],OBJECTIVE_VERSION)
                 self.assertIn('phrase_articulation',progress['loss_parts'])
                 self.assertGreater(progress['loss_parts']['hand_geometry'],0)
+                self.assertIn('validation_token_loss',progress)
+                best=json.loads((first/'best.json').read_text(encoding='utf-8'))
+                self.assertEqual(Path(best['checkpoint']),latest(first))
+                self.assertEqual(best['best_epoch'],1)
                 self.assertFalse(saved['generation_validated'])
                 self.assertEqual(saved['next_epoch'],2)
                 self.assertFalse((first/'ready.json').exists())

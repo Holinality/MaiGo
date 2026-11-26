@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from chart_preview import PreviewRegistry, byte_range, preview_document
+from chart_preview import PreviewRegistry, byte_range, open_miacode, preview_document
 
 
 class PreviewTests(unittest.TestCase):
@@ -33,6 +33,7 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(doc['events'][0]['notes'][0]['duration'], .5)
                 self.assertEqual(doc['events'][1]['notes'][0]['routes'][0]['wait'], .5)
                 self.assertEqual(doc['events'][1]['notes'][0]['routes'][0]['duration'], .5)
+                self.assertEqual(doc['maidata'], chart.read_text(encoding='utf-8'))
                 self.assertEqual(doc, {**preview_document(chart, 5), 'background': True})
 
     def test_audio_seek_ranges(self):
@@ -43,3 +44,16 @@ class PreviewTests(unittest.TestCase):
         for bad in ('bytes=100-','bytes=9-8','bytes=-0','bytes=0-9,11-13'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 byte_range(bad, 100)
+
+    def test_miacode_receives_verified_chart_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chart = root / 'maidata.txt'
+            exe = root / 'MiaCode.exe'
+            chart.write_text('&inote_5=(120){4}1,E\n', encoding='utf-8')
+            exe.write_bytes(b'fixture')
+            with patch('generation_permits.verify_publication', return_value=True), \
+                 patch('external_tools.find_miacode', return_value=exe), \
+                 patch('chart_preview.subprocess.Popen') as process:
+                open_miacode(chart, root)
+            process.assert_called_once_with([str(exe), str(chart.resolve())], cwd=exe.parent)

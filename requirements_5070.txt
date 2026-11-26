@@ -1,0 +1,2 @@
+# The 5070 runtime uses the same complete V5 0.6 dependency lock.
+-r requirements.txt

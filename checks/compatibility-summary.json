@@ -1,12 +1,12 @@
 {
-  "date": "2026-10-28",
-  "status": "private-release-candidate",
-  "model": "V4 configuration planner baseline",
+  "date": "2026-11-26",
+  "status": "private-local-release-candidate",
+  "model": "V5 0.6 MERT dual-stream Transformer with human-calibrated scoring",
   "parameters": 142705,
   "only_included_checkpoint": "models/baseline/planner.pt",
   "unit_tests": {
     "passed": true,
-    "count": 191
+    "count": 331
   },
   "actual_host": {
     "passed": true,
@@ -37,7 +37,10 @@
       "baseline-checkpoint-load",
       "independent-checker-400ms",
       "audio-decode-and-80d-features",
-      "qt-qml-native-runtime"
+      "qt-qml-native-runtime",
+      "mert-real-weight-and-chart-bar-alignment",
+      "mert-training-and-resume",
+      "human-calibrated-score-and-generation-gate"
     ],
     "qt": "6.11.2",
     "pyside": "6.11.2",
@@ -130,22 +133,18 @@
       "policy": "MaiMuriDX strict: zero static/dynamic findings; not a guarantee of playability"
     }
   },
-  "ci_workflow_executed": true,
+  "ci_workflow_executed": false,
   "limitations": [
     "One real host GPU only; policy cases are not GPU hardware tests",
     "Full-song run used supplied section labels",
     "Inference library contains reference chart fragments, no training audio features"
   ],
   "clean_windows_cpu_ci": {
-    "passed": true,
-    "tests": 191,
-    "skipped": 3,
-    "head_sha": "305130990f0816a9d5ac5d6376a697fc5e10999f",
-    "url": "https://github.com/Holinality/MCT/actions/runs/40618723784"
+    "status": "pending_post_push_workflow"
   },
   "layout_revision_checks": {
     "passed": true,
-    "unit_tests": 191,
+    "unit_tests": 331,
     "skipped": 0,
     "markdown_local_links": 36,
     "powershell_syntax": true,

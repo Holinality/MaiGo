@@ -4,13 +4,22 @@ References are optional context, never copied into output. Previous phrases
 must precede the target; validation references must come from training songs.
 Existing V3 checkpoints and the default GUI pipeline are not silently changed.
 """
+from dataclasses import dataclass
 import torch
 from torch import nn
+from model_v2 import ModelConfig
 from musical_model import MusicalChartTransformer
 from chart_schema_v3 import BOS, VOCAB_SIZE
 
+
+@dataclass
+class MERTModelConfig(ModelConfig):
+    mert_features: int = 1024
+    mert_rate: int = 75
+
 class ContextChartTransformer(MusicalChartTransformer):
     architecture = 'mct-context-event-transformer-0.4.1-semantic'
+    release_version = '0.4.1'
 
     def __init__(self, config, learning_profile='audio-context-v1',audio_padding_policy='batch-padded-v1',plan_context_policy='reference-plan-v1'):
         super().__init__(config)
@@ -138,8 +147,151 @@ class ContextChartTransformer043(ContextChartTransformer):
     32 ordered quarter-bar features; 0.4.1 weights cannot be loaded silently.
     """
     architecture = 'mct-context-event-transformer-0.4.3-multiscale'
+    release_version = '0.4.3'
 
     def __init__(self, config,learning_profile='audio-context-v1',audio_padding_policy='batch-padded-v1',plan_context_policy='reference-plan-v1'):
         super().__init__(config,learning_profile,audio_padding_policy,plan_context_policy)
         from musical_structure import MULTISCALE_AUDIO_WIDTH
         self.bar_project=nn.Linear(MULTISCALE_AUDIO_WIDTH,config.d_model)
+
+
+class ContextChartTransformer060(ContextChartTransformer043):
+    """Dual-stream native + MERT model with aligned semantic memory."""
+    architecture = 'mct-context-event-transformer-0.6.0-mert'
+    release_version = '0.6.0'
+
+    def __init__(self, config, learning_profile='audio-context-v1',
+                 audio_padding_policy='batch-padded-v1',
+                 plan_context_policy='reference-plan-v1'):
+        if not isinstance(config, MERTModelConfig):
+            raise ValueError('0.6 MERT architecture requires MERTModelConfig')
+        from mert_audio import FEATURE_RATE, HIDDEN_SIZE
+        if config.mert_features != HIDDEN_SIZE or config.mert_rate != int(FEATURE_RATE):
+            raise ValueError('0.6 MERT architecture requires 1024 features at 75 Hz')
+        super().__init__(config, learning_profile, audio_padding_policy, plan_context_policy)
+        d = config.d_model
+        self.mert_frontend = nn.Sequential(
+            nn.Conv1d(config.mert_features, d, 5, stride=2, padding=2),
+            nn.GELU(),
+            nn.GroupNorm(8, d),
+        )
+        mert_layer = nn.TransformerEncoderLayer(
+            d, config.nhead, config.dim_ff, config.dropout, batch_first=True,
+            norm_first=True, activation='gelu')
+        self.mert_encoder = nn.TransformerEncoder(mert_layer, 2, norm=nn.LayerNorm(d))
+        self.mert_global_project = nn.Linear(config.mert_features, d)
+        global_layer = nn.TransformerEncoderLayer(
+            d, config.nhead, config.dim_ff, config.dropout, batch_first=True,
+            norm_first=True, activation='gelu')
+        self.mert_global_encoder = nn.TransformerEncoder(global_layer, 1, norm=nn.LayerNorm(d))
+        self.mert_bar_project = nn.Sequential(
+            nn.LayerNorm(config.mert_features),
+            nn.Linear(config.mert_features, d),
+            nn.GELU(),
+            nn.LayerNorm(d),
+        )
+        bar_layer = nn.TransformerEncoderLayer(
+            d, config.nhead, config.dim_ff, config.dropout, batch_first=True,
+            norm_first=True, activation='gelu')
+        self.mert_bar_encoder = nn.TransformerEncoder(
+            bar_layer, 1, norm=nn.LayerNorm(d))
+        self.mert_plan_probe = nn.Linear(d, 12)
+        self.mert_rhythm_probe = nn.Linear(d, 16)
+        self.mert_local_plan_gate = nn.Parameter(torch.zeros(1))
+        self.phrase_plan_embedding = nn.Embedding(8, 12)
+        self.phrase_rhythm_embedding = nn.Embedding(8, 16)
+        nn.init.zeros_(self.phrase_plan_embedding.weight)
+        nn.init.zeros_(self.phrase_rhythm_embedding.weight)
+        self.mert_plan_bias = nn.Linear(d, 12)
+        self.mert_rhythm_bias = nn.Linear(d, 16)
+        nn.init.zeros_(self.mert_plan_bias.weight)
+        nn.init.zeros_(self.mert_plan_bias.bias)
+        nn.init.zeros_(self.mert_rhythm_bias.weight)
+        nn.init.zeros_(self.mert_rhythm_bias.bias)
+
+    @staticmethod
+    def _lengths(lengths, stride=1):
+        return (lengths + stride - 1) // stride
+
+    def encode_context(self, audio, audio_lengths, global_audio, metadata, bar_audio,
+                       bar_lengths, chart_type, prior_phrase, reference_phrase, section_roles,
+                       mert_audio=None, mert_lengths=None, global_mert=None,
+                       global_mert_lengths=None, mert_bar=None,
+                       mert_bar_lengths=None, return_mert_probe=False,
+                       **kwargs):
+        memory, padding, plan, rhythm = super().encode_context(
+            audio, audio_lengths, global_audio, metadata, bar_audio, bar_lengths,
+            chart_type, prior_phrase, reference_phrase, section_roles, **kwargs)
+        if mert_audio is None or mert_lengths is None:
+            raise ValueError('0.6 MERT model requires local MERT features')
+        mert_audio = mert_audio.float()
+        if mert_audio.ndim != 3 or mert_audio.shape[2] != self.config.mert_features:
+            raise ValueError('Local MERT tensor shape mismatch')
+        projected = self.mert_frontend(mert_audio.transpose(1, 2)).transpose(1, 2)
+        local_lengths = self._lengths(mert_lengths.long(), 2).clamp(max=projected.size(1))
+        positions = torch.arange(projected.size(1), device=projected.device).unsqueeze(0)
+        local_padding = positions >= local_lengths[:, None]
+        local = self.mert_encoder(
+            self.audio_pos(projected), src_key_padding_mask=local_padding)
+        if global_mert is None:
+            global_mert = mert_audio
+            global_mert_lengths = mert_lengths
+        global_mert = global_mert.float()
+        global_values = self.mert_global_project(global_mert)
+        global_positions = torch.arange(
+            global_values.size(1), device=global_values.device).unsqueeze(0)
+        global_lengths = global_mert_lengths.long().clamp(max=global_values.size(1))
+        global_padding = global_positions >= global_lengths[:, None]
+        global_values = self.mert_global_encoder(
+            self.audio_pos(global_values), src_key_padding_mask=global_padding)
+        summary = global_values.masked_fill(
+            global_padding[:, :, None], 0).sum(1) / global_lengths[:, None].clamp_min(1)
+        if mert_bar is None or mert_bar_lengths is None:
+            raise ValueError('0.6 MERT model requires chart-bar-aligned MERT features')
+        if mert_bar.ndim != 3 or mert_bar.shape[2] != self.config.mert_features:
+            raise ValueError('Chart-bar MERT tensor shape mismatch')
+        if mert_bar.shape[1] != plan.shape[1]:
+            raise ValueError('Chart-bar MERT features must align one-to-one with plan bars')
+        mert_bar_lengths = mert_bar_lengths.long().clamp(max=mert_bar.size(1))
+        bar_positions = torch.arange(
+            mert_bar.size(1), device=mert_bar.device).unsqueeze(0)
+        bar_padding = bar_positions >= mert_bar_lengths[:, None]
+        aligned_bars = self.mert_bar_project(mert_bar.float())
+        aligned_bars = self.mert_bar_encoder(
+            self.audio_pos(aligned_bars), src_key_padding_mask=bar_padding)
+        mert_plan_local = self.mert_plan_probe(aligned_bars)
+        mert_rhythm_local = self.mert_rhythm_probe(aligned_bars)
+        local_gate = torch.tanh(self.mert_local_plan_gate).to(plan.dtype)
+        plan = plan + local_gate * mert_plan_local.to(plan.dtype)
+        rhythm = rhythm + local_gate * mert_rhythm_local.to(rhythm.dtype)
+        global_plan_bias = self.mert_plan_bias(summary).to(plan.dtype)[:, None, :]
+        global_rhythm_bias = self.mert_rhythm_bias(summary).to(rhythm.dtype)[:, None, :]
+        phrase_phase = torch.arange(
+            plan.size(1), device=plan.device, dtype=torch.long) % 8
+        plan = plan + self.phrase_plan_embedding(phrase_phase).to(plan.dtype)[None]
+        rhythm = rhythm + self.phrase_rhythm_embedding(phrase_phase).to(rhythm.dtype)[None]
+        plan = plan + global_plan_bias
+        rhythm = rhythm + global_rhythm_bias
+        memory = torch.cat((memory, local, global_values, aligned_bars), dim=1)
+        padding = torch.cat(
+            (padding, local_padding, global_padding, bar_padding), dim=1)
+        if return_mert_probe:
+            return (memory, padding, plan, rhythm,
+                    mert_plan_local + global_plan_bias,
+                    mert_rhythm_local + global_rhythm_bias)
+        return memory, padding, plan, rhythm
+
+    def forward(self, audio, audio_lengths, global_audio, metadata, previous,
+                bar_audio, bar_lengths, chart_type, prior_phrase, reference_phrase,
+                section_roles, mert_audio, mert_lengths, global_mert,
+                global_mert_lengths, mert_bar, mert_bar_lengths,
+                previous_padding=None, **kwargs):
+        memory, padding, plan, rhythm, mert_plan, mert_rhythm = self.encode_context(
+            audio, audio_lengths, global_audio, metadata, bar_audio, bar_lengths,
+            chart_type, prior_phrase, reference_phrase, section_roles,
+            mert_audio=mert_audio, mert_lengths=mert_lengths, global_mert=global_mert,
+            global_mert_lengths=global_mert_lengths, mert_bar=mert_bar,
+            mert_bar_lengths=mert_bar_lengths, return_mert_probe=True, **kwargs)
+        return dict(**self.decode_events(memory, padding, previous, previous_padding),
+                    plan=plan, rhythm=rhythm, mert_plan=mert_plan,
+                    mert_rhythm=mert_rhythm)

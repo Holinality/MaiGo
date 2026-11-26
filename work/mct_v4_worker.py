@@ -55,10 +55,14 @@ def main():
                 if operation in ('transformer-both','transformer-upgrade'):
                     from train_syntax_v3 import build_cache
                     cache=Path(config['cache'])
-                    from context_transformer_v4 import ContextChartTransformer043
-                    multiscale=config.get('architecture')==ContextChartTransformer043.architecture
-                    report.update(stage='cache',message='正在创建多尺度语义训练缓存' if multiscale else '正在创建旧版语义训练缓存')
+                    from context_transformer_v4 import ContextChartTransformer043,ContextChartTransformer060
+                    multiscale=config.get('architecture') in (ContextChartTransformer043.architecture,
+                                                             ContextChartTransformer060.architecture)
+                    mert=config.get('architecture')==ContextChartTransformer060.architecture
+                    report.update(stage='cache',message='正在创建 MERT + 原生频谱双流缓存' if mert else
+                                  '正在创建多尺度语义训练缓存' if multiscale else '正在创建旧版语义训练缓存')
                     if operation=='transformer-upgrade':
+                        if mert:raise ValueError('0.6 MERT 必须重新切片，不能升级旧小节缓存')
                         from upgrade_multiscale_cache import upgrade
                         report.update(stage='cache-upgrade',message='复用旧音频特征，重建多尺度小节摘要')
                         upgrade(config['upgrade_from'],cache,
@@ -66,11 +70,14 @@ def main():
                     else:
                         build_cache(Path(config['source']),cache,max_tokens=config['max_tokens'],
                                     window_seconds=config['window_seconds'],semantic_structure=True,
-                                    multiscale_audio=multiscale,
+                                    multiscale_audio=multiscale,mert_audio=mert,
+                                    mert_device=config.get('mert_device','auto'),mert_model=config.get('mert_model'),
                                     progress=lambda values:report.update(**values),control=report.control)
                     from mct_v4_dashboard import semantic_cache_state
                     from musical_structure import MULTISCALE_AUDIO_SCHEMA
-                    state=semantic_cache_state(cache,config['source'],MULTISCALE_AUDIO_SCHEMA if multiscale else 'bar-mean80-v1')
+                    state=semantic_cache_state(cache,config['source'],
+                                               MULTISCALE_AUDIO_SCHEMA if multiscale else 'bar-mean80-v1',
+                                               require_mert=mert)
                     if not state['semantic_cache_ready']:
                         raise ValueError('新缓存完成后校验失败：'+state['cache_reason'])
                     from mct_v4_dashboard import SETTINGS,read

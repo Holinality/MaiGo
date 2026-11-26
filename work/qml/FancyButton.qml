@@ -24,8 +24,8 @@ Button {
     background: Rectangle {
         radius: 12
         border.width: 1
-        border.color: !control.enabled ? "#e2e5ee" : control.primary ? "#9cc7eb" : control.danger ? "#f4c6d5" : "#dce1ef"
-        color: !control.enabled ? "#eef0f6" : control.primary ? (control.hovered ? "#5d9bda" : "#6faae4")
+        border.color: !control.enabled ? "#e2e5ee" : control.primary ? "#eea9c7" : control.danger ? "#f4c6d5" : "#dce1ef"
+        color: !control.enabled ? "#eef0f6" : control.primary ? (control.hovered ? "#f174ad" : "#f58bb9")
                                : control.danger ? (control.hovered ? "#ffeaf1" : "#fff4f7")
                                                 : (control.hovered ? "#e9ecf8" : "#f5f6fc")
     }

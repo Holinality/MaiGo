@@ -8,7 +8,7 @@ ApplicationWindow {
     width: 1440; height: 900
     minimumWidth: 1080; minimumHeight: 700
     visible: true
-    title: st.release_name || "Mai Go!!!!! v0.5.1"
+    title: st.release_name || "Mai Go!!!!! v0.6.0"
     color: "#f5f7ff"
     property int page: 0
     property bool formLoaded: false
@@ -20,19 +20,20 @@ ApplicationWindow {
     property var sys: backend.system || ({})
     property var gpu: sys.gpu || ({})
     property var host: sys.system || ({})
-    property var modelInfo: (v4.overview||{}).model || ({})
-    property var dataInfo: (v4.overview||{}).data || ({})
+    property var modelInfo: (v5.overview||{}).model || ({})
+    property var dataInfo: (v5.overview||{}).data || ({})
     property var v3: st.v3 || ({})
-    property var v4: st.v4 || ({})
+    property var v5: st.v5 || st.v4 || ({})
     property string generationCheckpoint: ""
-    property string currentTrainingLog: v4.log || (v4.progress && Object.keys(v4.progress).length ? JSON.stringify(v4.progress,null,2) : v3.log || "尚无日志。")
+    property string currentTrainingLog: v5.log || (v5.progress && Object.keys(v5.progress).length ? JSON.stringify(v5.progress,null,2) : v3.log || "尚无日志。")
     property bool showLegacyTraining: false
     property var progress: v3.progress || ({})
     property var config: v3.config || ({})
     property var generation: st.generation || ({})
+    property var tools: st.tools || ({})
     property bool stopArmed: false
     property bool legacyBusy: !!generation.active || ((st.training || {}).state === "running") || ((st.training || {}).state === "paused")
-    property bool startAvailable: backend.connected && !backend.actionPending && !v3.active && !v4.active && !legacyBusy
+    property bool startAvailable: backend.connected && !backend.actionPending && !v3.active && !v5.active && !legacyBusy
     property bool cacheReady: !!(v3.cache && v3.cache.complete && v3.cache.semantic_structure === "allin1-1.1.0-harmonix-fold0-mct-torch-na")
     property bool checkpointReady: !!v3.checkpoint
 
@@ -97,10 +98,23 @@ ApplicationWindow {
         const choices=["目标游戏版本 · 实验 · 不指定"].concat(st.game_versions||[])
         if (JSON.stringify(choices)!==JSON.stringify(gameVersionOptions)) gameVersionOptions=choices
     }
+    property string generationEngine: ""
+    readonly property var engineOptions: {
+        return (v5.generation_engines || []).filter(entry =>
+            entry && (entry.kind === "v5" || entry.kind === "v5-transformer"))
+    }
+    function syncGenerationEngine() {
+        let index = engineOptions.findIndex(entry => entry.kind === generationEngine)
+        if (index < 0) {
+            generationEngine = engineOptions.length ? engineOptions[0].kind : ""
+            index = engineOptions.length ? 0 : -1
+        }
+        checkpointBox.currentIndex = index
+    }
     function generationValues() {
-        const engine=(checkpointBox.currentIndex+1)===0?"v4-transformer":(checkpointBox.currentIndex+1)===1?"v4":"v3"
-        const values={engine:engine,mode:modeBox.currentIndex===0?"audio":"fit",audio:audioField.text,source:chartField.text,output:outputField.text,sections:sectionsField.text,difficulty:difficultyBox.currentIndex+2,level:Number(levelField.text),bpm:bpmField.text,offset:offsetField.text,chart_type:chartTypeBox.currentIndex===0?"dx":"standard",checkpoint:engine==="v4-transformer"?root.generationCheckpoint:"latest"}
-        if (engine==="v4" || engine==="v4-transformer") {
+        const engine=generationEngine
+        const values={engine:engine,mode:modeBox.currentIndex===0?"audio":"fit",audio:audioField.text,source:chartField.text,output:outputField.text,sections:sectionsField.text,difficulty:difficultyBox.currentIndex+2,level:Number(levelField.text),bpm:bpmField.text,offset:offsetField.text,chart_type:chartTypeBox.currentIndex===0?"dx":"standard",checkpoint:engine==="v5-transformer"?root.generationCheckpoint:null}
+        if (engine==="v5" || engine==="v5-transformer") {
             values.planning_mode=["accent-first","joint","when-what-where","song-workload","locked-when"][Math.max(0,planningBox.currentIndex)]
             values.seed=seedField.text.trim() || null
             if (gameVersionBox.currentIndex>0) values.game_version=gameVersionBox.currentIndex-1
@@ -116,10 +130,25 @@ ApplicationWindow {
         anchors.fill: parent
         gradient: Gradient {
             orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: "#dceefa" }
-            GradientStop { position: 0.53; color: "#edf4ff" }
-            GradientStop { position: 1.0; color: "#e9e8f8" }
+            GradientStop { position: 0.0; color: "#e7f4ff" }
+            GradientStop { position: 0.45; color: "#f7f5ff" }
+            GradientStop { position: 1.0; color: "#fff0f7" }
         }
+    }
+
+    Image {
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: 76
+        anchors.rightMargin: -42
+        width: Math.min(560, parent.width * .45)
+        height: width * 2160 / 1800
+        source: "../assets/anon-logo-source.webp"
+        fillMode: Image.PreserveAspectFit
+        opacity: .24
+        smooth: true
+        enabled: false
+        z: 0
     }
 
     RowLayout {
@@ -130,8 +159,8 @@ ApplicationWindow {
             id: sidebar
             Layout.preferredWidth: 248
             Layout.fillHeight: true
-            color: "#3deaf4ff"
-            border.width: 1; border.color: "#8ffffffF"
+            color: "#46fff7fc"
+            border.width: 1; border.color: "#a6ffcfe1"
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 15
@@ -156,7 +185,7 @@ ApplicationWindow {
                             color: "#a6ffffff"
                             border.width: 1
                             border.color: "#c9ffffff"
-                            Image { anchors.fill: parent; anchors.margins: 6; source: "../assets/mct-logo.svg"; fillMode: Image.PreserveAspectFit }
+                            Image { anchors.fill: parent; anchors.margins: 6; source: "../assets/mct-logo.png"; fillMode: Image.PreserveAspectFit }
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -167,7 +196,7 @@ ApplicationWindow {
                                 Text { Layout.fillWidth:true; text: st.app_name || "Mai Go!!!!!"; color: "#28567b"; font.family: "Segoe UI Variable Display"; font.pixelSize: 19; font.weight: Font.Bold; elide:Text.ElideRight }
                                 Item { Layout.fillWidth: true }
                             }
-                            Text { Layout.fillWidth:true; text: "v"+(root.v4.version||"0.5.1"); color: "#4e88ba"; font.family: "Segoe UI"; font.pixelSize: 10; elide: Text.ElideRight }
+                            Text { Layout.fillWidth:true; text: "V5 · v"+(root.v5.version||"0.6.0"); color: "#a74f78"; font.family: "Segoe UI"; font.pixelSize: 10; elide: Text.ElideRight }
                         }
                     }
                 }
@@ -177,13 +206,13 @@ ApplicationWindow {
                     delegate: Rectangle {
                         required property int index; required property string modelData
                         Layout.fillWidth: true; implicitHeight: 44; radius: 13
-                        color: root.page===index ? "#bce2f6ff" : navHover.hovered ? "#76ffffff" : "transparent"
-                        border.width: root.page===index ? 1 : 0; border.color: "#b9b8d8ef"
+                        color: root.page===index ? "#ffe2efff" : navHover.hovered ? "#76ffffff" : "transparent"
+                        border.width: root.page===index ? 1 : 0; border.color: "#e8a8c4"
                         scale: navMouse.pressed ? .975 : 1
                         Behavior on color { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
                         Behavior on scale { SpringAnimation { spring: 5; damping: .34 } }
                         Row { anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: 14; spacing: 12
-                            Rectangle { width: 8; height: 8; radius: 4; color: root.page===index ? "#67a5df" : "#adb4c8" }
+                            Rectangle { width: 8; height: 8; radius: 4; color: root.page===index ? "#f183b2" : "#adb4c8" }
                             Text { text: modelData; color: root.page===index ? "#424a66" : "#69738a"; font.family: "Microsoft YaHei UI"; font.pixelSize: 13 }
                         }
                         HoverHandler { id: navHover }
@@ -246,13 +275,13 @@ ApplicationWindow {
                                         ColumnLayout { spacing: 7
                                             Text { text: "MCT / TRAINING WORKSPACE"; color: "#6d9fd5"; font.family: "Segoe UI"; font.pixelSize: 10; font.letterSpacing: 2 }
                                             Text { text: root.title; color: "#30364c"; font.family: "Segoe UI"; font.pixelSize: 24; font.weight: Font.Bold }
-                                            Text { text: "V4 上下文 Transformer · 标准 / DX · 定数与配置衔接学习"; color: "#46566b"; font.family: "Microsoft YaHei UI"; font.pixelSize: 12 }
+                                            Text { text: "V5 上下文 Transformer · 标准 / DX · 定数与配置衔接学习"; color: "#46566b"; font.family: "Microsoft YaHei UI"; font.pixelSize: 12 }
                                         }
                                         Item { Layout.fillWidth: true }
                                         Row { spacing: 8
                                             Pill { text: "Preview"; textColor: "#588bc5"; fillColor: "#bceaf5ff" }
                                             Pill { text: root.n(modelInfo.parameters/1000000, 2) + "M Transformer" }
-                                            Pill { text: "V4 · 实验训练"; fillColor: "#d9f2f4fb" }
+                                            Pill { text: "V5 · 实验训练"; fillColor: "#d9f2f4fb" }
                                         }
                                     }
                                 }
@@ -305,10 +334,10 @@ ApplicationWindow {
                                     }
                                     GlassCard { Layout.fillWidth: true; Layout.preferredWidth: .78; implicitHeight: 335
                                         ColumnLayout { anchors.fill: parent; anchors.margins: 20; spacing: 12
-                                            RowLayout { Layout.fillWidth:true; Text{text:"模型与状态";color:"#343a50";font.family:"Microsoft YaHei UI";font.pixelSize:15;font.weight:Font.DemiBold} Item{Layout.fillWidth:true} Pill{text:"V4"} }
+                                            RowLayout { Layout.fillWidth:true; Text{text:"模型与状态";color:"#343a50";font.family:"Microsoft YaHei UI";font.pixelSize:15;font.weight:Font.DemiBold} Item{Layout.fillWidth:true} Pill{text:"V5"} }
                                             InfoTile { Layout.fillWidth:true; label:"模型名称"; value:modelInfo.name||"—" }
                                             InfoTile { Layout.fillWidth:true; label:"基线检查点"; value:modelInfo.checkpoint||"尚无训练检查点" }
-                                            InfoTile { Layout.fillWidth:true; label:"生成链路"; value:modelInfo.generation_note||"等待 V4 信息" }
+                                            InfoTile { Layout.fillWidth:true; label:"生成链路"; value:modelInfo.generation_note||"等待 V5 信息" }
                                         }
                                     }
                                 }
@@ -323,7 +352,7 @@ ApplicationWindow {
                             ScrollBar.vertical: SoftScrollBar {}
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                             ColumnLayout { width:trainingScroll.availableWidth;spacing:14
-                                V4TrainingPanel {Layout.fillWidth:true;controller:backend;status:root.v4;otherBusy:!!root.v3.active||!!root.legacyBusy||!backend.connected||!!backend.actionPending;defaultSource:root.config.source||"";defaultCache:root.config.cache||""}
+                                V4TrainingPanel {Layout.fillWidth:true;controller:backend;status:root.v5;otherBusy:!!root.v3.active||!!root.legacyBusy||!backend.connected||!!backend.actionPending;defaultSource:root.config.source||"";defaultCache:root.config.cache||""}
                                 FancyButton {visible:false;text:root.showLegacyTraining?"收起旧 V3 对照训练":"展开旧 V3 对照训练";onClicked:root.showLegacyTraining=!root.showLegacyTraining}
                                 RowLayout {Layout.fillWidth:true;visible:root.showLegacyTraining;Text{text:"旧 V3 对照训练";color:"#30364c";font.family:"Microsoft YaHei UI";font.pixelSize:19;font.weight:Font.Bold} Item{Layout.fillWidth:true} Pill{text:v3.active?"运行中":(progress.state||"未运行");textColor:v3.active?"#459676":"#887d91"} }
                                 RowLayout {Layout.fillWidth:true;spacing:14;visible:root.showLegacyTraining
@@ -492,23 +521,41 @@ ApplicationWindow {
                                     FancyButton { objectName:"openChartPreview"; text:"MiaView 实时预览"; primary:true
                                         enabled: backend.connected && !backend.actionPending && !!generation.output_ready && (generation.result || ({})).playability === "passed"
                                         disabledReason:"谱面验收并导出后可预览"; onClicked:backend.openChartPreview() }
-                                    FancyButton { text:"在 MiaCode 打开"; enabled:backend.connected && !backend.actionPending && !!generation.output_ready && (generation.result || ({})).playability === "passed"
-                                        disabledReason:"谱面验收并导出后可打开"; onClicked:backend.openMiaCode() }
+                                    FancyButton {
+                                        text: (tools.miacode || ({})).available ? "在 MiaCode 打开" : "选择 MiaCode"
+                                        enabled: backend.connected && !backend.actionPending &&
+                                            (!(tools.miacode || ({})).available ||
+                                             (!!generation.output_ready && (generation.result || ({})).playability === "passed"))
+                                        disabledReason: !(tools.miacode || ({})).available ? "选择一次 MiaCode.exe；路径会保存" :
+                                            "谱面验收并导出后可打开"
+                                        onClicked: (tools.miacode || ({})).available ? backend.openMiaCode() : backend.configureMiaCode()
+                                    }
+                                    Text {
+                                        width: Math.min(350, generationScroll.availableWidth * .30)
+                                        wrapMode:Text.Wrap;color:"#5a667d";font.family:"Microsoft YaHei UI";font.pixelSize:10
+                                        text:"MiaView：本地 Web · " + ((tools.miaview||({})).available?"就绪":"不可用")
+                                            + "\nMiaCode：" + ((tools.miacode||({})).path||"尚未配置")
+                                    }
                                 }
                                 Text {
                                     Layout.fillWidth: true
                                     readonly property var result: generation.result || ({})
                                     visible: !!generation.output_ready && typeof result.chart_score === "number"
-                                    text: visible ? "谱面评分 " + root.n(result.chart_score, 1) + " / 100"
+                                    text: visible ? "综合谱面评分 " + root.n(result.chart_score, 1) + " / 100"
+                                        + (typeof result.chart_score_human === "number"
+                                           ? " · 拟人 " + root.n(result.chart_score_human, 1)
+                                             + " · 手顺 " + root.n(((result.chart_score_dimensions||{}).hand_ergonomics||{}).score, 1)
+                                             + " · 乐句 " + root.n(((result.chart_score_dimensions||{}).phrase_flow||{}).score, 1) : "")
                                         + (typeof result.reference_geometry_overlap === "number"
-                                           ? " · 与原谱配置重合 " + root.n(result.reference_geometry_overlap, 1) + "%" : "") : ""
+                                           ? " · 与原谱配置重合 " + root.n(result.reference_geometry_overlap, 1) + "%" : "")
+                                        + (result.section_expression_active ? " · 段落声学增强" : "") : ""
                                     font.family: "Microsoft YaHei UI"
                                     font.pixelSize: 13
                                     color: "#28567b"
                                 }
                                 Rectangle{Layout.fillWidth:true;implicitHeight:62;radius:16;color:"#b8f0f2ff";border.width:1;border.color:"#dce1f5";Text{anchors.fill:parent;anchors.margins:13;text:"本发布版只自带配置规划器基线。需先导入配置数据库；Audio 自动采音，Fit 保留原谱采音。导出经过独立规则检查，通过不等于人工手感已达标。";wrapMode:Text.Wrap;color:"#46566b";font.family:"Microsoft YaHei UI";font.pixelSize:11;verticalAlignment:Text.AlignVCenter}}
                                 RowLayout{Layout.fillWidth:true;spacing:14
-                                    GlassCard{Layout.fillWidth:true;Layout.preferredWidth:1.55;implicitHeight:(checkpointBox.currentIndex+1)===0?682:(checkpointBox.currentIndex+1)===1?612:570
+                                    GlassCard{Layout.fillWidth:true;Layout.preferredWidth:1.55;implicitHeight:root.generationEngine==="v5-transformer"?682:612
                                         ColumnLayout{anchors.fill:parent;anchors.margins:20;spacing:10
                                             RowLayout{Layout.fillWidth:true;Text{text:"输入与生成参数";color:"#343a50";font.family:"Microsoft YaHei UI";font.pixelSize:15;font.weight:Font.DemiBold} Item{Layout.fillWidth:true} Pill{text:"Audio / Fit"}}
                                             RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:audioField;objectName:"generationAudio";Layout.fillWidth:true;enabled:!generation.active;placeholderText:"音频文件 · MP3 / WAV / FLAC"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换音频";onClicked:root.pick("audio",audioField)}}
@@ -517,7 +564,13 @@ ApplicationWindow {
                                             RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:sectionsField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:"段落标注 JSON / CSV / LAB（可选；留空自动识别）"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换段落标注";onClicked:root.pick("sections",sectionsField)}}
                                             RowLayout{Layout.fillWidth:true;spacing:9
                                                 SoftCombo{id:modeBox;objectName:"generationMode";Layout.fillWidth:true;model:["Audio · 根据音频自动写谱","Fit · 保留原谱采音"];enabled:!generation.active;currentIndex:1}
-                                                SoftCombo{id:checkpointBox;Layout.fillWidth:true;model:["V4 配置规划器 · 基线"];enabled:!generation.active}
+                                                SoftCombo {
+                                                    id: checkpointBox; objectName: "generationEngine"; Layout.fillWidth:true
+                                                    model: root.engineOptions; textRole:"label"; valueRole:"kind"; enabled:!generation.active
+                                                    displayText: count ? currentText : "没有可用模型"
+                                                    onActivated: root.generationEngine=currentValue
+                                                    onModelChanged: Qt.callLater(root.syncGenerationEngine)
+                                                }
                                                 SoftCombo{id:difficultyBox;Layout.fillWidth:true;enabled:!generation.active;model:["BASIC · 绿谱","ADVANCED · 黄谱","EXPERT · 红谱","MASTER · 紫谱","Re:MASTER · 白谱"];currentIndex:3}
                                             }
                                             RowLayout{Layout.fillWidth:true;spacing:9
@@ -525,9 +578,9 @@ ApplicationWindow {
                                                 ParamField{id:bpmField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:modeBox.currentIndex===0?"留空自动分析音频":"留空使用原谱 BPM";label:"BPM · 每分钟节拍";helpText:"Audio 模式留空会分析音频节拍，手填则覆盖检测结果。Fit 必须保留原谱完整时间轴，因此手填值只作提示，不会改写变速段；不一致时自动忽略。";largeEffect:"Audio 的节拍网格更快、更密；填错会造成谱面逐渐脱离音乐。";smallEffect:"Audio 的节拍网格更慢、更疏；半速误判可手动填写双倍 BPM。"}
                                                 ParamField{id:offsetField;Layout.fillWidth:true;enabled:!generation.active;minimum:-3600;maximum:3600;placeholderText:modeBox.currentIndex===0?"留空自动检测首拍":"留空自动读取原谱";label:"乐曲偏移 · first（秒）";helpText:"第一拍相对音频开头的秒数。Audio 模式留空检测首拍；Fit 模式留空读取 &first。";largeEffect:"整张谱面相对音频向后移动。";smallEffect:"整张谱面向前移动；负值表示节拍网格早于音频零点。"}
                                             }
-                                            RowLayout{Layout.fillWidth:true;spacing:9;visible:(checkpointBox.currentIndex+1)<2
+                                            RowLayout{Layout.fillWidth:true;spacing:9
                                                 ColumnLayout{Layout.fillWidth:true;spacing:3
-                                                    Text{text:"V4 规划方式";color:"#46566b";font.pixelSize:10}
+                                                    Text{text:"V5 规划方式";color:"#46566b";font.pixelSize:10}
                                                     SoftCombo{id:planningBox;objectName:"generationPlanningMode";Layout.fillWidth:true;enabled:!generation.active;model:modeBox.currentIndex===0?["重音优先 · 默认","联合规划","三段规划 · When / What / Where","三段规划 · 全曲负荷实验","Audio · 先选并锁定采音" ]:["重音优先 · 默认","联合规划","三段规划 · When / What / Where"];currentIndex:0}
                                                 }
                                                 ColumnLayout{Layout.fillWidth:true;spacing:3
@@ -535,23 +588,23 @@ ApplicationWindow {
                                                     SoftField{id:seedField;objectName:"generationSeed";Layout.fillWidth:true;enabled:!generation.active;inputMethodHints:Qt.ImhDigitsOnly;placeholderText:"留空自动随机，范围 0–4294967295"}
                                                 }
                                             }
-                                            RowLayout {Layout.fillWidth:true;spacing:9;visible:(checkpointBox.currentIndex+1)<2
+                                            RowLayout {Layout.fillWidth:true;spacing:9
                                                 SoftCombo {id:chartTypeBox;Layout.preferredWidth:145;model:["DX · 含 Touch","标准 · 无 Touch"];enabled:!generation.active}
                                                 SoftCombo {id:gameVersionBox;objectName:"generationGameVersion";Layout.fillWidth:true
                                                     model:root.gameVersionOptions
                                                     enabled:!generation.active;currentIndex:0
                                                 }
                                             }
-                                            Text {visible:(checkpointBox.currentIndex+1)===0;text:genWeights.currentIndex<0?"训练检查点 · 明确选择，不替换旧模型":((genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0?(genWeights.model[genWeights.currentIndex].generation_permit?"当前组合已有预认证；导出仍需整谱验收":"当前组合可试运行；导出须通过整谱验收"):"当前组合不受支持，禁止启动");color:genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))<0?"#a44468":"#46566b";font.pixelSize:12}
-                                            RowLayout {Layout.fillWidth:true;visible:(checkpointBox.currentIndex+1)===0
-                                                SoftCombo {id:genWeights;Layout.fillWidth:true;Layout.minimumWidth:0;model:root.v4.generation_checkpoints||[];textRole:"label";enabled:!generation.active
+                                            Text {visible:root.generationEngine==="v5-transformer";text:genWeights.currentIndex<0?"训练检查点 · 明确选择，不替换旧模型":((genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0?(genWeights.model[genWeights.currentIndex].generation_permit?"当前组合已有预认证；导出仍需整谱验收":"当前组合可试运行；导出须通过整谱验收"):"当前组合不受支持，禁止启动");color:genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))<0?"#a44468":"#46566b";font.pixelSize:12}
+                                            RowLayout {Layout.fillWidth:true;visible:root.generationEngine==="v5-transformer"
+                                                SoftCombo {id:genWeights;Layout.fillWidth:true;Layout.minimumWidth:0;model:root.v5.generation_checkpoints||[];textRole:"label";enabled:!generation.active
                                                     onActivated:root.generationCheckpoint=model[currentIndex].path
                                                     onModelChanged:{currentIndex=-1;for(let i=0;i<count;i++)if(model[i].path===root.generationCheckpoint){currentIndex=i;break}}
                                                     displayText:currentIndex>=0?currentText:"请选择刚训练的检查点"
                                                     delegate:ItemDelegate {width:genWeights.width-12;contentItem:Text{text:modelData.label;color:"#28567b";elide:Text.ElideRight}}}
                                             }
                                             Flow{Layout.fillWidth:true;spacing:9
-                                                FancyButton{objectName:"generationStart";text:v4.active&&(checkpointBox.currentIndex+1)===1?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v4.active||(checkpointBox.currentIndex+1)===1)&&!root.legacyBusy&&((checkpointBox.currentIndex+1)===0?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:(checkpointBox.currentIndex+1)===1?!!v4.checkpoint:root.checkpointReady);disabledReason:v3.active?"请先暂停 V3 任务":v4.active&&(checkpointBox.currentIndex+1)!==1?"训练期间请选择配置规划器基线，或先暂停/停止训练":(checkpointBox.currentIndex+1)===0?"请选择支持当前组合的训练检查点":"模型未就绪";onClicked:backend.startGenerate(root.generationValues())}
+                                                FancyButton{objectName:"generationStart";text:v5.active&&root.generationEngine==="v5"?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v5.active||root.generationEngine==="v5")&&!root.legacyBusy&&audioField.text.trim().length>0&&(modeBox.currentIndex===0||chartField.text.trim().length>0)&&(root.generationEngine==="v5-transformer"?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:root.generationEngine==="v5"?!!v5.checkpoint:false);disabledReason:!audioField.text.trim().length?"请选择音频":modeBox.currentIndex===1&&!chartField.text.trim().length?"Fit 模式请选择原谱":v3.active?"请先暂停 V3 任务":v5.active&&root.generationEngine!=="v5"?"训练期间请选择配置规划器基线，或先暂停/停止训练":root.generationEngine==="v5-transformer"?"请选择支持当前组合的训练检查点":"没有可用模型";onClicked:backend.startGenerate(root.generationValues())}
                                                 FancyButton{text:"停止生成";danger:true;enabled:!!generation.active;disabledReason:"没有运行中的生成任务";onClicked:backend.stopGenerate()}
                                             }
                                         }
@@ -603,7 +656,7 @@ ApplicationWindow {
                                 ColumnLayout{anchors.fill:parent;anchors.margins:18;spacing:10
                                     RowLayout {
                                         Layout.fillWidth:true
-                                        Text{text:"V4 任务日志";color:"#343a50";font.family:"Microsoft YaHei UI";font.pixelSize:14;font.weight:Font.DemiBold}
+                                        Text{text:"V5 任务日志";color:"#343a50";font.family:"Microsoft YaHei UI";font.pixelSize:14;font.weight:Font.DemiBold}
                                         Item{Layout.fillWidth:true}
                                         SoftToggle {
                                             id: fullLogFollow

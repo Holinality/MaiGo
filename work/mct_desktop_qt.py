@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import ctypes
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -19,37 +19,31 @@ from PySide6.QtCore import QObject, Property, QLockFile, QTimer, QUrl, Signal, S
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
-from PySide6.QtWidgets import QApplication, QFileDialog
-from app_version import APP_NAME, RELEASE_NAME
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from app_version import APP_NAME, RELEASE_NAME, VERSION
+from dashboard_endpoint import (DashboardIdentityError, local_url, preferred_port, probe,
+                                select_endpoint, validate_identity)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "work"
 QML = WORK / "qml" / "MctDashboard.qml"
 ICON = WORK / "assets" / "mct-logo.ico"
-API_PORT = int(os.environ.get("MCT_PORT", "5070"))
-API_ROOT = f"http://127.0.0.1:{API_PORT}"
+API_ROOT = local_url(preferred_port())
 
 
-def api_is_up() -> bool:
-    try:
-        with socket.create_connection(("127.0.0.1", API_PORT), timeout=0.35):
-            return True
-    except OSError:
-        return False
-
-
-def ensure_api() -> None:
-    """Start only the local API when absent. Never starts a watchdog or trainer."""
-    from release_runtime import initialize,verify_api_identity
+def ensure_api() -> str:
+    """Connect to this release; leave older and unrelated listeners alone."""
+    from release_runtime import initialize
     initialize()
-    if api_is_up():
-        verify_api_identity(API_ROOT)
-        return
+    port, existing = select_endpoint(ROOT)
+    url = local_url(port)
+    if existing:
+        return url
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     executable = Path(sys.executable).with_name("python.exe")
-    subprocess.Popen(
-        [str(executable), "-X", "utf8", str(WORK / "training_dashboard.py")],
+    process = subprocess.Popen(
+        [str(executable), "-X", "utf8", str(WORK / "training_dashboard.py"), "--port", str(port)],
         cwd=ROOT,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -57,6 +51,16 @@ def ensure_api() -> None:
         creationflags=flags,
         env={**os.environ, "PYTHONUTF8": "1"},
     )
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        state = probe(port)
+        if state:
+            validate_identity(state, ROOT)
+            return url
+        if process.poll() is not None:
+            break
+        time.sleep(.12)
+    raise DashboardIdentityError(f'本地服务未能在端口 {port} 启动')
 
 
 class DashboardBackend(QObject):
@@ -77,6 +81,7 @@ class DashboardBackend(QObject):
         self._status_pending = False
         self._system_pending = False
         self._action_pending = False
+        self._identity_error = ""
 
         self.status_timer = QTimer(self)
         self.status_timer.setInterval(2000)
@@ -102,6 +107,9 @@ class DashboardBackend(QObject):
         return self._action_pending
 
     def _begin_action(self) -> bool:
+        if not self._connected:
+            self.toast.emit(self._identity_error or "本地服务未连接", True)
+            return False
         if self._action_pending:
             self.toast.emit("上一个操作尚未完成，请稍候", True)
             return False
@@ -164,10 +172,21 @@ class DashboardBackend(QObject):
         def done() -> None:
             try:
                 value = future.result()
+                validate_identity(value, ROOT)
+                self._identity_error = ""
                 self._status = value
                 self._token = value.get("control_token", self._token)
                 self.statusChanged.emit()
                 self._set_connected(True)
+            except DashboardIdentityError as exc:
+                self._set_connected(False)
+                self._token = ""
+                self._status = {}
+                self.statusChanged.emit()
+                error = str(exc)
+                if error != self._identity_error:
+                    self._identity_error = error
+                    self.toast.emit(error, True)
             except Exception:
                 self._set_connected(False)
             finally:
@@ -218,7 +237,7 @@ class DashboardBackend(QObject):
 
     @Slot(str, "QVariantMap")
     def v4Action(self, action: str, values: dict[str, Any]) -> None:
-        self._submit_post(f"/api/v4/{action}", dict(values))
+        self._submit_post(f"/api/v5/{action}", dict(values))
 
     @Slot("QVariantMap")
     def saveV3(self, values: dict[str, Any]) -> None:
@@ -296,14 +315,25 @@ class DashboardBackend(QObject):
         def done() -> None:
             try:
                 path, document, background = future.result()
+                old = getattr(self, '_chart_preview', None)
+                if old is not None:
+                    old.close()
+                try:
+                    from miaview_web_preview import MiaViewWebDialog
+                    dialog = MiaViewWebDialog(API_ROOT + path)
+                    dialog.finished.connect(lambda _: setattr(self, '_chart_preview', None))
+                    self._chart_preview = dialog
+                    dialog.show()
+                    dialog.raise_()
+                    dialog.activateWindow()
+                    return
+                except (ImportError, RuntimeError):
+                    pass
                 try:
                     from native_chart_preview import ChartPreviewDialog
                 except ImportError:
                     QDesktopServices.openUrl(QUrl(API_ROOT + path))
                     return
-                old = getattr(self, '_chart_preview', None)
-                if old is not None:
-                    old.close()
                 dialog = ChartPreviewDialog(document, API_ROOT + path + 'audio', background)
                 dialog.finished.connect(lambda _: setattr(self, '_chart_preview', None))
                 self._chart_preview = dialog
@@ -321,12 +351,22 @@ class DashboardBackend(QObject):
     def openMiaCode(self) -> None:
         self._submit_post("/api/generate/miacode", {})
 
+    @Slot()
+    def configureMiaCode(self) -> None:
+        path = self.pickPath("miacode")
+        if path:
+            self._submit_post("/api/tools/miacode", {"path": path})
+
     @Slot(str, result=str)
     def pickPath(self, kind: str) -> str:
         if kind == "output" or kind == "source_dir":
             return QFileDialog.getExistingDirectory(None, "选择目录", str(ROOT)) or ""
         if kind == "audio":
             path, _ = QFileDialog.getOpenFileName(None, "选择音频", str(ROOT), "音频 (*.mp3 *.wav *.flac *.ogg);;全部文件 (*)")
+            return path
+        if kind == "miacode":
+            path, _ = QFileDialog.getOpenFileName(None, "选择 MiaCode.exe", str(Path.home() / 'Desktop'),
+                                                   "MiaCode (MiaCode.exe);;可执行文件 (*.exe)")
             return path
         if kind == "sections":
             path, _ = QFileDialog.getOpenFileName(None, "选择段落标注", str(ROOT), "段落标注 (*.json *.csv *.lab);;全部文件 (*)")
@@ -345,10 +385,10 @@ class DashboardBackend(QObject):
 
 
 def main() -> int:
-    ensure_api()
+    global API_ROOT
     if sys.platform == "win32":
         try:
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MCT.Console.Baseline.0.5.0")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"MCT.Console.Baseline.{VERSION}")
         except (AttributeError, OSError):
             pass
     QQuickStyle.setStyle("Basic")
@@ -361,11 +401,16 @@ def main() -> int:
     icon_path = ICON if ICON.is_file() else WORK / "assets" / "mct-logo.svg"
     app.setWindowIcon(QIcon(str(icon_path)))
 
-    lock_path = Path(tempfile.gettempdir()) / "mct-baseline-0.5.0-desktop.lock"
+    lock_path = Path(tempfile.gettempdir()) / f"mct-baseline-{VERSION}-desktop.lock"
     lock = QLockFile(str(lock_path))
-    lock.setStaleLockTime(0)
-    if not lock.tryLock(0):
+    lock.setStaleLockTime(30_000)
+    if not lock.tryLock(100):
         return 0
+    try:
+        API_ROOT = ensure_api()
+    except (RuntimeError, OSError, ValueError) as exc:
+        QMessageBox.critical(None, RELEASE_NAME, str(exc))
+        return 2
 
     backend = DashboardBackend()
     app.aboutToQuit.connect(backend.shutdown)

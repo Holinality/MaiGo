@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import mimetypes
 import os
 import platform
 import secrets
@@ -10,17 +11,22 @@ import shutil
 import subprocess
 import sys
 import time
-import warnings
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import RLock, Timer
+from urllib.parse import unquote
 
 import psutil
 import utf8_runtime
-from app_version import APP_NAME, RELEASE_NAME, VERSION
+from app_version import RELEASE_NAME, VERSION
+from core_version import (BASELINE_ENGINE, CORE_VERSION, TRANSFORMER_ENGINE,
+                          is_current_engine, normalize_engine)
+from dashboard_endpoint import identity_payload, preferred_port, select_endpoint
+from runtime_python import python_executable
 from chart_preview import PreviewRegistry, open_miacode, send_media
+from external_tools import save_miacode, tool_status
 from release_runtime import initialize
 initialize()
 import v3_dashboard
@@ -32,6 +38,7 @@ OUTPUT = ROOT / "output-5070"
 CONFIG_PATH = ROOT / "configs" / "default.json"
 HTML_PATH = Path(__file__).with_name("training_dashboard.html")
 ASSET_DIR = Path(__file__).with_name("assets")
+MIAVIEW_WEB = ROOT / "work" / "vendor" / "MiaView_Web" / "player"
 STARTED_AT = time.time()
 PROCESS_PATH = OUTPUT / "dashboard_process.json"
 CONTROL_LOG = OUTPUT / "training_console.log"
@@ -41,6 +48,31 @@ CONTROL_TOKEN = secrets.token_urlsafe(24)
 CONTROL_LOCK = RLock()
 PUBLICATION_LOCK = RLock()
 PUBLICATION_CACHE = {}
+GPU_CACHE_LOCK = RLock()
+GPU_CACHE = {}
+
+
+def miaview_available():
+    return (MIAVIEW_WEB / 'sdk' / 'index.mjs').is_file() and \
+           (MIAVIEW_WEB / 'renderer' / 'miacode-preview.js').is_file() and \
+           (MIAVIEW_WEB / 'renderer' / 'miacode-preview.wasm').is_file()
+
+
+def local_asset(root, relative):
+    relative = unquote(relative)
+    if not relative or '\x00' in relative or '\\' in relative:
+        return None
+    root = Path(root).resolve()
+    candidate = (root / relative).resolve()
+    if candidate != root and root not in candidate.parents:
+        return None
+    if candidate.is_dir():
+        candidate = candidate / 'index.html'
+    return candidate if candidate.is_file() else None
+
+
+def miaview_asset(relative):
+    return local_asset(MIAVIEW_WEB, relative)
 
 
 def read_json(path: Path, default=None):
@@ -63,7 +95,7 @@ def safe_stat(path: Path) -> dict:
         return {"name": path.name, "path": str(path), "missing": True}
 
 
-def gpu_info() -> dict:
+def _query_gpu_info() -> dict:
     fields = [
         "name", "driver_version", "utilization.gpu", "memory.used", "memory.total",
         "temperature.gpu", "power.draw", "power.limit", "clocks.sm",
@@ -88,8 +120,20 @@ def gpu_info() -> dict:
             "power_limit_w": number(data["power.limit"]),
             "clock_mhz": number(data["clocks.sm"]),
         }
-    except (OSError, subprocess.SubprocessError, IndexError):
+    except (OSError, subprocess.SubprocessError, IndexError, TypeError, ValueError):
         return {"available": False}
+
+
+def gpu_info() -> dict:
+    """Share one telemetry sample between status and system polling."""
+    now = time.monotonic()
+    with GPU_CACHE_LOCK:
+        if now - GPU_CACHE.get('timestamp', -1e9) < 1.0:
+            return dict(GPU_CACHE['value'])
+    value = _query_gpu_info()
+    with GPU_CACHE_LOCK:
+        GPU_CACHE.update(timestamp=now, value=value)
+    return dict(value)
 
 
 def number(value):
@@ -99,20 +143,7 @@ def number(value):
         return None
 
 
-def model_parameters(config: dict) -> int | None:
-    try:
-        warnings.filterwarnings("ignore", category=UserWarning)
-        sys.path.insert(0, str(ROOT / "work"))
-        from model_v2 import ChartTransformerV2, ModelConfig, parameter_count
-
-        model = ChartTransformerV2(ModelConfig(**config["model"]))
-        return parameter_count(model)
-    except Exception:
-        return None
-
-
 CONFIG = read_json(CONFIG_PATH)
-PARAMETERS = model_parameters(CONFIG)
 
 
 EDITABLE_FIELDS = {
@@ -200,7 +231,7 @@ def process_family(process: psutil.Process) -> list[psutil.Process]:
 
 
 def run_preflight() -> str:
-    python = ROOT / ".venv" / "Scripts" / "python.exe"
+    python = python_executable()
     script = ROOT / "work" / "preflight_5070.py"
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     result = subprocess.run([str(python), str(script)], cwd=ROOT, capture_output=True,
@@ -220,7 +251,7 @@ def start_training() -> dict:
     if state != "stopped":
         raise RuntimeError("训练进程已经存在")
     preflight = run_preflight()
-    python = ROOT / ".venv" / "Scripts" / "python.exe"
+    python = python_executable()
     script = ROOT / "work" / "train_transformer_5070.py"
     latest = OUTPUT / "latest.pt"
     baseline = ROOT / "checkpoint" / "m40_epoch3_latest.pt"
@@ -427,26 +458,31 @@ def generation_info() -> dict:
                 candidate.get("requested_output", candidate.get("output")) == str(output)):
             result = candidate
             break
-    if record.get('engine') in ('v4','v4-transformer') and output:
+    engine=normalize_engine(record.get('engine'))
+    if engine in (BASELINE_ENGINE,TRANSFORMER_ENGINE) and output:
         composition=read_json(output.parent/'composition.json',{})
         if composition:
             final_gate=next((item.get('gate',{}) for item in reversed(composition.get('attempts',[])) if item.get('gate')), {})
             result={'passed':composition.get('passed',False),'playability':'passed' if composition.get('passed') else 'rejected',
+                    'core_version':composition.get('core_version'),
                     'static_count':final_gate.get('static_count'),'dynamic_count':final_gate.get('dynamic_count'),
-                    'checkpoint':(composition.get('transformer') or {}).get('checkpoint') or composition.get('checkpoint','MCT 0.4.0 配置规划器'),'report':str(output.parent/'composition.json'),
+                    'checkpoint':(composition.get('transformer') or {}).get('checkpoint') or composition.get('checkpoint',f'{CORE_VERSION} 配置规划器'),'report':str(output.parent/'composition.json'),
                     'timing':composition.get('timing',{}),
                     'slides':composition.get('quality',{}).get('metrics',{}).get('slides')}
             score = composition.get('chart_score') or {}
             reference = score.get('configuration', {}).get('references', {}).get('fit_source', {})
             result['chart_score'] = score.get('score')
             result['reference_geometry_overlap'] = reference.get('geometry', {}).get('overlap_score')
+            section_expression = composition.get('section_expression') or {}
+            result['section_expression_active'] = bool(section_expression.get('active'))
+            result['section_count'] = len(section_expression.get('sections') or [])
     job=read_json(output.parent/'generation-result.json',{}) if output else {}
     try:
         log_age=max(0.,time.time()-Path(record.get('log') or GEN_LOG).stat().st_mtime)
     except OSError:
         log_age=None
     ready=bool(output and output.is_file())
-    if record.get('engine') in ('v4','v4-transformer'):
+    if engine in (BASELINE_ENGINE,TRANSFORMER_ENGINE):
         ready=ready and bool(result and result.get('passed'))
         if ready:
             audio=Path(composition.get('audio',''))
@@ -465,7 +501,7 @@ def generation_info() -> dict:
         "active": process is not None,
         "log_age_seconds": log_age,
         "progress_stalled": bool(process and log_age is not None and log_age>180),
-        "engine": record.get('engine', 'v3'),
+        "engine": engine,
         "pid": process.pid if process else None,
         "output": str(output) if output else None,
         "output_ready": ready,
@@ -505,6 +541,9 @@ def pick_path(kind: str) -> str:
             value = filedialog.askopenfilename(title="选择段落标注", filetypes=[("段落标注", "*.json *.csv *.lab"), ("所有文件", "*.*")])
         elif kind == "output":
             value = filedialog.askdirectory(title="选择生成结果目录")
+        elif kind == "miacode":
+            value = filedialog.askopenfilename(title="选择 MiaCode.exe", filetypes=[
+                ("MiaCode", "MiaCode.exe"), ("可执行文件", "*.exe"), ("所有文件", "*.*")])
         else:
             raise ValueError("未知的选择器类型")
         return value or ""
@@ -513,28 +552,24 @@ def pick_path(kind: str) -> str:
 
 
 def start_generation(options: dict) -> dict:
-    engine = options.get('engine', 'v4')
-    if engine not in ('v2','v3','v4','v4-transformer'):
-        raise ValueError('未知谱面引擎')
-    is_v4 = engine in ('v4', 'v4-transformer')
+    engine = normalize_engine(options.get('engine', BASELINE_ENGINE))
+    if not is_current_engine(engine):
+        raise ValueError('未知或已移除的谱面引擎；请从当前可用模型中选择')
+    is_v4 = True
     from accent_priority import DEFAULT_MODE, DEFAULT_PLANNING_MODE
-    mode = str(options.get('mode', DEFAULT_MODE if is_v4 else 'audio'))
+    mode = str(options.get('mode', DEFAULT_MODE))
     chart_type=options.get('chart_type','dx')
     version_raw=options.get('game_version')
     game_version=None
     if version_raw is not None and str(version_raw).strip():
-        if not is_v4:
-            raise ValueError('目标游戏版本仅支持 V4')
         from mct_game_versions import parse_game_version, validate_version_type
         game_version=parse_game_version(version_raw)
         validate_version_type(game_version,chart_type)
-    if is_v4 and chart_type not in ('standard','dx'):
+    if chart_type not in ('standard','dx'):
         raise ValueError('请选择标准或 DX 谱面')
-    planning_mode = options.get('planning_mode', DEFAULT_PLANNING_MODE if is_v4 else 'joint')
+    planning_mode = options.get('planning_mode', DEFAULT_PLANNING_MODE)
     if planning_mode not in ('accent-first', 'joint', 'when-what-where', 'song-workload', 'locked-when'):
         raise ValueError('规划方式无效')
-    if not is_v4 and planning_mode != 'joint':
-        raise ValueError('三段规划仅支持 V4')
     if planning_mode in ('song-workload', 'locked-when') and mode != 'audio':
         raise ValueError('此规划方式适用于 Audio')
     seed = None
@@ -549,9 +584,19 @@ def start_generation(options: dict) -> dict:
         except (TypeError, ValueError, OverflowError):
             raise ValueError('随机种子必须为 0 到 4294967295 的整数') from None
     v4_state=mct_v4_dashboard.status()
-    if v4_state['active'] and engine!='v4':
-        raise RuntimeError('Transformer 训练中；如需边训练边预览，请选择“V4 配置规划器 · 基线”')
-    if v3_dashboard.status()['active']:
+    v3_state=v3_dashboard.status()
+    catalog=v4_state.get('generation_engines')
+    if not isinstance(catalog,list):
+        catalog=mct_v4_dashboard.generation_engines(
+            v4_state.get('checkpoint'),v4_state.get('generation_checkpoints',[]))
+    available={item.get('kind') for item in catalog if isinstance(item,dict)}
+    if engine not in available:
+        if engine==TRANSFORMER_ENGINE:
+            raise ValueError('没有当前版本可用的 Transformer 检查点；请先在训练工作台完成训练')
+        raise ValueError(f'{CORE_VERSION} 配置规划器未就绪；请导入完整配置数据库')
+    if v4_state['active'] and engine!=BASELINE_ENGINE:
+        raise RuntimeError(f'Transformer 训练中；如需边训练边预览，请选择“{CORE_VERSION} 配置规划器 · 基线”')
+    if v3_state['active']:
         raise RuntimeError('v3 任务仍占用资源，请先停止 v3 任务再生成')
     if generation_process():
         raise RuntimeError("已有谱面生成任务正在运行")
@@ -576,39 +621,34 @@ def start_generation(options: dict) -> dict:
     if not 1 <= difficulty <= 7 or not 1 <= level <= 15.9 or not math.isfinite(bpm) or bpm < 0 or \
             (offset is not None and (not math.isfinite(offset) or abs(offset) > 3600)):
         raise ValueError("难度、定数、BPM 或乐曲偏移超出允许范围")
-    checkpoint_key = str(options.get("checkpoint", "best"))
-    candidates = {
-        "best": OUTPUT / "best.pt",
-        "latest": OUTPUT / "latest.pt",
-        "baseline": ROOT / "checkpoint" / "m40_epoch3_best.pt",
-    }
-    checkpoint = candidates.get(checkpoint_key)
-    if engine=='v4-transformer':
-        choices=mct_v4_dashboard.transformer_checkpoints()
+    checkpoint_key = str(options.get("checkpoint", ""))
+    if engine==TRANSFORMER_ENGINE:
+        choices=v4_state.get('generation_checkpoints',[])
         selected=next((item for item in choices if item['path']==checkpoint_key),None)
-        if selected is None:raise ValueError('请明确选择 MCT Transformer 检查点；不会换用规划器或旧模型')
+        if selected is None:raise ValueError(f'请明确选择 {CORE_VERSION} Transformer 检查点；不会换用规划器或旧模型')
         checkpoint=Path(selected['path'])
-        if options.get('chart_type') not in ('standard','dx'):raise ValueError('请选择标准或 DX 谱面')
-        planner_checkpoint=mct_v4_dashboard.status().get('checkpoint')
+        planner_checkpoint=v4_state.get('checkpoint')
         if not planner_checkpoint or not Path(planner_checkpoint).is_file():
-            raise ValueError('V4 Transformer 需要完整官谱配置规划器；请先完成 V4 配置库训练')
+            raise ValueError(f'{CORE_VERSION} Transformer 需要完整官谱配置规划器；请先完成配置库训练')
         if selected.get('generation_permit'):
             from generation_permits import supports
             if not supports(checkpoint,planner_checkpoint,mode,options.get('chart_type','dx'),int(options.get('difficulty',5))):
                 raise ValueError('该预认证检查点不包含所选 Audio/Fit、标准/DX、难度槽组合')
-    if engine=='v3':
-        latest=v3_dashboard.status().get('checkpoint')
+    if engine==BASELINE_ENGINE:
+        latest=v4_state.get('checkpoint')
         checkpoint=Path(latest) if latest else None
-        if checkpoint is None:raise ValueError('尚无 V3 训练检查点，请先完成新缓存训练；不会使用 V2 权重')
-    if engine=='v4':
-        latest=mct_v4_dashboard.status().get('checkpoint')
-        checkpoint=Path(latest) if latest else None
-        if checkpoint is None:raise ValueError('尚无完整 MCT 0.4.1 配置规划器：请构建配置库并训练，不会使用旧 V3 权重')
+        if checkpoint is None:raise ValueError(f'尚无完整 {CORE_VERSION} 配置规划器：请构建配置库并训练')
     if checkpoint is None:
         raise ValueError("检查点选项无效")
     if not checkpoint.is_file():
-        raise ValueError(f"所选检查点不存在：{checkpoint.name}；请明确选择 latest 或 M40 基线，禁止静默替换")
-    baseline_during_training=bool(v4_state['active'] and engine=='v4')
+        raise ValueError(f"所选检查点不存在：{checkpoint.name}；请重新训练或刷新模型列表")
+    sections_path=None
+    if str(options.get('sections','')).strip():
+        sections_path=Path(str(options['sections'])).expanduser()
+        if not sections_path.is_file() or sections_path.suffix.lower() not in ('.json','.csv','.lab'):
+            raise ValueError('段落标注必须是存在的 JSON/CSV/LAB 文件')
+        sections_path=sections_path.resolve()
+    baseline_during_training=bool(v4_state['active'] and engine==BASELINE_ENGINE)
     auto_resume_control=None
     if baseline_during_training:
         operation=v4_state.get('progress',{}).get('operation')
@@ -617,13 +657,13 @@ def start_generation(options: dict) -> dict:
         if v4_state.get('progress',{}).get('state')!='paused':
             auto_resume_control=Path(v4_state['job_folder'])/'control.json'
     output_base = Path(str(options.get("output", ""))).expanduser() if options.get("output") else \
-        (ROOT/'output-mct-v4' if engine in ('v4','v4-transformer') else ROOT/'output-syntax-v3' if engine=='v3' else OUTPUT) / "generated"
+        (ROOT/'output-mct-v4') / "generated"
     output_dir = output_base / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     output_file = output_dir / "maidata.txt"
     output_dir.mkdir(parents=True, exist_ok=True)
-    command = [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-X", "utf8", "-u",
-               str(ROOT / "work" / ("generate_mct_v4.py" if engine in ('v4','v4-transformer') else "generate_syntax_v3.py" if engine=='v3' else "generate_transformer_v2.py")),
-               "--checkpoint", str(planner_checkpoint if engine=='v4-transformer' else checkpoint), "--audio", str(audio),
+    command = [str(python_executable()), "-X", "utf8", "-u",
+               str(ROOT / "work" / "generate_mct_v4.py"),
+               "--checkpoint", str(planner_checkpoint if engine==TRANSFORMER_ENGINE else checkpoint), "--audio", str(audio),
                "--output", str(output_file), "--mode", mode,
                "--difficulty", str(difficulty), "--level", str(level)]
     # A paused trainer still owns its CUDA allocations. Keep the baseline on
@@ -635,24 +675,19 @@ def start_generation(options: dict) -> dict:
         command.extend(["--bpm", str(bpm)])
     if offset is not None:
         command.extend(["--offset", str(offset)])
-    if engine in ('v4','v4-transformer'):
-        command.extend(['--planning-mode', planning_mode])
-        command.extend(['--chart-type',chart_type])
-        if game_version is not None:command.extend(['--game-version',str(game_version)])
-        if str(options.get('sections','')).strip():
-            sections=Path(str(options['sections'])).expanduser()
-            if not sections.is_file() or sections.suffix.lower() not in ('.json','.csv','.lab'):
-                raise ValueError('段落标注必须是存在的 JSON/CSV/LAB 文件')
-            command.extend(['--sections',str(sections.resolve())])
-    if engine=='v4-transformer':command.extend(['--transformer-checkpoint',str(checkpoint)])
+    command.extend(['--planning-mode', planning_mode])
+    command.extend(['--chart-type',chart_type])
+    if game_version is not None:command.extend(['--game-version',str(game_version)])
+    if sections_path is not None:
+        command.extend(['--sections',str(sections_path)])
+    if engine==TRANSFORMER_ENGINE:command.extend(['--transformer-checkpoint',str(checkpoint)])
     if is_v4 and seed is not None:
         command.extend(['--seed',str(seed)])
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     job_log=output_dir/'generation.log'
-    if engine in ('v4','v4-transformer'):
-        wrapper=[command[0],'-X','utf8','-u',str(ROOT/'work/generation_worker.py'),'--output',str(output_file)]
-        if auto_resume_control:wrapper.extend(['--resume-control',str(auto_resume_control)])
-        command=[*wrapper,'--',*command]
+    wrapper=[command[0],'-X','utf8','-u',str(ROOT/'work/generation_worker.py'),'--output',str(output_file)]
+    if auto_resume_control:wrapper.extend(['--resume-control',str(auto_resume_control)])
+    command=[*wrapper,'--',*command]
     if auto_resume_control:
         mct_v4_dashboard.action('pause',{})
         try:
@@ -793,14 +828,26 @@ def system_info() -> dict:
     }
 
 
-def recent_history(limit: int = 120) -> list[dict]:
-    path = OUTPUT / "training_history.jsonl"
+def read_tail_lines(path: Path, max_bytes: int = 1024 * 1024, max_lines: int = 2000) -> list[str]:
+    """Read only the newest JSONL records instead of the whole training log."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - max_bytes))
+            data = handle.read()
     except OSError:
         return []
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if size > max_bytes and lines:
+        lines = lines[1:]
+    return lines[-max_lines:]
+
+
+def recent_history(limit: int = 120) -> list[dict]:
+    lines = read_tail_lines(OUTPUT / "training_history.jsonl")
     records = []
-    for line in lines[-2000:]:
+    for line in lines:
         try:
             item = json.loads(line)
         except ValueError:
@@ -815,41 +862,39 @@ def payload() -> dict:
     global CONFIG
     CONFIG = read_json(CONFIG_PATH)
     cache = read_json(ROOT / "cache" / "summary.json", {})
-    model = CONFIG.get("model", {})
-    hardware = CONFIG.get("hardware", {})
-    checkpoints = [OUTPUT / "latest.pt", OUTPUT / "best.pt"]
-    checkpoints.extend(sorted(OUTPUT.glob("epoch_*.pt"), reverse=True))
-    checkpoints.append(ROOT / "checkpoint" / "m40_epoch3_latest.pt")
+    v4_state = mct_v4_dashboard.status()
+    baseline = read_json(ROOT / "models" / "baseline" / "planner.json", {})
+    overview = v4_state.get("overview", {}).get("model", {})
+    candidates = [OUTPUT / "latest.pt", OUTPUT / "best.pt"]
+    candidates.extend(sorted(OUTPUT.glob("epoch_*.pt"), reverse=True))
+    candidates.append(ROOT / "checkpoint" / "m40_epoch3_latest.pt")
+    checkpoints = [path for path in candidates if path.is_file()]
     from mct_game_versions import GAME_VERSIONS
     return {
-        "release_root": str(ROOT),
+        **identity_payload(ROOT, training_version=getattr(mct_v4_dashboard, 'VERSION', None)),
         "game_versions": GAME_VERSIONS,
-        "app_name": APP_NAME,
-        "release_name": RELEASE_NAME,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "control_token": CONTROL_TOKEN,
         "training": training_info(),
         "gpu": gpu_info(),
         "system": system_info(),
         "model": {
-            "name": CONFIG.get("name", "maimai transformer"),
-            "parameters": PARAMETERS,
-            "d_model": model.get("d_model"),
-            "nhead": model.get("nhead"),
-            "encoder_layers": model.get("encoder_layers"),
-            "decoder_layers": model.get("decoder_layers"),
-            "dim_ff": model.get("dim_ff"),
-            "dropout": model.get("dropout"),
-            "precision": hardware.get("precision"),
-            "profile": hardware.get("profile"),
+            "name": overview.get("name", f"{CORE_VERSION} 配置规划器 · 基线"),
+            "parameters": baseline.get("parameters", overview.get("parameters")),
+            "architecture": baseline.get("architecture", overview.get("architecture")),
+            "precision": overview.get("precision", "FP32 / 按硬件检测"),
+            "profile": overview.get("profile", "音频条件 MLP + 配置检索 + 独立规则验收"),
         },
         "data": cache,
         "history": recent_history(),
         "config": editable_config(),
         "log": recent_log(),
         "generation": generation_info(),
+        "tools": tool_status(MIACODE_CANDIDATES),
         "v3": v3_dashboard.status(),
-        "v4": mct_v4_dashboard.status(),
+        "core_version": CORE_VERSION,
+        "v5": v4_state,
+        "v4": v4_state,
         "checkpoints": [safe_stat(path) for path in checkpoints],
     }
 
@@ -860,6 +905,45 @@ MIACODE_CANDIDATES = ()
 
 class Handler(BaseHTTPRequestHandler):
     server_version = f"MaiGo/{VERSION}"
+
+    def serve_static(self, candidate, immutable=False):
+        if candidate is None:
+            self.send_error(404)
+            return
+        content_type = {
+            '.mjs': 'text/javascript; charset=utf-8',
+            '.js': 'text/javascript; charset=utf-8',
+            '.wasm': 'application/wasm',
+            '.json': 'application/json; charset=utf-8',
+            '.css': 'text/css; charset=utf-8',
+            '.html': 'text/html; charset=utf-8',
+            '.wav': 'audio/wav',
+            '.md': 'text/markdown; charset=utf-8',
+        }.get(candidate.suffix.lower(), mimetypes.guess_type(candidate.name)[0] or 'application/octet-stream')
+        size = candidate.stat().st_size
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(size))
+        self.send_header('Cache-Control', 'public, max-age=31536000, immutable' if immutable else 'no-cache')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        try:
+            with candidate.open('rb') as stream:
+                shutil.copyfileobj(stream, self.wfile, 1024 * 1024)
+        except OSError:
+            self.close_connection = True
+
+    def serve_miaview(self, path):
+        relative = path[len('/miaview/'):] or 'examples/index.html'
+        candidate = miaview_asset(relative)
+        immutable = candidate is not None and (
+            candidate.suffix.lower() in ('.wasm', '.wav') or candidate.name == 'miacode-preview.js'
+        )
+        self.serve_static(candidate, immutable=immutable)
+
+    def serve_asset(self, path):
+        candidate = local_asset(ASSET_DIR, path[len('/assets/'):])
+        self.serve_static(candidate)
 
     def serve_preview(self, path):
         route = path.split('/')
@@ -884,7 +968,9 @@ class Handler(BaseHTTPRequestHandler):
                 # Seeking or closing the player can cancel an in-flight range.
                 self.close_connection = True
         elif route[3] == '':
-            body = Path(__file__).with_name('chart_preview.html').read_bytes()
+            official = miaview_available()
+            page = 'chart_preview_official.html' if official else 'chart_preview.html'
+            body = Path(__file__).with_name(page).read_bytes()
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
@@ -896,6 +982,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path.startswith('/assets/'):
+            self.serve_asset(path)
+            return
+        if path == "/api/identity":
+            self.send_json(200, identity_payload(ROOT, training_version=getattr(mct_v4_dashboard, 'VERSION', None)))
+            return
+        if path.startswith('/miaview/'):
+            self.serve_miaview(path)
+            return
         if path.startswith('/preview/'):
             self.serve_preview(path)
             return
@@ -918,17 +1013,6 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 body = b"Dashboard HTML missing"
                 self.send_response(500)
-                self.send_header("Content-Type", "text/plain")
-        elif path == "/assets/mct-logo.svg":
-            asset = ASSET_DIR / Path(path).name
-            try:
-                body = asset.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png" if asset.suffix == ".png" else "image/svg+xml; charset=utf-8")
-                self.send_header("Cache-Control", "public, max-age=3600")
-            except OSError:
-                body = b"Asset missing"
-                self.send_response(404)
                 self.send_header("Content-Type", "text/plain")
         else:
             body = b"Not found"
@@ -962,7 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("请求内容必须是 JSON 对象")
             path = self.path.split("?", 1)[0]
             with CONTROL_LOCK:
-                if path.startswith('/api/v4/'):
+                if path.startswith(('/api/v5/','/api/v4/')):
                     action = path.rsplit('/',1)[-1]
                     if action in ('build','train','both','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune') and (training_process() or generation_process() or v3_dashboard.status()['active']):
                         raise RuntimeError('训练或生成任务仍存在，请先停止以释放资源')
@@ -986,6 +1070,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = update_config(data)
                 elif path == "/api/pick":
                     result = {"ok": True, "path": pick_path(str(data.get("kind", "")))}
+                elif path == "/api/tools/miacode":
+                    configured = save_miacode(str(data.get('path', '')))
+                    result = {'ok': True, 'message': '已保存 MiaCode 路径', 'path': str(configured),
+                              'tools': tool_status(MIACODE_CANDIDATES)}
                 elif path == "/api/generate/start":
                     result = start_generation(data)
                 elif path == "/api/generate/stop":
@@ -994,7 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
                     if data:
                         raise ValueError('预览仅打开最近一次通过验收的导出')
                     generated = generation_info()
-                    if not generated.get('output_ready') or generated.get('engine') not in ('v4','v4-transformer'):
+                    if not generated.get('output_ready') or not is_current_engine(generated.get('engine')):
                         raise ValueError('尚无可预览的已验收输出')
                     output = Path(generated['output'])
                     if path.endswith('/preview'):
@@ -1016,12 +1104,18 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=RELEASE_NAME)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("MCT_PORT","5070")))
+    parser.add_argument("--port", type=int)
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
-    url = f"http://{args.host}:{args.port}"
-    print(f"Maimai 训练仪表盘：{url}")
+    port, existing = (args.port, False) if args.port is not None else (
+        select_endpoint(ROOT) if args.host == '127.0.0.1' else (preferred_port(), False))
+    url = f"http://{args.host}:{port}"
+    print(f"{RELEASE_NAME} · {url}")
+    if existing:
+        if args.open:
+            webbrowser.open(url)
+        return
+    server = ThreadingHTTPServer((args.host, port), Handler)
     print("按 Ctrl+C 关闭仪表盘；关闭网页不会停止训练。")
     watchdog_tick()
     if args.open:

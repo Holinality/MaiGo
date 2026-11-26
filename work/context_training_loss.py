@@ -10,6 +10,7 @@ import torch
 from torch.nn import functional as F
 from musical_model import musical_loss
 from context_objective_version import (ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
+                                       PREVIOUS_OBJECTIVE_VERSION,
                                        ROLE_OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES, uses_audio_objective)
 
 
@@ -177,6 +178,24 @@ def audio_counterfactual_loss(real, shuffled, expected, valid, different, margin
     return F.relu(margin+a-b)[different.bool()].mean()
 
 
+def mert_chart_alignment_loss(predicted_plan, predicted_rhythm, expected_plan,
+                              expected_rhythm, valid):
+    """Ground MERT's chart-bar probe in the authored plan at the same bar."""
+    valid = valid.bool()
+    if not valid.any():
+        return predicted_plan.sum() * 0, predicted_rhythm.sum() * 0
+    plan = F.smooth_l1_loss(
+        predicted_plan.float()[valid], expected_plan.float()[valid])
+    rhythm_valid = valid & (expected_rhythm.sum(-1) > 0)
+    if not rhythm_valid.any():
+        return plan, predicted_rhythm.sum() * 0
+    rhythm = -(
+        expected_rhythm[rhythm_valid].float()
+        * predicted_rhythm[rhythm_valid].float().log_softmax(-1)
+    ).sum(-1).mean()
+    return plan, rhythm
+
+
 def displaced_bar_audio(bar_audio, bar_lengths):
     """Rotate each song's real bar features, preserving padding and lengths."""
     shifted=bar_audio.clone();different=[]
@@ -324,6 +343,7 @@ def plan_domain_loss(predicted,valid):
 
 def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens=None,
                  section_roles=None,bar_audio=None,counterfactual_plan=None,counterfactual_different=None,
+                 counterfactual_mert_plan=None,counterfactual_mert_different=None,
                  objective_version=OBJECTIVE_VERSION,quality_weights=None,hand_flow_weights=None):
     if quality_weights is not None:
         weights=quality_weights.detach().float()
@@ -337,6 +357,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
             loss,detail=context_loss({k:at(v,index) for k,v in predictions.items()},at(target,index),
                 at(plan_target,index),at(rhythm_target,index),at(plan_valid,index),at(forbidden_tokens,index),
                 at(section_roles,index),at(bar_audio,index),at(counterfactual_plan,index),at(counterfactual_different,index),
+                at(counterfactual_mert_plan,index),at(counterfactual_mert_different,index),
                 objective_version,hand_flow_weights=at(hand_flow_weights,index))
             total=total+loss*weight
             for key,value in detail.items():parts[key]=parts.get(key,0.)+value*float(weight)
@@ -344,7 +365,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
         return total/mass,{key:value/float(mass) for key,value in parts.items()}
     # Full-chart hold occupancy and impossible slide endpoints are proven
     # negatives from the cache. Strengthen that signal in hand-flow training.
-    constraint_weight = .22 if objective_version == OBJECTIVE_VERSION else .1
+    constraint_weight = .22 if objective_version in (OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION) else .1
     base,parts=musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
                             constraint_weight=constraint_weight)
     transition,allocation,budget=structure_objectives(predictions['plan'],plan_target,plan_valid)
@@ -353,6 +374,18 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
     contrast=section_contrast_loss(predictions['plan'],plan_target,plan_valid)
     semantic=(semantic_role_contrast_loss(predictions['plan'],plan_target,section_roles,plan_valid)
               if section_roles is not None else predictions['plan'].sum()*0)
+    if 'mert_plan' in predictions and 'mert_rhythm' in predictions:
+        mert_chart,mert_rhythm=mert_chart_alignment_loss(
+            predictions['mert_plan'],predictions['mert_rhythm'],
+            plan_target,rhythm_target,plan_valid)
+        mert_counterfactual=(
+            audio_counterfactual_loss(predictions['mert_plan'],counterfactual_mert_plan,
+                                      plan_target,plan_valid,counterfactual_mert_different)
+            if counterfactual_mert_plan is not None else mert_chart.sum()*0)
+    else:
+        mert_chart=predictions['plan'].sum()*0
+        mert_rhythm=predictions['rhythm'].sum()*0
+        mert_counterfactual=mert_chart
     if objective_version not in SUPPORTED_OBJECTIVES:
         raise ValueError('未知 Transformer 训练目标：'+str(objective_version))
     audio_transition=(audio_transition_loss(predictions['plan'],plan_target,bar_audio,plan_valid)
@@ -365,24 +398,31 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
     parts['plan_domain']=float(domain.detach())
     parts['section_contrast']=float(contrast.detach())
     parts['semantic_role_contrast']=float(semantic.detach())
+    parts['mert_chart_alignment']=float(mert_chart.detach())
+    parts['mert_rhythm_alignment']=float(mert_rhythm.detach())
+    parts['mert_counterfactual']=float(mert_counterfactual.detach())
     parts['audio_transition']=float(audio_transition.detach())
     parts['audio_counterfactual']=float(counterfactual.detach())
     total=base+.1*transition+.05*allocation+.08*budget+.08*family_budget+.05*configuration_relation+.05*domain+.15*contrast+.25*semantic
+    total=total+.16*mert_chart+.04*mert_rhythm
+    if counterfactual_mert_plan is not None:
+        total=total+.06*mert_counterfactual
     if uses_audio_objective(objective_version):
         # The new run explicitly values held-out section arcs. The official
         # verse/chorus delta, not a fixed chorus-density rule, is the target.
         total=total+.1*contrast+.35*semantic+.12*audio_transition+.08*counterfactual
-    if objective_version in (ROLE_OBJECTIVE_VERSION, ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION):
+    if objective_version in (ROLE_OBJECTIVE_VERSION, ARTICULATION_OBJECTIVE_VERSION,
+                             PREVIOUS_OBJECTIVE_VERSION, OBJECTIVE_VERSION):
         distribution,variation=role_expression_loss(predictions['plan'],plan_target,section_roles,plan_valid)
         configuration=configuration_token_loss(predictions['token'],target)
         parts.update(role_distribution=float(distribution.detach()),role_variation=float(variation.detach()),
                      configuration_tokens=float(configuration.detach()))
         total=total+.2*distribution+.08*variation+.08*configuration
-    if objective_version in (ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION):
+    if objective_version in (ARTICULATION_OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION,OBJECTIVE_VERSION):
         articulation = phrase_articulation_loss(predictions['plan'], plan_target, section_roles, plan_valid)
         parts['phrase_articulation'] = float(articulation.detach())
         total = total + .18 * articulation
-    if objective_version == OBJECTIVE_VERSION:
+    if objective_version in (OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION):
         flow, geometry = hand_flow_losses(predictions['plan'], plan_target, plan_valid,
                                           predictions['token'], target, hand_flow_weights)
         parts.update(hand_flow=float(flow.detach()), hand_geometry=float(geometry.detach()))

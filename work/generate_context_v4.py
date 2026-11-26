@@ -7,7 +7,8 @@ import shutil
 import numpy as np
 import torch
 import utf8_runtime
-from context_transformer_v4 import ContextChartTransformer,ContextChartTransformer043
+from context_transformer_v4 import (ContextChartTransformer,ContextChartTransformer043,
+                                    ContextChartTransformer060,MERTModelConfig)
 from train_syntax_v3 import ModelConfig
 from chart_schema_v3 import ALPHABET,encode,parse_chart
 from chart_schema_v2 import read_text,field
@@ -91,6 +92,37 @@ class InferenceTransformer043(InferenceTransformer,ContextChartTransformer043):
     """Reuse the validated inference controls with the 0.4.3 bar frontend."""
 
 
+class InferenceTransformer060(InferenceTransformer,ContextChartTransformer060):
+    """Dual-stream inference with song-local MERT and native audio."""
+
+    def set_mert_features(self, local, global_features):
+        import numpy as np
+        self.mert_local=np.asarray(local,dtype=np.float16)
+        self.mert_global=np.asarray(global_features,dtype=np.float16)
+        self.mert_bar=None
+
+    def set_mert_bar_features(self, bar_times):
+        from mert_audio import pool_bars
+        if not hasattr(self,'mert_local'):
+            raise ValueError('MERT features were not configured for this song')
+        self.mert_bar=pool_bars(self.mert_local,bar_times)
+
+    def mert_bar_inputs(self,count):
+        if not hasattr(self,'mert_bar') or self.mert_bar is None:
+            raise ValueError('MERT chart-bar features were not configured for this song')
+        if len(self.mert_bar)!=int(count):
+            raise ValueError('MERT chart-bar features do not match the planning bars')
+        device=next(self.parameters()).device
+        return dict(mert_bar=torch.tensor(self.mert_bar[None],device=device),
+                    mert_bar_lengths=torch.tensor([len(self.mert_bar)],device=device,dtype=torch.long))
+
+    def mert_window(self,start,end):
+        from mert_audio import window
+        if not hasattr(self,'mert_local'):
+            raise ValueError('MERT features were not configured for this song')
+        return window(self.mert_local,self.mert_global,start,end)
+
+
 def references(ck,kind,difficulty,level,source=None):
     """Optional verified training references; no dependency on the MLP bank."""
     audit=Path(ck.get('catalog_audit') or '')
@@ -129,8 +161,15 @@ def load_model(path,kind,difficulty,level,device,source=None):
     # Training snapshots contain NumPy RNG state and optimizer, not weights-only.
     ck=torch.load(path,map_location='cpu',weights_only=False)
     architecture=ck.get('schema')
-    if architecture not in (ContextChartTransformer.architecture,ContextChartTransformer043.architecture) or ck.get('alphabet')!=ALPHABET:
-        raise ValueError('所选文件不是 V4 上下文 Transformer，禁止换用旧模型')
+    if architecture not in (ContextChartTransformer.architecture,ContextChartTransformer043.architecture,
+                            ContextChartTransformer060.architecture) or ck.get('alphabet')!=ALPHABET:
+        raise ValueError('所选文件不是受支持的上下文 Transformer，禁止换用旧模型')
+    if architecture==ContextChartTransformer060.architecture:
+        from mert_audio import validate_schema as validate_mert_schema
+        try:
+            validate_mert_schema(ck)
+        except ValueError as exc:
+            raise ValueError('0.6 MERT 检查点身份不完整，不能用于生成') from exc
     from learning_profile_v4 import BASE_PROFILE,ENHANCED_PROFILE,validate_profile
     profile=validate_profile(ck.get('learning_profile') or BASE_PROFILE)
     if profile==ENHANCED_PROFILE and (ck.get('enhanced_updates',0)<1 or ck.get('sustain_active_windows',0)<1):
@@ -141,7 +180,12 @@ def load_model(path,kind,difficulty,level,device,source=None):
     plan_policy=validate_plan_context(ck.get('plan_context_policy') or LEGACY_PLAN_CONTEXT)
     if plan_policy==AUDIO_PLAN_CONTEXT and ck.get('plan_context_updates',0)<1:
         raise ValueError('音频直达规划通路还未有效训练，不能作为已训练模型生成')
-    model=(InferenceTransformer043 if architecture==ContextChartTransformer043.architecture else InferenceTransformer)(ModelConfig(**ck['model_config']),profile,audio_policy,plan_policy)
+    if architecture==ContextChartTransformer060.architecture:
+        model=InferenceTransformer060(MERTModelConfig(**ck['model_config']),profile,audio_policy,plan_policy)
+    elif architecture==ContextChartTransformer043.architecture:
+        model=InferenceTransformer043(ModelConfig(**ck['model_config']),profile,audio_policy,plan_policy)
+    else:
+        model=InferenceTransformer(ModelConfig(**ck['model_config']),profile,audio_policy,plan_policy)
     model.load_state_dict(ck['model'],strict=True)
     if not all(torch.isfinite(t).all() for t in model.state_dict().values()):raise ValueError('模型存在非有限权重')
     refs=references(ck,kind,difficulty,level,source)
@@ -149,12 +193,16 @@ def load_model(path,kind,difficulty,level,device,source=None):
     model.reference_difficulty=difficulty;model.reference_level=level
     model.reference_policy=ck.get('reference_policy','verified-only-v1')
     provenance=dict(architecture=ck['schema'],checkpoint=str(Path(path).resolve()),
+                    model_version=ck.get('model_version') or model.release_version,
                     updates=ck['updates'],next_epoch=ck['next_epoch'],next_batch=ck['next_batch'],
                     chart_type=kind,reference_charts=sorted({r['chart'] for r in refs}),
                     reference_policy=model.reference_policy,
                     learning_profile=profile,enhanced_updates=ck.get('enhanced_updates',0),
                     audio_padding_policy=audio_policy,
                     plan_context_policy=plan_policy,
+                    mert_audio_schema=ck.get('mert_audio_schema'),
+                    mert_model=ck.get('mert_model'),mert_revision=ck.get('mert_revision'),
+                    mert_bar_alignment=ck.get('mert_bar_alignment'),
                     reference_windows=len(refs),
                     weak_reference_windows=sum(r.get('label_status')=='weak' for r in refs),
                     generation_quality='experimental; per-chart strict validation required')
@@ -191,6 +239,16 @@ def main():
         from structure_analyzer_v041 import align
         roles=align(structure['segments'],[(offset+i*4*60/bpm,offset+(i+1)*4*60/bpm) for i in range(bar_count)])
     model,provenance=load_model(a.checkpoint,a.chart_type,a.difficulty,a.level,device,a.source)
+    if isinstance(model,InferenceTransformer060):
+        from mert_audio import MERTExtractor, SCHEMA as MERT_SCHEMA
+        extractor=MERTExtractor(device=str(device))
+        try:
+            mert_local,mert_global=extractor.extract_file(a.audio)
+        finally:
+            extractor.close()
+        model.set_mert_features(mert_local,mert_global)
+        provenance['mert_audio_schema']=MERT_SCHEMA
+        provenance['mert_frames']=len(mert_local)
     model.set_section_roles(roles)
     model.reference_identity=hashlib.sha256(np.ascontiguousarray(audio).tobytes()).hexdigest()
     provenance['semantic_structure']=structure['analyzer']

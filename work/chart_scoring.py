@@ -113,19 +113,29 @@ def _profile_match(stats, manifest, level, chart_type):
     if band.get('count', 0) < 10:
         return None
     rows = {}
+    penalties = []
     for index in PROFILE_METRICS:
         if index == 4 and chart_type != 'dx':
             continue
         value = stats['vector'][index]
         lower, upper = band['q05'][index], band['q95'][index]
         slack = 1 / max(1, stats['objects']) if index in (2, 3, 4, 8) else 0
+        center = (lower + upper) * .5
+        half = max((upper - lower) * .5, slack, .01)
+        distance = max(0., abs(value - center) - half)
+        if abs(value - center) <= half + slack:
+            metric_score = 100. - 12. * min(1., abs(value - center) / half)
+        else:
+            metric_score = max(0., 88. - 55. * distance / max(half, .01))
+        penalties.append(metric_score)
         rows[FIELDS[index]] = {
             'value': value,
             'range': [lower, upper],
             'within_range': lower - slack <= value <= upper + max(slack, 1e-6),
+            'score': round(metric_score, 2),
         }
     return {
-        'score': round(100 * sum(row['within_range'] for row in rows.values()) / len(rows), 2),
+        'score': round(sum(penalties) / len(penalties), 2),
         'reference_level': float(key),
         'reference_charts': band['count'],
         'chart_type': chart_type,
@@ -181,7 +191,9 @@ def _playability(text, validation):
 
 
 def score_chart(text, difficulty, *, manifest=None, level=None, chart_type='dx',
-                references=None, validation=None, onset_times=None, onset_tolerance_seconds=.07):
+                references=None, validation=None, onset_times=None, onset_tolerance_seconds=.07,
+                audio=None, sections=None, style_sources=None, hand_flow_report=None,
+                human_report=None):
     """Build a JSON-ready score report from a complete Simai chart.
 
     References map a name to chart text or to (chart text, difficulty). Audio
@@ -223,20 +235,72 @@ def score_chart(text, difficulty, *, manifest=None, level=None, chart_type='dx',
         'difficulty_profile': _profile_match(stats, manifest, level, chart_type),
         'onset_alignment': _onset_alignment(cells, onset_times, onset_tolerance_seconds),
     }
+    from human_likeness import analyze as human_analyze
+    human = human_report or human_analyze(
+        difficulty=difficulty, cells=cells, audio=audio, sections=sections,
+        style_sources=style_sources, hand_flow_report=hand_flow_report,
+    )
+    dimensions['human_likeness'] = dict(human)
     included = [name for name, dimension in dimensions.items() if dimension is not None]
-    numeric = [dimensions[name]['score'] for name in included]
+    technical_weights = {
+        'configuration_variety': .15,
+        'difficulty_profile': .35,
+        'onset_alignment': .40,
+    }
+    technical = sum(
+        technical_weights[name] * (dimensions[name]['score'] if dimensions[name] is not None else 50.)
+        for name in technical_weights
+    )
+    human_score = float(human['score'])
+    raw = .30 * technical + .70 * human_score
+    calibration_power = 1.45
+    calibrated = 100. * (max(0., raw) / 100.) ** calibration_power
+
+    playability = _playability(text, validation)
+    caps = []
+    if playability['state'] == 'rejected':
+        caps.append(35.)
+    elif playability['state'] != 'passed':
+        caps.append(72.)
+    thresholds = (
+        ('hand_ergonomics', 55., 65.),
+        ('phrase_flow', 55., 68.),
+        ('motif_grammar', 52., 58.),
+        ('pulse_hierarchy', 45., 65.),
+        ('emotional_contour', 35., 68.),
+        ('charter_style', 35., 70.),
+    )
+    for name, minimum, cap in thresholds:
+        dimension = human['dimensions'].get(name)
+        if dimension is not None and dimension['score'] < minimum:
+            caps.append(cap)
+    if human['confidence'] < .72:
+        caps.append(72.)
+    if dimensions['onset_alignment'] is not None and dimensions['onset_alignment']['score'] < 58.:
+        caps.append(70.)
+    if human['dimensions']['emotional_contour'] is None:
+        caps.append(76.)
+    final_score = min([calibrated] + caps) if included or human_score else None
     return {
-        'schema': 'mct-chart-score/1',
-        'score': round(sum(numeric) / len(numeric), 2) if numeric else None,
+        'schema': 'mct-chart-score/2-human-calibrated',
+        'score': round(final_score, 2) if final_score is not None else None,
+        'raw_calibrated_score': round(calibrated, 2),
+        'calibration_power': calibration_power,
+        'score_caps': [round(value, 2) for value in caps],
         'score_basis': included,
+        'technical_score': round(technical, 2),
+        'human_score': round(human_score, 2),
+        'human_confidence': human['confidence'],
         'dimensions': dimensions,
         'configuration': configuration,
-        'playability': _playability(text, validation),
+        'playability': playability,
         'metrics': stats,
         'limitations': [
-            '总分是可用指标的等权平均。不同指标组合的报告应分开比较。',
+            '总分融合技术分与拟人分；拟人维度包含BPM脉冲、乐句、手顺、动机、情感和谱师风格。',
+            '缺失的拟人证据按中性分处理并限制最高分，不用其他维度自动补齐到90分。',
             '采音对齐只比较检测到的起音，留白、切分与长音仍需结合音乐判断。',
             '相似度只度量已选参考谱的配置重合，判断原创性仍需来源与人工核对。',
+            '这是启发式风险分，不等同于真实玩家试玩或专业谱师评审。',
         ],
     }
 

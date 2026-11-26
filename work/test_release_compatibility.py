@@ -30,12 +30,30 @@ class ReleaseCompatibilityTests(unittest.TestCase):
 
     def test_default_native_model_menu_is_baseline(self):
         text=Path(__file__).with_name('qml').joinpath('MctDashboard.qml').read_text(encoding='utf-8')
-        self.assertIn('model:["V4 配置规划器 · 基线"]',text)
+        self.assertIn('(v5.generation_engines || [])',text)
+        self.assertNotIn('if (v3.checkpoint)',text)
+        self.assertNotIn('kind: "v3"',text)
 
     def test_web_model_menu_has_no_unshipped_models(self):
         import re
         text=Path(__file__).with_name('training_dashboard.html').read_text(encoding='utf-8')
         select=re.search(r'<select id="genEngine".*?</select>',text,re.S)[0]
-        self.assertIn('value="v4" selected',select);self.assertNotIn('v4-transformer',select);self.assertNotIn('value="v3"',select)
+        self.assertIn('value="v5" selected',select);self.assertNotIn('v5-transformer',select);self.assertNotIn('value="v3"',select)
+        self.assertIn('core.generation_engines',text)
+        self.assertNotIn("if(d.v3?.checkpoint)engines.push",text)
+
+    def test_runtime_interpreter_exists_without_hardcoded_venv(self):
+        from runtime_python import python_executable
+        self.assertTrue(python_executable().is_file())
+
+    def test_desktop_entry_has_version_symbol_for_runtime_lock(self):
+        import mct_desktop_qt
+        self.assertEqual(mct_desktop_qt.VERSION, '0.6.0')
+
+    def test_v5_core_normalizes_legacy_engine_aliases(self):
+        from core_version import normalize_engine
+        self.assertEqual(normalize_engine('v4'), 'v5')
+        self.assertEqual(normalize_engine('v4-transformer'), 'v5-transformer')
+        self.assertEqual(normalize_engine('v5'), 'v5')
 
 if __name__=='__main__':unittest.main()

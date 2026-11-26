@@ -14,7 +14,7 @@ import sqlite3
 import time
 
 import numpy as np
-from chart_schema_v2 import discover_difficulties, level_value, read_text
+from chart_schema_v2 import discover_difficulties, field, level_value, read_text
 from chart_schema_v3 import parse_chart
 from mct_v4_core import (SCHEMA, FIELDS, SR, HOP, atomic_json, audio_context,
                          metrics, object_tail, phrase_events, fingerprint)
@@ -58,7 +58,7 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
     db.executescript('''
         CREATE TABLE phrases(id INTEGER PRIMARY KEY, song TEXT NOT NULL, split TEXT NOT NULL, chart_type TEXT NOT NULL,
           difficulty INTEGER, level REAL, bpm REAL, beats REAL, start REAL, entry_clear INTEGER,
-          motif TEXT, events TEXT, x BLOB, y BLOB);
+          motif TEXT, events TEXT, x BLOB, y BLOB, designer TEXT, source_chart TEXT);
         CREATE INDEX phrase_split ON phrases(split, chart_type, level, beats);
         CREATE TABLE charts(song TEXT, chart_type TEXT, difficulty INTEGER, level REAL, split TEXT, metrics TEXT);
         CREATE TABLE risks(id INTEGER PRIMARY KEY, features BLOB, label REAL, kind TEXT, report TEXT);
@@ -94,6 +94,7 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
                         chart_type=verified[identity]['chart_type']
                         cells = parse_chart(text, difficulty)
                         level = float(verified[identity]['constant'])
+                        designer = field(text, f'des_{difficulty}') or field(text, 'des')
                         if not 1 <= level <= 15.9:
                             raise ValueError('缺少有效定数/等级标签')
                         total = F(cells[-1]['end_beat'])
@@ -138,9 +139,10 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
                                 if F(c['beat']) < begin:
                                     incoming=max([incoming]+[F(c['start'])+object_tail(o,c['bpm'])*60/F(str(c['bpm'])) for o in c['objects']])
                                 clear = float(incoming) <= left+.001
-                                db.execute('INSERT INTO phrases(song,split,chart_type,difficulty,level,bpm,beats,start,entry_clear,motif,events,x,y) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                db.execute('INSERT INTO phrases(song,split,chart_type,difficulty,level,bpm,beats,start,entry_clear,motif,events,x,y,designer,source_chart) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                                            (digest,split,chart_type,difficulty,level,c['bpm'],length,left,int(clear),motif,
-                                            json.dumps(events,ensure_ascii=False),x.tobytes(),y.tobytes()))
+                                            json.dumps(events,ensure_ascii=False),x.tobytes(),y.tobytes(),
+                                            designer,str(path.resolve())))
                                 counts[split+'_phrases'] += 1
                         counts['charts'] += 1
                     except (ValueError, KeyError, IndexError, ZeroDivisionError) as exc:

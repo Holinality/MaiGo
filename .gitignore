@@ -38,3 +38,4 @@ setup.log
 checks/*.local.json
 !checks/compatibility-summary.json
 configs/*.bak
+work/vendor/MiaView_Web/player/

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <link rel="icon" href="/assets/mct-logo.svg" type="image/svg+xml">
-  <title>Mai Go!!!!! v0.5.1</title>
+  <link rel="icon" href="/assets/mct-logo.png?v=anon-official-20261125" type="image/png">
+  <title>Mai Go!!!!! v0.6.0</title>
   <style>
     :root{--bg:#0c0e13;--side:#11141b;--panel:#151923;--panel2:#1a1f2b;--line:#252b39;--text:#f3f5f8;--muted:#8e97a8;--blue:#6388ff;--cyan:#45cbd5;--green:#55d79a;--amber:#f5b85c;--red:#ff7185;--radius:14px}
     *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-size:14px}
@@ -41,7 +41,7 @@
     /* pastel anime-inspired refresh: airy, soft, still a readable console */
     :root{--bg:#0d101a;--side:#111522;--panel:#171c2a;--panel2:#1d2333;--line:#2b3347;--text:#f7f7ff;--muted:#9ca7bc;--blue:#92a1ff;--cyan:#79dbe8;--green:#78ddb7;--amber:#ffd083;--red:#ff92ad}
     body:before,body:after{content:"";position:fixed;pointer-events:none;z-index:-1}body:before{inset:0;background:linear-gradient(115deg,#dceefa,#edf4ff 53%,#e9e8f8);opacity:1}body:after{display:none}
-    .sidebar{background:linear-gradient(180deg,#131827f5,#0e121df5)}.logo{background:linear-gradient(145deg,#a897ff,#718cff);box-shadow:0 10px 28px #8c7dff38}.nav a.active{background:linear-gradient(90deg,#917fff20,#72dccc0d);border-color:#8179dc55}.nav a.active i{background:#a89cff;box-shadow:0 0 0 4px #9d8fff1a}
+    .sidebar{background:linear-gradient(180deg,#131827f5,#0e121df5)}.logo{background:linear-gradient(145deg,#ffd8e8,#bff4ef);box-shadow:0 10px 28px #f18db538}.nav a.active{background:linear-gradient(90deg,#ff9dc520,#72dccc0d);border-color:#f294bd55}.nav a.active i{background:#f08ab7;box-shadow:0 0 0 4px #f08ab71a}
     .card{background:linear-gradient(145deg,#191f2eea,#151a27ed);box-shadow:0 14px 42px #05071330;backdrop-filter:blur(12px)}.release-hero{background:linear-gradient(120deg,#222741e8,#171d2de8 60%,#182930dc);border-color:#3a4160}.release-hero:before{content:"✦  🍑";position:absolute;right:19%;top:13px;color:#d7ceff66;font-size:18px;letter-spacing:.5em}.release-tags .accent{color:#e3ddff;border-color:#aa98ff55;background:#a28cff15}
     .resource-shell{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(300px,.8fr);gap:13px}.resource-card{overflow:hidden;position:relative}.resource-card:after{content:"✧";position:absolute;right:18px;top:10px;color:#a7b0ff25;font-size:34px}.gauge-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.gauge{display:grid;justify-items:center;gap:8px;padding:16px 8px 12px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(180deg,#202638,#1b2130)}.gauge-ring{--value:0;--color:var(--blue);width:94px;height:94px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--color) calc(var(--value)*1%),#30374a 0);position:relative;transition:background .45s ease;box-shadow:0 8px 24px #0003}.gauge-ring:before{content:"";position:absolute;inset:9px;border-radius:50%;background:#1a2030;box-shadow:inset 0 0 0 1px #ffffff09}.gauge-ring strong{position:relative;z-index:1;font-size:18px;font-weight:700}.gauge>b{font-size:11px}.gauge>small{color:var(--muted);font-size:9px;text-align:center;min-height:24px;line-height:1.4}.hardware-info .info{background:linear-gradient(145deg,#202638,#1b2130)}
     #hardware{scroll-margin-top:86px}.topbar+#hardware{margin-top:0}.section-head h2{font-size:15px}.status-pill.run{color:#9aebca;background:#78ddb712;border-color:#78ddb735}.btn.primary{background:linear-gradient(135deg,#899aff,#9987ee);border-color:#9d9aff}.bar>i,.fill{background:linear-gradient(90deg,#91a3ff,#b499ff)}
@@ -81,7 +81,7 @@
     .hardware-badges{display:flex;justify-content:flex-end;gap:8px;min-width:0;max-width:78%}.hardware-badges .tag,.hardware-badges .cpu-tag{display:block;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#ffffffb8!important;color:#687188!important;border-color:#ffffffd9!important;box-shadow:0 5px 15px #7883a80d,inset 0 1px 0 #fff}
     @media(max-width:620px){.resource-card .panel-title{align-items:flex-start;flex-direction:column}.hardware-badges{justify-content:flex-start;max-width:100%;width:100%}.hardware-badges .tag{max-width:50%}}
     @property --value{syntax:'<number>';inherits:false;initial-value:0}.sidebar{background:linear-gradient(180deg,#f7f8ffa6,#eef1fca6);backdrop-filter:blur(28px) saturate(1.22);-webkit-backdrop-filter:blur(28px) saturate(1.22);box-shadow:10px 0 38px #7781a812}.gauge-ring{transition:--value .82s cubic-bezier(.16,1,.3,1),transform .45s var(--bounce),box-shadow .45s var(--spring)}.gauge-ring:after{content:"";position:absolute;inset:-5px;border-radius:50%;border:1px solid color-mix(in srgb,var(--color) 35%,transparent);opacity:.35;animation:ring-breathe 3.4s cubic-bezier(.45,.05,.35,.95) infinite}@keyframes ring-breathe{0%,100%{transform:scale(.96);opacity:.16}50%{transform:scale(1.045);opacity:.42}}
-    /* V4 light glass: alpha belongs to surfaces, never to text or controls. */
+    /* V5 light glass: alpha belongs to surfaces, never to text or controls. */
     :root{--blue:#5eabe0;--text:#28445f;--muted:#587089}
     body:before{background:linear-gradient(115deg,#dceefa,#edf4ff 53%,#e9e8f8);opacity:1}
     .sidebar{background:#eaf4ff3d;backdrop-filter:blur(18px) saturate(1.12);-webkit-backdrop-filter:blur(18px) saturate(1.12)}
@@ -89,16 +89,47 @@
     .topbar{background:#ffffff4d!important}.quick,.info,.field,.gauge,.hardware-info .info{background:#f5faff66!important}
     .path-row input,.gen-select,input[type=number],#v4Checkpoint{background:#f5faff80;color:#28445f;border:1px solid #c9dfef;border-radius:16px}
     #v4Checkpoint{padding:12px 16px;min-height:46px}.btn.primary{background:linear-gradient(135deg,#64afe1,#7fafe6);border-color:#8fc3e8}
-    /* Higher-contrast secondary copy on transparent V4 surfaces. */
+    /* Higher-contrast secondary copy on transparent V5 surfaces. */
     :root{--muted:#46566b}
     .mode-note,.control-note,.label,.sub,.title p,.gen-field label,.field label,.quick span,.info span,.gauge small,.side-foot small,.nav-label{color:#46566b!important}
     input::placeholder,textarea::placeholder{color:#59687b!important;opacity:1}
+    /* Chihaya Anon stage artwork, using the saved source image supplied by the user. */
+    :root{--anon-pink:#ff91bd;--anon-rose:#ffd1e3;--anon-mint:#7fdfda;--anon-violet:#a99bff}
+    body{background:
+      radial-gradient(circle at 82% 4%,#ffb5d33d,transparent 31%),
+      radial-gradient(circle at 8% 92%,#8de8e32b,transparent 28%),
+      linear-gradient(115deg,#e8f4ff,#f8f5ff 54%,#fff2f8)!important}
+    body::after{display:block!important;content:"";position:fixed;right:-18px;top:48px;width:min(600px,46vw);
+      aspect-ratio:1800/2160;background:url('/assets/anon-logo-source.webp?v=hero-20261125') right top/contain no-repeat;
+      opacity:.26;pointer-events:none;z-index:0}
+    .app{position:relative;z-index:1}
+    .topbar{background:linear-gradient(90deg,#fff7fb99,#f5fbffa8 56%,#f7f2ffa8)!important;
+      box-shadow:0 14px 35px #ba7f9c16}
+    .release-hero{border-color:#ffb5d366!important;background:
+      linear-gradient(120deg,#fff4f9e8,#f7fbffe8 55%,#edfffecc)!important;
+      box-shadow:0 18px 46px #c2799922,inset 0 1px 0 #fff}
+    .release-hero:before,.release-hero:after{content:none!important;display:none!important}
+    .release-copy h2{background:linear-gradient(90deg,#704f67,#b65783 46%,#4d8f94);
+      -webkit-background-clip:text;background-clip:text;color:transparent}
+    .btn.primary{background:linear-gradient(135deg,#ff8fbe,#a99bff);border-color:#ffacd0!important;
+      box-shadow:0 8px 18px #e77aa52b}
+    .btn.primary:hover:not(:disabled){background:linear-gradient(135deg,#ff7eb5,#9888ff)!important}
+    .preview-badge,.release-tags .accent{background:linear-gradient(90deg,#fff0f7,#edfdfb)!important;
+      border-color:#ffb5d38c!important;color:#9c4f77!important}
+    .tag{background:#fff7fbcf!important;border-color:#f0d7e5!important;color:#78566b!important}
+    .side-foot{background:linear-gradient(145deg,#fff5fabb,#f2fffdf2)!important;border-color:#f1cbdc!important}
+    .card,.panel,.mode-note{box-shadow:0 14px 38px #7c86a314,inset 0 1px 0 #fff}
+    .nav a.active{background:linear-gradient(90deg,#ffd8e8,#dffaf6)!important;color:#764f69!important}
+    .nav a.active i{background:#ff83b4!important;box-shadow:0 0 0 4px #ff9bc41c}
+    .info:nth-child(3n+1),.quick:nth-child(3n+1){border-color:#ffc8de88}
+    .info:nth-child(3n+2),.quick:nth-child(3n+2){border-color:#bfe9e588}
+    @media(max-width:720px){body::after{width:350px;right:-88px;top:54px;opacity:.15}}
   </style>
 </head>
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><div class="logo"><img src="/assets/mct-logo.svg" alt=""></div><div><b>Mai Go!!!!!</b><small>谱面生成与训练</small><span class="preview-badge">v0.5.1</span></div></div>
+    <div class="brand"><div class="logo"><img src="/assets/mct-logo.png?v=anon-official-20261125" alt="千早爱音"></div><div><b>Mai Go!!!!!</b><small>谱面生成与训练</small><span class="preview-badge">V5 · v0.6.0</span></div></div>
     <div class="nav-label">Workspace</div>
     <nav class="nav"><a class="active" href="#model-overview"><i></i>模型概览</a><a href="#hardware"><i></i>系统资源</a><a href="#syntax-v3"><i></i>训练工作台</a><a href="#generate"><i></i>谱面生成 / 修改</a></nav>
     <div class="side-foot"><div class="side-state"><i id="sideDot" class="dot"></i><span id="sideState">等待数据</span></div><small id="sideDetail">正在连接本地训练服务…</small></div>
@@ -107,29 +138,32 @@
     <header class="topbar"><div class="title"><h1>Mai Go!!!!!</h1><p id="modelName">谱面生成与训练</p></div><div class="sync"><i class="pulse"></i><span id="lastSync">实时数据连接中</span></div></header>
 
     <section id="model-overview">
-      <div class="card release-hero"><div class="release-copy"><h2>Mai Go!!!!! v0.5.1</h2><p>音频采音、手顺与跨段配置衔接 · 标准 / DX</p></div><div class="release-tags"><span id="v4HeroParams">— Transformer</span></div></div>
+      <div class="card release-hero"><div class="release-copy"><h2>Mai Go!!!!! · V5 Core</h2><p>MERT 音乐语义、采音、手顺与跨段配置衔接 · 标准 / DX · v0.6.0</p></div><div class="release-tags"><span id="v4HeroParams">— Transformer</span></div></div>
     </section>
 
     <section id="syntax-v3">
       <div class="card panel" style="margin-bottom:20px">
-        <div class="panel-title"><b id="v4TrainingTitle">Mai Go!!!!! v0.5.1 · Transformer 训练</b><span id="v4State" class="tag">正在连接</span></div>
-        <p class="mode-note">训练学习快速出音的键位变化和上下段配置衔接，并加强已标记的非法组合监督。训练集相同且缓存已通过校验时，可直接使用现有切片。</p>
+        <div class="panel-title"><b id="v4TrainingTitle">Mai Go!!!!! v0.6.0 · Transformer 训练</b><span id="v4State" class="tag">正在连接</span></div>
+        <p class="mode-note">训练使用 All-In-One 主歌/副歌等语义段落、真实切片接缝、手顺几何和独立无理标签，学习全曲密度分配、配置衔接与非法组合。缓存通过校验时可直接复用。</p>
         <div class="gen-field"><label>官谱目录</label><div class="path-row"><input id="v4Source"><button class="btn" onclick="pickFile('output','v4Source')">选择目录</button></div></div>
         <div class="gen-field"><label>已有音频缓存目录</label><div class="path-row"><input id="v4Cache"><button class="btn" onclick="pickFile('output','v4Cache')">选择缓存</button></div></div>
         <div class="generate-grid" style="margin-top:12px">
           <div class="gen-field"><label title="过多会过拟合；过少可能欠拟合">训练轮数</label><input id="v4Epochs" type="number" value="15" min="1" max="100"></div>
           <div class="gen-field"><label title="每个计算批次的窗口数；增大提高吞吐并增加显存">Transformer Batch</label><input id="v4Batch" type="number" value="4" min="1" max="8"></div>
           <div class="gen-field"><label title="累计多个批次再更新；等效 Batch 为 Batch × 梯度累积">梯度累积</label><input id="v4Accum" type="number" value="8" min="1" max="64"></div>
+          <div class="gen-field"><label title="连续多少轮验证指标未改善后停止，并保留最佳检查点">早停耐心</label><input id="v4Patience" type="number" value="5" min="1" max="50"></div>
           <div class="gen-field"><label title="数据加载进程数；过大占用更多内存，0 在训练进程加载">加载进程</label><input id="v4Workers" type="number" value="2" min="0" max="8"></div>
           <div class="gen-field"><label title="过大可能震荡；过小收敛慢">学习率</label><input id="v4Lr" type="number" value="0.0003" min="0.000001" step="0.0001" max="0.01"></div>
           <div class="gen-field"><label title="0 不限时；更小会更早停止，可能未完成轮数">时限（小时）</label><input id="v4Hours" type="number" value="8" min="0" max="72"></div>
+          <div class="gen-field"><label title="前 5% 更新线性升到基础学习率">Warmup 比例</label><input id="v4Warmup" type="number" value="0.05" min="0" max="0.5" step="0.01"></div>
+          <div class="gen-field"><label title="余弦衰减末端保留的基础学习率比例">最低 LR 比例</label><input id="v4MinLR" type="number" value="0.1" min="0.01" max="1" step="0.01"></div>
           <div class="gen-field"><label title="增大覆盖更多反例但检查更慢；减小可能使泛化评估不稳定">无理标签原片段数</label><input id="v4Audit" type="number" value="256" min="256" max="4096"></div>
           <div class="gen-field"><label title="权重衰减：增大约束更强，过大欠拟合；过小可能过拟合">Weight decay</label><input id="v4Decay" type="number" value="0.01" min="0" max="1" step="0.001"></div>
           <div class="gen-field"><label title="梯度范数上限：过大可能不稳定；过小收敛慢">梯度裁剪</label><input id="v4Clip" type="number" value="1" min="0.01" max="100" step="0.1"></div>
         </div>
         <div class="control-row" style="margin:16px 0">
           <label class="mode-note"><input id="v4Enhanced" type="checkbox" disabled> 强化配置规划与长音记忆（新增模块需后训练）</label>
-          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">重切片并训练 0.5.1</button>
+          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">重切片并训练 0.6.0</button>
           <button class="btn" id="v4TransformerUpgrade" onclick="v4Action('transformer-upgrade')">复用旧缓存升级并训练</button>
           <button class="btn" id="v4Transformer" onclick="v4Action('transformer')">使用现有缓存从零训练</button>
           <button class="btn primary" id="v4Finetune" onclick="v4Action('transformer-finetune')">使用现有缓存微调</button>
@@ -208,7 +242,7 @@
 
     <section id="generate">
       <div class="section-head"><h2>谱面生成 / 修改</h2><span id="genState">未运行</span></div>
-      <div class="mode-note"><label>谱面引擎 <select id="genEngine" class="gen-select" onchange="selectEngine()"><option value="v4" selected>V4 配置规划器 · 基线</option></select></label><p id="engineNote"></p></div>
+      <div class="mode-note"><label>谱面引擎 <select id="genEngine" class="gen-select" onchange="selectEngine()"><option value="v5" selected>V5 配置规划器 · 基线</option></select></label><p id="engineNote"></p></div>
       <div class="grid-2">
         <div class="card panel"><div class="panel-title"><b>输入与生成参数</b><span class="tag">Audio / Fit</span></div>
           <div class="gen-field"><label>音频文件</label><div class="path-row"><input id="genAudio" placeholder="选择 MP3 / WAV / FLAC…"><button class="btn" onclick="pickFile('audio','genAudio')">浏览</button></div></div>
@@ -217,19 +251,20 @@
           <div class="gen-field" style="margin-top:10px"><label>段落标注 JSON / CSV / LAB（可选）</label><div class="path-row"><input id="genSections" placeholder="留空自动识别；生成后可编辑 section-labels-used.json"><button class="btn" onclick="pickFile('sections','genSections')">浏览</button></div></div>
           <div class="generate-grid" style="margin-top:12px">
             <div class="gen-field"><label>模式</label><select id="genMode" class="gen-select"><option value="audio">纯音频生成</option><option value="fit" selected>Fit：保留原采音</option></select></div>
-            <div class="gen-field"><label>检查点（不自动替换）</label><select id="genCheckpoint" class="gen-select" onchange="refresh()"><option value="">请选择训练检查点</option></select></div>
-            <div class="gen-field"><label>谱面类型 · V4</label><select id="genChartType" class="gen-select"><option value="dx">DX · 含 Touch</option><option value="standard">标准 · 无 Touch</option></select></div>
+            <div class="gen-field" id="genCheckpointField" hidden><label>Transformer 检查点（不自动替换）</label><select id="genCheckpoint" class="gen-select" onchange="refresh()"><option value="">请选择训练检查点</option></select></div>
+            <div class="gen-field"><label>谱面类型 · V5</label><select id="genChartType" class="gen-select"><option value="dx">DX · 含 Touch</option><option value="standard">标准 · 无 Touch</option></select></div>
             <div class="gen-field"><label>难度槽</label><select id="genDifficulty" class="gen-select"><option value="2">BASIC</option><option value="3">ADVANCED</option><option value="4">EXPERT</option><option value="5" selected>MASTER</option><option value="6">Re:MASTER</option></select></div>
           </div><div class="generate-grid" style="margin-top:10px">
             <div class="gen-field"><label>定数 · 控制配置强度</label><input id="genLevel" class="gen-select" type="number" min="1" max="15.9" step="0.1" value="12.0"></div><div class="gen-field"><label>BPM · 每分钟节拍</label><input id="genBpm" class="gen-select" type="number" min="0" step="0.001" placeholder="留空自动识别"></div><div class="gen-field"><label>乐曲偏移 first · 秒</label><input id="genOffset" type="number" step="0.001" min="-3600" max="3600" placeholder="留空自动识别 / 读取原谱"></div>
           </div>
           <div id="genV4Options"><div class="generate-grid" style="margin-top:10px">
-            <div class="gen-field"><label for="genPlanningMode">V4 规划方式</label><select id="genPlanningMode" class="gen-select"><option value="accent-first" selected>重音优先 · 默认</option><option value="joint">联合规划</option><option value="when-what-where">三段规划 · When / What / Where</option><option value="song-workload">三段规划 · 全曲负荷实验（Audio）</option><option value="locked-when">Audio · 先选并锁定采音</option></select></div>
+            <div class="gen-field"><label for="genPlanningMode">V5 规划方式</label><select id="genPlanningMode" class="gen-select"><option value="accent-first" selected>重音优先 · 默认</option><option value="joint">联合规划</option><option value="when-what-where">三段规划 · When / What / Where</option><option value="song-workload">三段规划 · 全曲负荷实验（Audio）</option><option value="locked-when">Audio · 先选并锁定采音</option></select></div>
             <div class="gen-field"><label for="genGameVersion">目标游戏版本 · 实验</label><select id="genGameVersion" class="gen-select"><option value="">不指定</option></select></div>
             <div class="gen-field"><label for="genSeed">随机种子 · 可选</label><input id="genSeed" class="gen-select" type="number" min="0" max="4294967295" step="1" placeholder="留空自动随机"></div>
           </div></div>
           <div class="mode-note">Fit 模式只重新配置键位和手法，输出时间点逐项沿用原谱面。训练运行时需先暂停，避免生成任务争抢 GPU。</div>
-          <div class="control-row" style="margin-top:13px"><button id="genStartBtn" class="btn primary" onclick="startGenerate()">开始生成</button><button id="genStopBtn" class="btn danger" onclick="stopGenerate()">停止生成</button><button id="genPreviewBtn" class="btn" disabled onclick="openChartPreview()">MiaView 实时预览</button><button id="genMiaCodeBtn" class="btn" disabled onclick="openMiaCode()">在 MiaCode 打开</button></div>
+          <div class="control-row" style="margin-top:13px"><button id="genStartBtn" class="btn primary" onclick="startGenerate()">开始生成</button><button id="genStopBtn" class="btn danger" onclick="stopGenerate()">停止生成</button><button id="genPreviewBtn" class="btn" disabled onclick="openChartPreview()">MiaView 实时预览</button><button id="genMiaCodeBtn" class="btn" onclick="openMiaCode()">MiaCode</button></div>
+          <p id="toolStatusText" class="control-note"></p>
         </div>
         <div class="card panel"><div class="panel-title"><b>生成日志</b><span id="genOutputText" class="tag">尚无输出</span></div><p id="genScoreText" class="mode-note" hidden></p><pre id="genLog" class="log gen-log">尚无生成日志。</pre></div>
       </div>
@@ -297,7 +332,7 @@
 </div>
 <div id="toast" class="toast"></div>
 <script>
-const $=id=>document.getElementById(id), history=[];let historyLoaded=false,configLoaded=false,token='';
+const $=id=>document.getElementById(id), history=[];let historyLoaded=false,configLoaded=false,token='',toolStatus={};
 const num=(v,d=1)=>v==null?'—':Number(v).toFixed(d), compact=v=>v==null?'—':Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:2}).format(v);
 function duration(s){if(s==null||!isFinite(s))return '—';s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h}时 ${m}分`:`${m}分 ${s%60}秒`}
 function size(b){if(!b)return '—';return b>1073741824?`${(b/1073741824).toFixed(2)} GB`:`${(b/1048576).toFixed(1)} MB`}
@@ -305,7 +340,10 @@ function setBar(id,value){$(id).style.width=`${Math.min(100,Math.max(0,value||0)
 function setGauge(id,value){$(id).style.setProperty('--value',Math.min(100,Math.max(0,value||0)))}
 function draw(){const c=$('chart'),dpr=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;c.width=w*dpr;c.height=h*dpr;const x=c.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,h);x.strokeStyle='#252b39';x.lineWidth=1;for(let i=0;i<4;i++){let y=12+i*(h-30)/3;x.beginPath();x.moveTo(0,y);x.lineTo(w,y);x.stroke()}if(history.length<2)return;const vals=history.map(v=>v.loss),lo=Math.min(...vals),hi=Math.max(...vals),span=Math.max(.001,hi-lo);x.beginPath();history.forEach((v,i)=>{const px=i/(history.length-1)*w,py=12+(hi-v.loss)/span*(h-30);i?x.lineTo(px,py):x.moveTo(px,py)});x.strokeStyle='#7896ff';x.lineWidth=2;x.stroke();x.lineTo(w,h-18);x.lineTo(0,h-18);x.closePath();const g=x.createLinearGradient(0,0,0,h);g.addColorStop(0,'#6388ff35');g.addColorStop(1,'#6388ff00');x.fillStyle=g;x.fill()}
 function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||{};
-  renderV4(d);renderV3(d.v3||{},t.state!=='stopped'||d.generation?.state==='running'||!!d.v4?.active);
+  const core=d.v5||d.v4||({});
+  const tools=d.tools||({});
+  toolStatus=tools;
+  renderV4({...d,v4:core});renderV3(d.v3||{},t.state!=='stopped'||d.generation?.state==='running'||!!core.active);
   if(!historyLoaded&&d.history?.length){d.history.forEach(v=>history.push({loss:Number(v.loss),update:v.update}));historyLoaded=true;draw()}
   $('modelName').textContent=`${m.name} · ${g.name||m.profile||'NVIDIA GPU'}`;$('lastSync').textContent=`已同步 ${d.timestamp.slice(11)}`;
   token=d.control_token||token;const running=t.state==='running',paused=t.state==='paused';$('sideDot').className=`dot ${running?'run':''}`;$('sideState').textContent=running?'训练运行中':paused?'训练已暂停':'训练已停止';$('sideDetail').textContent=running?`Epoch ${t.epoch} · Batch ${t.batch.toLocaleString()}`:paused?'进程已挂起，显存状态保留':'可修改参数或启动训练';$('statusPill').className=`status-pill ${running?'run':''}`;$('statusPill').textContent=running?'● 运行中':paused?'● 已暂停':'● 已停止';
@@ -325,10 +363,20 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
   const gen=d.generation||{},genRunning=gen.state==='running',gr=gen.result||{};
   const accepted=gen.output_ready&&gr.passed===true;
   $('genState').textContent=genRunning?`运行中 · PID ${gen.pid}`:(accepted?'独立检测通过':({cancelled:'已取消',failed:'生成失败',interrupted:'任务异常中断',rejected:'验收未通过',idle:'尚未开始'})[gen.state]||'未运行 / 未验收');
-  const transformer=$('genEngine').value==='v4-transformer',choice=$('genCheckpoint'),oldChoice=choice.value;
-  const items=transformer?(d.v4?.generation_checkpoints||[]):[{path:'latest',label:'当前引擎最新检查点'}],sig=JSON.stringify(items.map(x=>[x.path,x.label,x.capabilities]));
-  if(choice.dataset.signature!==sig){choice.replaceChildren(new Option('请选择训练检查点',''));for(const item of items)choice.add(new Option(item.label,item.path));choice.value=transformer?oldChoice:'latest';choice.dataset.signature=sig}
-  const isV4=['v4','v4-transformer'].includes($('genEngine').value);
+  const engines=(core.generation_engines||[]).map(item=>[item.kind,item.label]);
+  if(!engines.length)engines.push(['','没有可用模型']);
+  const engineSelect=$('genEngine'),engineSignature=JSON.stringify(engines);
+  if(engineSelect.dataset.signature!==engineSignature){
+    const previous=engineSelect.value;
+    engineSelect.replaceChildren(...engines.map(([value,label])=>new Option(label,value)));
+    if(engines.some(([value])=>value===previous))engineSelect.value=previous;
+    engineSelect.dataset.signature=engineSignature;
+  }
+  const transformer=$('genEngine').value==='v5-transformer',choice=$('genCheckpoint'),oldChoice=choice.value;
+  const items=transformer?(core.generation_checkpoints||[]):[],sig=JSON.stringify(items.map(x=>[x.path,x.label,x.capabilities]));
+  if(choice.dataset.signature!==sig){choice.replaceChildren(new Option('请选择训练检查点',''));for(const item of items)choice.add(new Option(item.label,item.path));choice.value=transformer?oldChoice:'';choice.dataset.signature=sig}
+  $('genCheckpointField').hidden=!transformer;
+  const isV4=['v5','v5-transformer'].includes($('genEngine').value);
   const version=$('genGameVersion');
   if(version.options.length===1&&(d.game_versions||[]).length){
     for(const [id,name] of d.game_versions.entries())version.add(new Option(name,String(id)));
@@ -341,34 +389,40 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
   }
   const selectedItem=items.find(x=>x.path===choice.value),requestedCapability=`${$('genChartType').value}:${$('genMode').value}:d${$('genDifficulty').value}`;
   const certified=!transformer||!!selectedItem?.capabilities?.includes(requestedCapability);
-  $('genStartBtn').disabled=genRunning||running||!!d.v3?.active||!!d.v4?.active||(transformer?(!choice.value||!certified):!d[$('genEngine').value]?.checkpoint);$('genStopBtn').disabled=!genRunning;
+  const engineAvailable=(core.generation_engines||[]).some(item=>item.kind===$('genEngine').value);
+  const inputReady=$('genAudio').value.trim()&&($('genMode').value==='audio'||$('genChart').value.trim());
+  $('genStartBtn').disabled=genRunning||running||!!d.v3?.active||!!core.active||!engineAvailable||!inputReady||(transformer?(!choice.value||!certified):false);$('genStopBtn').disabled=!genRunning;
   if(transformer&&choice.value&&!certified&&!genRunning)$('genState').textContent=`未认证：${requestedCapability}，不能启动`;
-  $('genOutputText').textContent=gen.error|| (gr.playability?`MaiMuriDX 静态 ${gr.static_count??'未完成'} / 动态 ${gr.dynamic_count??'未完成'} · ${gr.checkpoint||'检查点未记录'}`:(gen.output_ready?'旧输出未通过独立验收':'尚无已验收输出'));
+  $('genOutputText').textContent=gen.error|| (gr.playability?`MaiMuriDX 静态 ${gr.static_count??'未完成'} / 动态 ${gr.dynamic_count??'未完成'} · ${gr.checkpoint||'检查点未记录'}${gr.section_expression_active?' · 段落声学增强':''}`:(gen.output_ready?'旧输出未通过独立验收':'尚无已验收输出'));
   const scoreReady=gen.output_ready&&typeof gr.chart_score==='number';
-  $('genPreviewBtn').disabled=$('genMiaCodeBtn').disabled=!(gen.output_ready&&gr.playability==='passed');
+  const previewReady=!!(gen.output_ready&&gr.playability==='passed');
+  const miaCodeReady=!!(tools.miacode?.available);
+  $('genPreviewBtn').disabled=!previewReady;
+  $('genMiaCodeBtn').disabled=miaCodeReady?!previewReady:false;
+  $('genMiaCodeBtn').textContent=miaCodeReady?'在 MiaCode 打开':'选择 MiaCode';
+  $('toolStatusText').textContent=`MiaView：本地 Web · ${tools.miaview?.available?'就绪':'不可用'}　MiaCode：${tools.miacode?.path||'尚未配置'}`;
   $('genScoreText').hidden=!scoreReady;
-  $('genScoreText').textContent=scoreReady?`谱面评分 ${gr.chart_score.toFixed(1)} / 100${typeof gr.reference_geometry_overlap==='number'?` · 与原谱配置重合 ${gr.reference_geometry_overlap.toFixed(1)}%`:''}`:'';
+  $('genScoreText').textContent=scoreReady?`综合谱面评分 ${gr.chart_score.toFixed(1)} / 100${typeof gr.chart_score_human==='number'?` · 拟人 ${gr.chart_score_human.toFixed(1)} · 手顺 ${(gr.chart_score_dimensions?.hand_ergonomics?.score??0).toFixed(1)} · 乐句 ${(gr.chart_score_dimensions?.phrase_flow?.score??0).toFixed(1)}`:''}${typeof gr.reference_geometry_overlap==='number'?` · 与原谱配置重合 ${gr.reference_geometry_overlap.toFixed(1)}%`:''}`:'';
 
   const gl=$('genLog'),genNearBottom=gl.scrollHeight-gl.scrollTop-gl.clientHeight<35;if(gen.log!=null&&gl.textContent!==gen.log){gl.textContent=gen.log;if(genNearBottom)gl.scrollTop=gl.scrollHeight}
   const vp=d.v3?.progress||{};
   $('modelName').textContent='谱面生成与训练 · '+(g.name||'RTX 5070');
-  $('sideDot').className='dot '+(d.v4?.active?'run':'');
-  $('sideState').textContent='V4 · '+$('v4State').textContent;
-  const v4p=d.v4?.progress||{};
-  $('sideDetail').textContent=`${d.v4?.view?.stage||'待启动'} · ${v4p.batch||0}/${v4p.batches||0}`;
-  const ov=d.v4?.overview||{},vm=ov.model||{},vd=ov.data||{};
+  $('sideDot').className='dot '+(core.active?'run':'');
+  $('sideState').textContent='V5 · '+$('v4State').textContent;
+  const v4p=core.progress||{};
+  $('sideDetail').textContent=`${core.view?.stage||'待启动'} · ${v4p.batch||0}/${v4p.batches||0}`;
+  const ov=core.overview||{},vm=ov.model||{},vd=ov.data||{};
   $('v4HeroParams').textContent=vm.parameters?`${(vm.parameters/1e6).toFixed(2)}M Transformer`:'— Transformer';
   $('params').textContent=vm.parameters?`${vm.parameters.toLocaleString()} parameters`:'— parameters';
   for(const [id,key] of Object.entries({dmodel:'d_model',heads:'nhead',encoder:'encoder_layers',decoder:'decoder_layers',dimff:'dim_ff',precision:'precision'}))$(id).textContent=vm[key]??'—';
-  $('profile').textContent=vm.profile||'V4';
+  $('profile').textContent=vm.profile||'V5';
   $('trainSamples').textContent=vd.splits?.train?.toLocaleString()??'—';$('valSamples').textContent=vd.splits?.validation?.toLocaleString()??'—';
-  $('cacheTotal').textContent='V4 · 独立检查点';
-  $('checkpoints').textContent=(vm.checkpoint||'尚无 V4 Transformer 训练检查点')+'\n'+(vm.generation_note||'等待 V4 信息');
-  if($('genEngine').value==='v3'&&!d.v3?.checkpoint&&!genRunning)$('genState').textContent='等待 V3 检查点 · 历史日志不代表本次结果';
+  $('cacheTotal').textContent='V5 · 独立检查点';
+  $('checkpoints').textContent=(vm.checkpoint||'尚无 V5 Transformer 训练检查点')+'\n'+(vm.generation_note||'等待 V5 信息');
 }
-function selectEngine(){const engine=$('genEngine').value;$('genV4Options').hidden=!['v4','v4-transformer'].includes(engine);$('engineNote').textContent=engine==='v4-transformer'?'手顺与跨段配置规划；Audio 默认限制 4/8/12/16/24 分网格与静音尾；Fit 保留原采音并预看后段。旧版检查点仍可明确选择，须通过整谱验收。':engine==='v4'?'配置规划器单独运行：用于与 Transformer 联合模型对照。':'V3 旧模型对照，不加载 V4 权重。';$('genStartBtn').disabled=true;refresh()}
+function selectEngine(){const engine=$('genEngine').value;$('genV4Options').hidden=!['v5','v5-transformer'].includes(engine);$('engineNote').textContent=engine==='v5-transformer'?'V5 使用当前版本已完成训练的权重，并保留整谱独立验收。':engine==='v5'?'V5 配置规划器基线：生成完整配置并进行独立规则验收。':'当前没有可运行的谱面模型，请先导入配置数据库或完成训练。';$('genStartBtn').disabled=true;refresh()}
 let v4Loaded=false,v4LearningSupported=false;
-const v4Fields={v4Epochs:'epochs',v4Batch:'batch_size',v4Accum:'gradient_accumulation',v4Workers:'num_workers',v4Lr:'learning_rate',v4Hours:'hours',v4Audit:'audit_samples',v4Decay:'weight_decay',v4Clip:'grad_clip'};
+const v4Fields={v4Epochs:'epochs',v4Batch:'batch_size',v4Accum:'gradient_accumulation',v4Workers:'num_workers',v4Lr:'learning_rate',v4Hours:'hours',v4Patience:'early_stopping_patience',v4Warmup:'warmup_fraction',v4MinLR:'min_lr_ratio',v4Audit:'audit_samples',v4Decay:'weight_decay',v4Clip:'grad_clip'};
 function renderV4(d){
  v4LearningSupported=!!d.v4?.learning_profiles;$('v4Enhanced').disabled=!!d.v4?.active||!v4LearningSupported;if(!v4Loaded)$('v4Enhanced').checked=(d.v4?.config?.learning_profile||'plan-sustain-v1')==='plan-sustain-v1';
  const v=d.v4||{},p=v.progress||{},detail=v.view||{},busy=!!v.active,other=!!d.v3?.active||!!d.generation?.active||['running','paused'].includes(d.training?.state);
@@ -377,28 +431,29 @@ function renderV4(d){
  const picker=$('v4Checkpoint'),selected=picker.value,choices=v.transformer_checkpoints||[],signature=JSON.stringify(choices.map(x=>[x.path,x.label]));
  if(picker.dataset.signature!==signature){picker.replaceChildren(new Option('选择已保存的检查点',''));for(const item of choices)picker.add(new Option(item.label,item.path));picker.value=selected;picker.dataset.signature=signature}
  picker.disabled=busy;$('v4ContinueCheckpoint').disabled=busy||other||!picker.value;
- const trainingVersion=v.version||'0.5.1';
+ const trainingVersion=v.version||'0.6.0';
  $('v4TrainingTitle').textContent=`${v.app_name||'Mai Go!!!!!'} v${trainingVersion} · Transformer 训练`;
  $('v4TransformerBoth').textContent=`重切片并训练 ${trainingVersion}`;
  $('v4CacheState').textContent=v.semantic_cache_ready?`多尺度缓存已校验 · 可用于 ${trainingVersion} 训练`:(v.cache_reason||'正在检查缓存');
  $('v4Saved').textContent=p.checkpoint?`最近安全保存 ${p.saved_updates} 次更新 · ${p.checkpoint}`:'';
  const taskState=busy?(p.state==='paused'?'已暂停':'运行中'):({complete:'已完成',failed:'失败',stopped:'已停止',interrupted:'异常中断'})[p.state]||'未运行';
  $('v4State').textContent=taskState==='未运行'?taskState:`${busy?'本次任务':'上次任务'}${p.training_version?' · '+p.training_version:''} · ${taskState}`;
- ['v4Build','v4Both','v4TransformerBoth'].forEach(id=>$(id).disabled=busy||other);$('v4TransformerUpgrade').disabled=busy||other||!v.upgrade_cache_ready;$('v4TransformerUpgrade').title=v.upgrade_cache_reason||'';$('v4Transformer').disabled=busy||other||!v.semantic_cache_ready;$('v4Transformer').title=v.cache_reason||'';$('v4Finetune').disabled=busy||other||!v.semantic_cache_ready||!(v.transformer_checkpoints||[]).some(x=>x.schema==='mct-context-event-transformer-0.4.3-multiscale');$('v4Finetune').title=v.cache_reason||'';$('v4Save').disabled=busy;$('v4Train').disabled=busy||other||!v.bank;$('v4Pause').disabled=!busy||p.state==='paused';$('v4Resume').disabled=!busy||p.state!=='paused';$('v4Stop').disabled=!busy;
+ ['v4Build','v4Both','v4TransformerBoth'].forEach(id=>$(id).disabled=busy||other);$('v4TransformerUpgrade').disabled=true;$('v4TransformerUpgrade').title=v.upgrade_cache_reason||'0.6 MERT 必须重新切片';$('v4Transformer').disabled=busy||other||!v.semantic_cache_ready;$('v4Transformer').title=v.cache_reason||'';$('v4Finetune').disabled=busy||other||!v.semantic_cache_ready||!(v.transformer_checkpoints||[]).some(x=>x.schema==='mct-context-event-transformer-0.6.0-mert');$('v4Finetune').title=v.cache_reason||'';$('v4Save').disabled=busy;$('v4Train').disabled=busy||other||!v.bank;$('v4Pause').disabled=!busy||p.state==='paused';$('v4Resume').disabled=!busy||p.state!=='paused';$('v4Stop').disabled=!busy;
  $('v4ProgressText').textContent=p.error||`总训练进度 ${Math.round((detail.total||0)*100)}% · Epoch ${p.epoch||0}/${p.epochs||$('v4Epochs').value}`;
  setBar('v4Bar',100*(detail.total||0));$('v4PhaseText').textContent=`${detail.stage||'等待'} · ${p.batch||0}/${p.batches||0} · 当前阶段 ${Math.round((detail.batch||0)*100)}%`;
  const metrics=$('v4Metrics');metrics.replaceChildren();for(const item of detail.metrics||[]){const card=document.createElement('div');card.style.cssText='padding:16px;border-radius:18px;background:#ffffff70;border:1px solid #d8e8f788';const label=document.createElement('div'),value=document.createElement('strong');label.textContent=item.label;value.textContent=item.value;value.style.cssText='display:block;margin-top:8px;font-size:20px';card.append(label,value);metrics.append(card)}
  $('v4Ready').textContent=`生成检查点：${v.checkpoint||'未就绪'} · 当前任务：${v.job_folder||'—'}。风险验证不等于整谱可玩性；BF16/FP16 AMP、TF32、Fused AdamW。`;
  const log=$('v4Log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<35,text=v.log||JSON.stringify(p,null,2);if(log.textContent!==text){log.textContent=text;if(bottom)log.scrollTop=log.scrollHeight}
 }
-async function v4Action(action){try{const data=['build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'].includes(action)?{source:$('v4Source').value,cache:$('v4Cache').value,...Object.fromEntries(Object.entries(v4Fields).map(([id,key])=>[key,Number($(id).value)]))}:{};if(data.source&&v4LearningSupported)data.learning_profile=$('v4Enhanced').checked?'plan-sustain-v1':'audio-context-v1';if(action==='transformer-resume'||action==='transformer-finetune')data.checkpoint=$('v4Checkpoint').value;const result=await post('/api/v4/'+action,data);notify(result.message||'操作已提交');await refresh()}catch(e){notify(e.message,true)}}
+async function v4Action(action){try{const data=['build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'].includes(action)?{source:$('v4Source').value,cache:$('v4Cache').value,...Object.fromEntries(Object.entries(v4Fields).map(([id,key])=>[key,Number($(id).value)]))}:{};if(data.source&&v4LearningSupported)data.learning_profile=$('v4Enhanced').checked?'plan-sustain-v1':'audio-context-v1';if(action==='transformer-resume'||action==='transformer-finetune')data.checkpoint=$('v4Checkpoint').value;const result=await post('/api/v5/'+action,data);notify(result.message||'操作已提交');await refresh()}catch(e){notify(e.message,true)}}
 function notify(message,error=false){const t=$('toast');t.textContent=message;t.className=`toast show ${error?'error':''}`;clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.className='toast',3200)}
 async function post(path,data={}){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':token},body:JSON.stringify(data)});const value=await r.json();if(!r.ok||!value.ok)throw new Error(value.error||'操作失败');return value}
 async function control(action){if(action==='stop'&&!confirm('停止会丢弃当前尚未完成 epoch 的批次进度，但不会删除已有检查点。确认停止？'))return;['startBtn','pauseBtn','resumeBtn','stopBtn'].forEach(id=>$(id).disabled=true);try{await post(`/api/control/${action}`);notify({start:'训练已启动',pause:'训练已暂停',resume:'训练已继续',stop:'训练已停止'}[action]);await refresh()}catch(e){notify(e.message,true);await refresh()}}
 async function setDeadline(){try{await post('/api/control/deadline',{hours:Number($('runtimeHours').value)});notify('运行时限已设置');await refresh()}catch(e){notify(e.message,true)}}
 async function pickFile(kind,target){try{const v=await post('/api/pick',{kind});if(v.path)$(target).value=v.path}catch(e){notify(e.message,true)}}
-async function startGenerate(){const engine=$('genEngine').value;const data={engine,chart_type:$('genChartType').value,audio:$('genAudio').value,source:$('genChart').value,output:$('genOutput').value,sections:$('genSections').value,mode:$('genMode').value,checkpoint:$('genCheckpoint').value,difficulty:Number($('genDifficulty').value),level:Number($('genLevel').value),bpm:$('genBpm').value,offset:$('genOffset').value};if(['v4','v4-transformer'].includes(engine)){data.planning_mode=$('genPlanningMode').value;data.seed=$('genSeed').value.trim()||null;data.game_version=$('genGameVersion').value}$('genStartBtn').disabled=true;try{await post('/api/generate/start',data);notify(engine.toUpperCase()+' 谱面任务已启动');await refresh()}catch(e){notify(e.message,true);await refresh()}}
+async function startGenerate(){const engine=$('genEngine').value;const data={engine,chart_type:$('genChartType').value,audio:$('genAudio').value,source:$('genChart').value,output:$('genOutput').value,sections:$('genSections').value,mode:$('genMode').value,checkpoint:engine==='v5-transformer'?$('genCheckpoint').value:null,difficulty:Number($('genDifficulty').value),level:Number($('genLevel').value),bpm:$('genBpm').value,offset:$('genOffset').value,planning_mode:$('genPlanningMode').value,seed:$('genSeed').value.trim()||null,game_version:$('genGameVersion').value};$('genStartBtn').disabled=true;try{await post('/api/generate/start',data);notify(engine.toUpperCase()+' 谱面任务已启动');await refresh()}catch(e){notify(e.message,true);await refresh()}}
 async function stopGenerate(){if(!confirm('确认停止当前谱面生成任务？'))return;try{await post('/api/generate/stop');notify('谱面生成已停止');await refresh()}catch(e){notify(e.message,true)}}
+for(const id of ['genAudio','genChart','genMode'])document.getElementById(id).addEventListener('input',()=>{const ready=$('genAudio').value.trim()&&($('genMode').value==='audio'||$('genChart').value.trim());if(!ready)$('genStartBtn').disabled=true})
 function updateEffectiveBatch(){const b=document.querySelector('[data-key="batch_size"]'),a=document.querySelector('[data-key="gradient_accumulation"]');$('effectiveBatch').textContent=`等效 Batch ${(Number(b.value)||0)*(Number(a.value)||0)}`}
 async function saveConfig(event){event.preventDefault();const data={training:{},hardware:{}};document.querySelectorAll('#configForm input').forEach(x=>{data[x.dataset.section][x.dataset.key]=x.type==='checkbox'?x.checked:Number(x.value)});try{const v=await post('/api/config',data);configLoaded=false;notify('训练参数已保存');await refresh()}catch(e){notify(e.message,true)}}
 async function openChartPreview(){
@@ -410,8 +465,19 @@ async function openChartPreview(){
   }catch(e){notify(e.message,true)}
 }
 async function openMiaCode(){
-  try{const result=await post('/api/generate/miacode',{});notify(result.message)}
-  catch(e){notify(e.message,true)}
+  try{
+    if(!toolStatus?.miacode?.available){
+      const picked=await post('/api/pick',{kind:'miacode'})
+      if(!picked.path)return
+      const saved=await post('/api/tools/miacode',{path:picked.path})
+      toolStatus=saved.tools||toolStatus
+      notify('已保存 MiaCode 路径')
+      await refresh()
+      return
+    }
+    const result=await post('/api/generate/miacode',{})
+    notify(result.message)
+  }catch(e){notify(e.message,true)}
 }
 $('chartPreview').addEventListener('close',()=>$('chartPreviewFrame').removeAttribute('src'))
 async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw 0;render(await r.json())}catch(e){$('lastSync').textContent='连接中断，正在重试…'}}
