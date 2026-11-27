@@ -6,7 +6,8 @@
   "only_included_checkpoint": "models/baseline/planner.pt",
   "unit_tests": {
     "passed": true,
-    "count": 331
+    "count": 339,
+    "skipped": 1
   },
   "actual_host": {
     "passed": true,
@@ -144,7 +145,7 @@
   },
   "layout_revision_checks": {
     "passed": true,
-    "unit_tests": 331,
+    "unit_tests": 339,
     "skipped": 0,
     "markdown_local_links": 36,
     "powershell_syntax": true,
