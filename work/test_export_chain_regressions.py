@@ -7,6 +7,30 @@ from generation_worker import outcome
 
 
 class ExportChainRegressions(unittest.TestCase):
+    def test_mp3_export_preserves_decoded_timeline(self):
+        import numpy as np
+        import soundfile as sf
+        from track_audio import write_track_mp3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/'source.wav'
+            track=root/'track.mp3'
+            copy=root/'copy.mp3'
+            rate=44100
+            rng=np.random.default_rng(101)
+            audio=rng.normal(0,.05,size=(rate+137,2)).astype(np.float32)
+            sf.write(source,audio,rate,subtype='FLOAT')
+
+            write_track_mp3(source,track)
+            info=sf.info(track)
+            self.assertEqual((info.subtype,info.frames,info.samplerate,info.channels),
+                             ('MPEG_LAYER_III',len(audio),rate,2))
+            with self.assertRaises(FileExistsError):
+                write_track_mp3(source,track)
+            write_track_mp3(track,copy)
+            self.assertEqual(copy.read_bytes(),track.read_bytes())
+
     def test_majdata_break_inside_total_duration_chain(self):
         for source,canonical in [
             ('4bqq4bpp4b[8:11]','4bqq4pp4b[8:11]'),

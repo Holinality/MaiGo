@@ -20,15 +20,37 @@ class PlanningExhausted(ValueError):
     pass
 
 
+
+def pack_prefix_requests(requests, indices):
+    """Share the first chart's verbatim text within one pipe transaction."""
+    items=[]
+    base=requests[indices[0]][0]
+    for index in indices:
+        text,_,through=requests[index]
+        common=0
+        if items:
+            lo,hi=0,min(len(base),len(text))//64
+            while lo<hi:
+                mid=(lo+hi+1)//2
+                if text.startswith(base[:mid*64]):
+                    lo=mid
+                else:
+                    hi=mid-1
+            common=lo*64
+        items.append(dict(text=text[common:],prefix=common,frontier=through+2.))
+    return items
+
+
 class CheckerSession:
-    def __init__(self,config,difficulty,limit=4096,timeout=180,device='cpu'):
+    def __init__(self,config,difficulty,limit=4096,timeout=180,device='cpu',*,prefix_workers=1):
         cfg=json.loads(Path(config).read_text(encoding='utf8'))
         self.difficulty=difficulty;self.limit=limit;self.timeout=timeout
         self.cache=OrderedDict();self.calls=0;self.request_id=0;self.hits=0;self.seconds=0.;self.rejections=0
         self.device=str(device);self.mask_kernel=None;self.mask_cache=OrderedDict();self.mask_batches=0;self.device_evaluations=0
         self.reader=ThreadPoolExecutor(max_workers=1)
-        self.process=subprocess.Popen([cfg['python'],'-u','-X','utf8',str(Path(__file__).with_name('planning_harness_worker.py')),
-            '--engine',cfg['engine']],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+        command=[cfg['python'],'-u','-X','utf8',str(Path(__file__).with_name('planning_harness_worker.py')),
+                 '--engine',cfg['engine'],'--prefix-workers',str(prefix_workers)]
+        self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
             text=True,encoding='utf8',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
     def check(self,text,mode='static',through_seconds=None):
@@ -95,13 +117,20 @@ class CheckerSession:
         self.calls+=len(pending);started=time.perf_counter()
         try:
             prepared=self._batch_request(dict(op='prepare_masks',difficulty=self.difficulty,
-                items=[dict(text=requests[i][0],frontier=requests[i][2]+2.) for i in pending]))
+                items=pack_prefix_requests(requests,pending)))
             packets=prepared['items']
             if len(packets)!=len(pending):raise RuntimeError('Prepared mask count mismatch')
-            unknown=OrderedDict();known=set(self.mask_cache)
+            unknown=OrderedDict();known=set()
             for i,packet in zip(pending,packets):
                 if packet['sha256']!=keys[i][2]:raise RuntimeError('Prepared mask source mismatch')
-                key=packet['context_digest'];facts=packet['facts']
+                key=packet['context_digest']
+                if key in self.mask_cache:
+                    known.add(key)
+                if packet.get('cached'):
+                    if key not in known and key not in unknown:
+                        raise RuntimeError('Unknown static-mask cache reference')
+                    continue
+                facts=packet['facts']
                 actual=hashlib.sha256(json.dumps(facts,sort_keys=True,separators=(',',':')).encode('utf8')).hexdigest()
                 if actual!=key:raise RuntimeError('Compiled mask digest mismatch')
                 if facts is not None and key not in self.mask_cache:unknown.setdefault(key,facts)
@@ -113,7 +142,7 @@ class CheckerSession:
             masks=[];reused=[];seen=set()
             for packet in packets:
                 key=packet['context_digest']
-                if packet['facts'] is None:
+                if not packet.get('cached') and packet['facts'] is None:
                     masks.append(dict(context_digest=key,passed=False,static_count=0,static_types={}));reused.append(False)
                 else:
                     value=self.mask_cache[key];self.mask_cache.move_to_end(key)
@@ -155,12 +184,15 @@ class CheckerSession:
 
 class CheckerPool:
     """Small CPU-only persistent pool, with a single content/scope cache and cap."""
-    def __init__(self,config,difficulty,limit=4096,workers=None,device='cpu'):
+    def __init__(self,config,difficulty,limit=4096,workers=None,device='cpu',*,prefix_workers=1):
         count=max(1,min(4,workers if workers is not None else (os.cpu_count() or 1)//2))
         self.limit=limit;self.calls=0;self.hits=0;self.seconds=0.;self.rejections=0;self.cache=OrderedDict();self.reported=0;self.state_stats={}
+        if not 1<=prefix_workers<=4 or (prefix_workers>1 and count!=1):
+            raise ValueError('Shared prefix workers require one checker coordinator and 1–4 workers')
+        self.prefix_workers=prefix_workers
         self.workers=[];self.executor=ThreadPoolExecutor(max_workers=count)
         try:
-            for _ in range(count):self.workers.append(CheckerSession(config,difficulty,limit,device=device))
+            for _ in range(count):self.workers.append(CheckerSession(config,difficulty,limit,device=device,prefix_workers=prefix_workers))
         except Exception:self.close();raise
 
     def check_many(self,requests):
@@ -258,11 +290,14 @@ class PlanningHarness:
         return dict(policy='incremental-native-feasible-mask-v2',checks=self.checker.calls,cache_hits=self.checker.hits,
             checker_seconds=self.checker.seconds,check_budget=self.checker.limit,prefix_rejected=self.prefix_rejected,
             terminal_rejected=self.terminal_rejected,initial_slide_budget=self.initial_slide_budget,
-            cpu_workers=len(getattr(self.checker,'workers',[self.checker])),checkpoint_lag_seconds=2. if self.frontier else None,
+            cpu_workers=getattr(self.checker,'prefix_workers',1)*len(getattr(self.checker,'workers',[self.checker])),
+            checkpoint_lag_seconds=2. if self.frontier else None,
             incremental_state=getattr(self.checker,'state_stats',{}),
             original_path_reused=self.original_path_reused,
             original_rejection=self.original_rejection,
             local_backtracks=getattr(self,'backtracks',[]),
             static_mask_device=getattr(getattr(self.checker,'workers',[self.checker])[0],'device','cpu'),
+            static_backend=getattr(getattr(getattr(self.checker,'workers',[None])[0],'mask_kernel',None),'backend',None),
+            device_mask_evaluations=sum(getattr(w,'device_evaluations',0) for w in getattr(self.checker,'workers',[])),
             device_mask_batches=sum(getattr(w,'mask_batches',0) for w in getattr(self.checker,'workers',[self.checker])),
             publication_authority='unchanged independent quality_gate')

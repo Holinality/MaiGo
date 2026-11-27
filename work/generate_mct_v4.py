@@ -39,7 +39,7 @@ from mct_game_versions import GAME_VERSIONS, parse_game_version, phrase_supporte
 
 
 class Composer:
-    def __init__(self, checkpoint, level, difficulty, seed, transformer_checkpoint=None, chart_type='dx', device='auto', *, game_version=None):
+    def __init__(self, checkpoint, level, difficulty, seed, transformer_checkpoint=None, chart_type='dx', device='auto', *, game_version=None,planner_backend='torch'):
         validate_version_type(game_version,chart_type)
         checkpoint=Path(checkpoint).resolve()
         ck=torch.load(checkpoint,map_location='cpu',weights_only=True)
@@ -59,6 +59,16 @@ class Composer:
         from generation_permits import sha256
         self.provenance={'checkpoint':str(checkpoint),'sha256':sha256(checkpoint),
                          'risk_policy':ck.get('risk_policy'),'evaluation':self.risk_validation}
+        if planner_backend not in ('torch','tensorrt'):
+            raise ValueError(f'Unknown planner backend: {planner_backend}')
+        self.accelerator=None
+        if planner_backend=='tensorrt':
+            from tensorrt_planner import TensorRTPlanner
+            self.accelerator=TensorRTPlanner(self.model,self.provenance['sha256'],self.device)
+            self.provenance['tensorrt_version']=self.accelerator.version
+        self.provenance['planner_backend']=planner_backend
+        self._target_audio=None
+        self._base_targets={}
         self.xm=ck['x_mean'].numpy();self.xs=ck['x_std'].numpy()
         self.ym=ck['y_mean'].numpy();self.ys=ck['y_std'].numpy()
         for name,array,size in [('x_mean',self.xm,246),('x_std',self.xs,246),('y_mean',self.ym,16),('y_std',self.ys,16)]:
@@ -66,6 +76,7 @@ class Composer:
                 raise ValueError('检查点归一化参数损坏：'+name)
         if not all(torch.isfinite(p).all().item() for p in self.model.parameters()):raise ValueError('检查点权重含 NaN/Inf')
         self.level=level;self.difficulty=difficulty;self.chart_type=chart_type;self.random=np.random.default_rng(seed)
+        self.game_version=game_version
         self.bank=Path(ck['bank']);self.manifest=json.loads((self.bank/'manifest.json').read_text(encoding='utf-8'))
         if self.manifest.get('bank_schema')!=2:
             if chart_type!='dx':raise ValueError('旧配置库未隔离标准/DX；标准谱必须重建 V2 配置库')
@@ -81,6 +92,11 @@ class Composer:
         else:
             raw=db.execute(f"SELECT {selected} FROM phrases WHERE split='train' AND difficulty=? AND beats=8 AND entry_clear=1 AND ABS(level-?)<=.400001",(difficulty,level)).fetchall()
         chart_rows=db.execute("SELECT metrics FROM charts WHERE split='train' AND chart_type=? AND difficulty=? AND ABS(level-?)<=.400001",(chart_type,difficulty,level)).fetchall() if 'chart_type' in columns else []
+        if chart_type=='dx' and level>=14.8 and 'chart_type' in columns and len(chart_rows)<5:
+            # A one-chart quantile envelope collapses to exact equality. Use
+            # verified nearby charts of the same cabinet type when it is sparse.
+            chart_rows=db.execute("SELECT metrics FROM charts WHERE split='train' AND chart_type=? AND ABS(level-?)<=.400001",
+                                  (chart_type,level)).fetchall()
         db.close()
         self.transformer = TransformerProfile(transformer_checkpoint,chart_type,difficulty,level,self.device) if transformer_checkpoint else None
         self.rows=[dict(id=r[0],song=r[1],level=r[2],bpm=r[3],beats=r[4],entry_clear=bool(r[5]),
@@ -117,6 +133,9 @@ class Composer:
         if chart_rows:
             summaries=[json.loads(r[0]) for r in chart_rows]
             values=np.asarray([r['vector'] for r in summaries])
+            if level>=14.8:
+                ratio=np.expm1(values[:,1])/np.maximum(np.expm1(values[:,0]),1e-9)
+                self.objects_per_attack=np.quantile(ratio,[.05,.95])
             exact=dict(count=len(summaries),q05=np.quantile(values,.05,axis=0).tolist(),
                        q95=np.quantile(values,.95,axis=0).tolist(),
                        ring_p99=float(np.quantile([r['longest_ring'] for r in summaries],.99)))
@@ -141,15 +160,30 @@ class Composer:
             shift=F(str(previous['beats']))
             joined=list(previous['events'])+[{**e,'beat':str(F(e['beat'])+shift)} for e in row['events']]
             feature=risk_features(joined,shift+F(str(row['beats'])))
-            with torch.inference_mode():
-                value=self.model.risk(torch.tensor(((feature-self.rm)/self.rs)[None],device=self.device)).sigmoid().item()
+            normalized=((feature-self.rm)/self.rs)[None]
+            if self.accelerator is not None:
+                value=float(self.accelerator.risk.infer(normalized,self.accelerator.stream,sigmoid=True)[0])
+            else:
+                with torch.inference_mode():
+                    value=self.model.risk(torch.tensor(normalized,device=self.device)).sigmoid().item()
             self.transition_cache[key]=value
         return self.transition_cache[key]
 
     def target(self, audio, start, end, bpm):
-        x=audio_context(audio,start,end,len(audio)*HOP/SR,self.level,self.difficulty,bpm,self.chart_type)
-        with torch.inference_mode():
-            target=self.model(torch.tensor(((x-self.xm)/self.xs)[None],device=self.device))[0].cpu().numpy()*self.ys+self.ym
+        if self._target_audio is not audio:
+            self._target_audio=audio
+            self._base_targets.clear()
+        key=(start,end,bpm)
+        if key not in self._base_targets:
+            x=audio_context(audio,start,end,len(audio)*HOP/SR,self.level,self.difficulty,bpm,self.chart_type)
+            normalized=((x-self.xm)/self.xs)[None]
+            if self.accelerator is not None:
+                prediction=self.accelerator.context.infer(normalized,self.accelerator.stream)
+            else:
+                with torch.inference_mode():
+                    prediction=self.model(torch.tensor(normalized,device=self.device))[0].cpu().numpy()
+            self._base_targets[key]=prediction*self.ys+self.ym
+        target=self._base_targets[key].copy()
         # The phrase planner supplies the complete official-configuration
         # feature space.  The event Transformer contributes its learned
         # whole-song/bar plan instead of being allowed to free-write syntax.
@@ -321,16 +355,30 @@ class TransformerProfile:
             # actions end inside the phrase so the next attack stays available.
             if len(contained) >= 24:
                 allowed = contained
-        if not allowed:raise ValueError(f'没有可衔接的完整配置（采音数 {count}）；不使用单点兜底')
+        if not allowed:
+            choices=high_choices(self,target,start,bpm,locked_beats if locked_beats is not None else source_beats,
+                                 source_clock,tail_limit_beats if locked_beats is None else
+                                 available_beats if audio_end or note_end_seconds is not None else None)
+            if choices:
+                return choices,target
+            raise ValueError(f'没有可衔接的完整配置（采音数 {count}）；不使用单点兜底')
         if workload is not None and workload[3]:
             from song_workload import coverage_mask
             required_cells=coverage_mask(workload[3],3)
             allowed=[i for i in allowed if self.workload_coverage[i]&required_cells==required_cells]
             if not allowed:raise ValueError('持续脉冲段缺少支持采音的完整配置')
         had_far=any(abs(math.log2(max(1.,self.rows[i]['bpm'])/max(1.,bpm)))>math.log2(1.3) for i in allowed)
+        # Fixed grids constrain each phrase's attack count. Family floors are
+        # evaluated across the song, so a sparse phrase need not offer every family.
         near=tempo_compatible_candidates(self.rows,allowed,bpm,
-            required_families(self) if locked_beats is None else (),minimum=min(8,len(allowed)))
-        if not near:raise ValueError(f'BPM {bpm:g} 附近没有兼容的完整官谱配置；拒绝跨极端速度硬套')
+            required_families(self) if count is None else (),minimum=min(8,len(allowed)))
+        if not near:
+            choices=high_choices(self,target,start,bpm,locked_beats if locked_beats is not None else source_beats,
+                                 source_clock,tail_limit_beats if locked_beats is None else
+                                 available_beats if audio_end or note_end_seconds is not None else None)
+            if choices:
+                return choices,target
+            raise ValueError(f'BPM {bpm:g} 附近没有兼容的完整官谱配置；拒绝跨极端速度硬套')
         if len(near)<len(allowed):allowed=near
         elif had_far:self.tempo_fallbacks[round(float(bpm))]+=1
         if source_beats is not None:
@@ -405,6 +453,16 @@ class TransformerProfile:
 # class-boundary indentation from silently removing the generation path.
 Composer.shortlist = TransformerProfile.shortlist
 del TransformerProfile.shortlist
+
+
+
+def high_choices(composer,target,start,bpm,beats,clock=None,tail_limit=None):
+    if composer.level<14.8 or beats is None or getattr(composer,'game_version',None) is not None:
+        return []
+    from high_phrase_bank import HighPhraseBank
+    if not hasattr(composer,'high_phrase_bank'):
+        composer.high_phrase_bank=HighPhraseBank(composer)
+    return composer.high_phrase_bank.alternatives(composer,target,start,bpm,beats,clock=clock,tail_limit=tail_limit)
 
 
 def mapped_tail_fits(row,source_beats,limit_beats):
@@ -546,18 +604,28 @@ def tempo_compatible_candidates(rows,indices,bpm,required=(),minimum=8):
     return wider if wider and covers(wider) else []
 
 
-def profile_floor_deficits(path,composer):
+def profile_counts(path,families):
     rows=[row for row in path if row]
-    objects=sum(row['stats']['objects'] for row in rows)
-    attacks=sum(row['stats']['attacks'] for row in rows)
+    return (sum(row['stats']['objects'] for row in rows),
+            sum(row['stats']['attacks'] for row in rows),
+            *(sum(family_count(row,family) for row in rows) for family,_ in families))
+
+
+def profile_deficits(counts,composer,families):
+    objects,attacks,*totals=counts
     deficits={}
-    for family,index in required_families(composer):
+    for (family,index),total in zip(families,totals):
         denominator=attacks if family=='each' else objects
         # The final quality gate permits one-object rounding slack for shares.
         slack=0 if family=='each' else 1
-        missing=composer.band['q05'][index]*denominator-sum(family_count(row,family) for row in rows)-slack
+        missing=composer.band['q05'][index]*denominator-total-slack
         if missing>1e-9:deficits[family]=missing
     return deficits
+
+
+def profile_floor_deficits(path,composer):
+    families=required_families(composer)
+    return profile_deficits(profile_counts(path,families),composer,families) if families else {}
 
 
 def select_diverse_candidates(ranked,required,limit):
@@ -616,19 +684,32 @@ def fit_future_cost(row,target,next_choices,next_target,scale,hand_join=None):
 def prune_beam(states,composer,width=12):
     """Keep good paths plus evidence-carrying paths for minority families."""
     ordered=sorted(states,key=lambda state:state[0])
-    selected=ordered[:max(1,width-len(required_families(composer)))]
-    for family,index in required_families(composer):
-        target=composer.band['q05'][index]
-        def family_key(state):
-            rows=[row for row in state[1] if row]
-            objects=sum(row['stats']['objects'] for row in rows)
-            attacks=sum(row['stats']['attacks'] for row in rows)
-            denominator=attacks if family=='each' else objects
-            share=sum(family_count(row,family) for row in rows)/max(1,denominator)
-            return max(0.,target-share),state[0]
-        if ordered:selected.append(min(ordered,key=family_key))
-    if ordered:
-        selected.append(min(ordered,key=lambda state:(sum(v*v for v in profile_floor_deficits(state[1],composer).values()),state[0])))
+    families=required_families(composer)
+    selected=ordered[:max(1,width-len(families))]
+    if families and ordered:
+        # Most candidates share a beam prefix and differ only in the last phrase.
+        prefixes={}
+        last_rows={}
+        counts={}
+        for state in ordered:
+            path=state[1]
+            key=tuple(id(row) for row in path[:-1])
+            if key not in prefixes:
+                prefixes[key]=profile_counts(path[:-1],families)
+            last=id(path[-1]) if path else None
+            if last not in last_rows:
+                last_rows[last]=profile_counts(path[-1:],families)
+            counts[id(state)]=tuple(a+b for a,b in zip(prefixes[key],last_rows[last]))
+        for position,(family,index) in enumerate(families,2):
+            target=composer.band['q05'][index]
+            def family_key(state):
+                profile=counts[id(state)]
+                denominator=profile[1 if family=='each' else 0]
+                share=profile[position]/max(1,denominator)
+                return max(0.,target-share),state[0]
+            selected.append(min(ordered,key=family_key))
+        selected.append(min(ordered,key=lambda state:(
+            sum(v*v for v in profile_deficits(counts[id(state)],composer,families).values()),state[0])))
     unique=[];seen=set()
     for state in selected:
         signature=tuple(row['id'] if row else None for row in state[1])
@@ -637,30 +718,49 @@ def prune_beam(states,composer,width=12):
     return sorted(unique,key=lambda state:state[0])[:width]
 
 
-def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_slides=None):
+def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_slides=None,*,fit_recovery_choices=None,fit_bias=()):
     # Beam states carry donor history and tail occupancy across phrase edges.
     beam=[(0.,[],Counter(),Counter())];targets=[]
-    prepared={};locked_choices={}
+    prepared={} if fit_recovery_choices is None else fit_recovery_choices
+    locked_choices={}
     for index,segment in enumerate(segments):
-        if 'source_events' in segment and segment['source_events'] and not (locked and index in locked):
+        if (fit_recovery_choices is None and segment.get('source_events') and
+                not (locked and index in locked)):
             clock = (tuple((float(F(c['start'])),c['bpm']) for c in segment['source_events'])
-                     if getattr(composer,'planning_mode','joint')=='accent-first' else None)
+                     if getattr(composer,'planning_mode','joint')=='accent-first' or getattr(composer,'level',0)>=14.8 else None)
             prepared[index]=composer.shortlist(audio,segment['start_seconds'],segment['end_seconds'],segment['bpm'],
                 count=len(segment['source_events']),banned=banned.get(index,set()),
                 source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']],
                 tail_limit_beats=fit_source_tail_limit(segments,index),
                 **({'source_clock':clock} if clock is not None else {}))
-    if prepared and hasattr(composer,'fit_audit_source'):
+    if fit_recovery_choices is None and prepared and hasattr(composer,'fit_audit_source'):
         screen_fit_choices(composer,segments,prepared,banned)
-    # A Fit source supplies attack grids on both sides of each phrase.  Build
-    # the future candidate/target view before forward beam search so the
-    # current phrase is not selected in isolation from its continuation.
+    if getattr(composer,'planning_harness',None) is not None and hasattr(composer,'locked_when_audit_root'):
+        for index,segment in enumerate(segments):
+            if not segment.get('when_beats') or (locked and index in locked):
+                continue
+            prepared[index]=composer.shortlist(
+                audio,segment['start_seconds'],segment['end_seconds'],segment['bpm'],
+                count=None,banned=banned.get(index,set()),locked_beats=segment['when_beats'],source_beats=None,
+                audio_end=index==len(segments)-1,note_end_seconds=segment.get('note_end_seconds'))
+        screen_mapped_choices(
+            composer,prepared,banned,'locked_when',composer.locked_when_audit_root,{},
+            lambda index,row: render_locked_when_audit(composer,segments[index],row),
+            recover=lambda i,target: high_choices(composer,target,segments[i]['start_seconds'],
+                                                   segments[i]['bpm'],segments[i]['when_beats']))
+    # Both fixed-clock modes can inspect the next mapped phrase before choosing
+    # a configuration for the current one.
     future={}
     if prepared:
         for index in prepared:
             following=next((j for j in range(index+1,len(segments)) if j in prepared),None)
             if following is not None:future[index]=following
     hand_flow=getattr(composer,'hand_flow',None)
+    families=required_families(composer)
+    mirror_limit=int(sum(not s.get('silence') and s.get('source_events',True)!=[] for s in segments)*.35)
+    if composer.band:
+        total_beats=sum(max(0,(s['end_seconds']-s['start_seconds'])*s['bpm']/60) for s in segments)
+        maximums=[math.expm1(composer.band['q95'][field])*total_beats for field in (0,1)]
     index=0;frontiers={}
     while index<len(segments):
         segment=segments[index]
@@ -696,32 +796,38 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
             row_costs[row['id']]=cost
         if 'when_beats' in segment:
             locked_choices[index]=choices
+        choice_profiles={id(row):profile_counts([row],families) for _,row in choices} if composer.band else {}
+        choice_slides={id(row):slide_heads(row) for _,row in choices} if reference_slides or fit_recovery_choices is not None else {}
+        expected_slides=math.ceil(sum(reference_slides[:index+1])*.75) if reference_slides else 0
         for score,path,used,songs in beam:
+            prefix_profile=profile_counts(path,families) if composer.band else ()
+            prefix_slides=sum(slide_heads(row) for row in path) if reference_slides else 0
+            mirror_count=sum(bool(row and row.get('geometry',{}).get('mirror')) for row in path)
+            donor_counts=Counter(row['id'] for row in path if row is not None)
+            designers={row['designer'] for row in path if row and row.get('designer')}
             previous_index=next((j for j in range(len(path)-1,-1,-1) if path[j] is not None),None)
             previous=path[previous_index] if previous_index is not None else None
             for local,row in choices:
                 mirrored=bool(row.get('geometry',{}).get('mirror'))
                 if mirrored:
-                    mirror_count=sum(bool(r and r.get('geometry',{}).get('mirror')) for r in path)
-                    active_count=sum(not s.get('silence') and s.get('source_events',True)!=[] for s in segments)
-                    if mirror_count>=int(active_count*.35):continue
+                    if mirror_count>=mirror_limit:continue
                     if previous and previous.get('geometry',{}).get('mirror'):continue
                 if previous and count is None and not getattr(composer,'external_when',False):
                     gap=(F(str(segment['begin_beat']))+F(row['events'][0]['beat'])
                          -F(str(segments[previous_index]['begin_beat']))-F(previous['events'][-1]['beat']))
                     if not audio_grid_supported(gap):continue
                 cost=score+local+.5*used[row['motif']]+.1*songs[row['song']]
-                cost+=phrase_repeat_cost(path,row)
+                occurrences=donor_counts[row['id']]
+                cost+=2.*occurrences*occurrences
                 cost+=row_costs[row['id']]
                 if 'where_geometry' in row:
                     # Count complete structures even if their source or D8 placement differs.
-                    cost+=sum(1 for old in path if old and old['where_geometry']==row['where_geometry'])
+                    cost+=sum(1 for old in path if old and old.get('where_geometry')==row['where_geometry'])
                 if reference_slides:
                     # Preserve composition during repair, not merely reject a
                     # depleted chart after searching all its phrases.
-                    expected=math.ceil(sum(reference_slides[:index+1])*.75)
-                    actual=sum(slide_heads(r) for r in path)+slide_heads(row)
-                    slide_deficit = max(0,expected-actual)
+                    actual=prefix_slides+choice_slides[id(row)]
+                    slide_deficit = max(0,expected_slides-actual)
                     if 'when_beats' in segment:
                         # A dense locked grid can make Slide-rich paths rarer.
                         # Preserve them during search, not only at the final
@@ -729,6 +835,20 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                         cost+=12.*slide_deficit
                     else:
                         cost+=2.*slide_deficit
+                if fit_recovery_choices is not None:
+                    # Restore the deficient family while building a compatible path.
+                    if fit_bias:
+                        for family,bound,direction in fit_bias:
+                            if family=='objects':
+                                expected=math.expm1(bound)*row['beats']
+                                actual=row['stats']['objects']
+                            else:
+                                expected=bound*row['stats']['attacks' if family=='each' else 'objects']
+                                actual=family_count(row,family)
+                            cost+=3.*direction*(expected-actual)
+                    else:
+                        lower=composer.band['q05'][2]
+                        cost+=3.*(lower*row['stats']['objects']-choice_slides[id(row)])
                 if previous:
                     transition=composer.transition_risk(previous,row)
                     # The checker-supervised head sees the concatenated timing,
@@ -750,23 +870,20 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                     current_designer=row.get('designer')
                     if previous_designer and current_designer and previous_designer!=current_designer:
                         cost+=.45
-                    designers={r.get('designer') for r in path+[row] if r and r.get('designer')}
-                    if len(designers)>3:
-                        cost+=.12*(len(designers)-3)
+                    designer_count=len(designers)+bool(current_designer and current_designer not in designers)
+                    if designer_count>3:
+                        cost+=.12*(designer_count-3)
                 if composer.band:
-                    prefix=[r for r in path+[row] if r]
-                    objects=sum(r['stats']['objects'] for r in prefix)
-                    attacks=sum(r['stats']['attacks'] for r in prefix)
+                    counts=tuple(a+b for a,b in zip(prefix_profile,choice_profiles[id(row)]))
+                    objects,attacks=counts[:2]
                     # Song-level upper budgets, not a uniform per-phrase cap:
                     # chorus peaks remain possible by saving budget elsewhere.
-                    total_beats=sum(max(0,(s['end_seconds']-s['start_seconds'])*s['bpm']/60) for s in segments)
-                    for field,value in ((0,attacks),(1,objects)):
-                        maximum=math.expm1(composer.band['q95'][field])*total_beats
+                    for value,maximum in zip((attacks,objects),maximums):
                         cost+=4*max(0,value-maximum)**2
                     # Maintain a running official-profile floor. This prevents
                     # the safety scorer from winning by selecting nearly empty
                     # Touch/Break/Hold phrases throughout the song.
-                    deficits=profile_floor_deficits(prefix,composer)
+                    deficits=profile_deficits(counts,composer,families)
                     # q05 is a whole-song acceptance floor. Dividing this
                     # penalty by prefix length made it *weaker* near the end,
                     # exactly when a missing minority family must be recovered.
@@ -819,7 +936,8 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
         index+=1
     feasible=[state for state in beam if not profile_floor_deficits(state[1],composer)]
     terminal_states=feasible or beam
-    if segments and all('source_events' in segment and segment.get('cells') for segment in segments):
+    is_fit=bool(segments) and all('source_events' in segment and segment.get('cells') for segment in segments)
+    if is_fit:
         tail_safe=[state for state in terminal_states if fit_terminal_tail_safe(state[1],segments)]
         if tail_safe:
             terminal_states=tail_safe
@@ -832,8 +950,127 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                                         F(str(composer.when_offset)))
             if backup is not None:
                 return harness.finish([backup,*terminal_states],targets),targets
-        return composer.planning_harness.finish(terminal_states,targets),targets
+        harness=composer.planning_harness
+        from planning_harness import PlanningExhausted
+        try:
+            return harness.finish(terminal_states,targets),targets
+        except PlanningExhausted:
+            if not is_fit or not prepared:
+                raise
+            if fit_recovery_choices is not None:
+                if getattr(composer,'level',0)>=14.8 and composer.band:
+                    repaired=repair_high_fit_profile(harness,terminal_states,prepared,segments,composer,targets)
+                    if repaired is not None:
+                        return repaired,targets
+                raise
+            bias=()
+            if getattr(composer,'level',0)>=14.8 and composer.band:
+                bias=fit_profile_bias(harness,terminal_states[0][1],targets,composer.band)
+            if not bias and (['DifficultyProfile'] not in harness.terminal_rejected or
+                    not any('slides' in profile_floor_deficits(state[1],composer) for state in terminal_states)):
+                raise
+            print(json.dumps(dict(stage='fit_profile_recovery',families=[b[0] for b in bias] or ['slides'])),flush=True)
+            return sequence_plan(composer,audio,segments,banned,attempt,locked,reference_slides,
+                                 fit_recovery_choices=prepared,fit_bias=bias)
     return terminal_states[0][1],targets
+
+
+
+
+
+def repair_high_fit_profile(harness,states,prepared,segments,composer,targets):
+    """Search complete replacements on the same clock after the profile rerank."""
+    fields=FAMILY_FIELDS if composer.chart_type=='dx' else tuple(p for p in FAMILY_FIELDS if p[0]!='touches')
+    duration=max(float(F(segments[-1]['cells'][-1]['end_beat'])),.001)
+    lower,upper=composer.band['q05'],composer.band['q95']
+    row_stats={}
+    def counts(row):
+        if id(row) not in row_stats:
+            row_stats[id(row)]=profile_counts([row],fields)
+        return row_stats[id(row)]
+
+    def loss(total):
+        objects,attacks,*families=total
+        density=math.log1p(objects/duration)
+        errors=[max(0.,lower[1]-density,density-upper[1]-1e-6)*duration]
+        for (_,index),amount in zip(fields,families):
+            denominator=max(1,attacks if index==5 else objects)
+            slack=0 if index==5 else 1
+            errors.append(max(0.,lower[index]*denominator-amount-slack,
+                              amount-upper[index]*denominator-slack-1e-6*denominator))
+        return sum(error*error for error in errors)
+
+    ordered=[]
+    for score,path,_,_ in states:
+        total=profile_counts(path,fields)
+        ordered.append((loss(total),score,path,total))
+    ordered.sort(key=lambda item:item[:2])
+    min_slides=math.ceil((harness.initial_slide_budget or 0)*.75)
+    slide_slot=2
+    for _,_,path,total in ordered[:2]:
+        for _ in range(4):
+            trials=[]
+            current=loss(total)
+            for index,(choices,_) in prepared.items():
+                old=path[index]
+                prior=counts(old)
+                for score,row in choices:
+                    if row['id']==old['id'] or row.get('geometry',{}).get('mirror'):
+                        continue
+                    replacement=tuple(base-old_count+new_count for base,old_count,new_count
+                                      in zip(total,prior,counts(row)))
+                    distance=loss(replacement)
+                    if distance<current-1e-9 and replacement[slide_slot]>=min_slides:
+                        trials.append((distance,score,index,row,replacement))
+            trials.sort(key=lambda item:item[:3])
+            found=None
+            for begin in range(0,min(48,len(trials)),12):
+                batch=[]
+                for _,_,index,row,replacement in trials[begin:begin+12]:
+                    candidate=path[:index]+[row]+path[index+1:]
+                    batch.append((candidate,replacement,harness.render(candidate)))
+                reports=harness.checker.check_many([(text,'prefix',harness.frontier(candidate)-2.)
+                                                    for candidate,_,text in batch])
+                for (candidate,replacement,text),report in zip(batch,reports,strict=True):
+                    if not report['passed']:
+                        continue
+                    if (harness.quality(text,candidate,targets)['passed'] and
+                            harness.checker.check(text,'full')['passed']):
+                        return candidate
+                    if found is None:
+                        found=candidate,replacement
+                if found is not None:
+                    break
+            if found is None:
+                break
+            path,total=found
+    return None
+
+
+def condition_fit_density(composer,cells):
+    if not composer.band or not hasattr(composer,'objects_per_attack'):
+        return
+    attacks=sum(bool(cell['objects']) for cell in cells)
+    density=attacks/max(float(F(cells[-1]['end_beat'])),.001)
+    locked=math.log1p(density)
+    lower,upper=composer.band['q05'],composer.band['q95']
+    if lower[0]<=locked<=upper[0]:
+        return
+    # The Fit contract supplies this field exactly. Scale the reference
+    # multiplicity budget to the source clock, then still check the mode mix.
+    lower[0]=upper[0]=locked
+    lower[1],upper[1]=(math.log1p(density*max(1.,ratio)) for ratio in composer.objects_per_attack)
+
+
+def fit_profile_bias(harness,path,targets,band):
+    issues=harness.quality(harness.render(path),path,targets)['issues']
+    if any(issue['type']!='DifficultyProfile' for issue in issues):
+        return ()
+    families={index:family for family,index in FAMILY_FIELDS}
+    families[1]='objects'
+    return tuple((families[issue['field']],band['q05' if issue['value']<issue['reference'][0] else 'q95'][issue['field']],
+                  1 if issue['value']<issue['reference'][0] else -1)
+                 for issue in issues if issue['field'] in families)
 
 
 def fit_segments(source,difficulty,audio):
@@ -881,23 +1118,88 @@ def constrained_plan(composer,audio,segments,banned,attempt,locked=None,referenc
         composer.shortlist=shortlist;composer.planning_harness=harness
 
 
-def render_fit(source,difficulty,segments,path,level,offset):
+def render_fit(source,difficulty,segments,path,level,offset,*,phrase_cache=None):
     # Reuse source controls byte-for-byte: changes of BPM and every empty cell
     # remain on the same timeline. Only whole EACH groups are substituted.
     rendered=[]
     for segment,row in zip(segments,path):
+        key=(id(segment),id(row))
+        if phrase_cache is not None and key in phrase_cache:
+            rendered.append(phrase_cache[key][2])
+            continue
+        phrase=[]
         event=0
         for cell in segment['cells']:
             if cell['objects']:
                 content='/'.join(adapt_object(t,row['events'][event]['bpm'],cell['bpm']) for t in row['events'][event]['objects'])+','
                 prefix=re.match(r'^(?:(?:\([^)]*\)|\{[^}]*\}))*',cell['text'])[0]
-                rendered.append(prefix+content);event+=1
-            else:rendered.append(cell['text'])
+                phrase.append(prefix+content);event+=1
+            else:phrase.append(cell['text'])
+        body=''.join(phrase)
+        rendered.append(body)
+        if phrase_cache is not None:
+            # Retain segment/row identity for exactly this generation job.
+            phrase_cache[key]=(segment,row,body)
     from generate_syntax_v3 import apply_fit_metadata, set_maidata_field
     source=apply_fit_metadata(source,difficulty,level,offset)
     source=set_maidata_field(source,f'des_{difficulty}',f'{RELEASE_NAME} Fit')
     body=segments[0]['cells'][0]['controls']+''.join(rendered)+'E\n'
     return re.sub(rf'(?ms)(^&inote_{difficulty}=)([^&]*)(?=^&|\Z)',lambda m:m[1]+body,source,count=1)
+
+
+def render_audio_phrase(segment,row,bpm):
+    """Cache interior cells. The last cell's gap depends on the next phrase."""
+    from mct_v4_core import render_cell
+    base=F(segment['begin_beat'])
+    grouped={}
+    latest=-math.inf
+    for event in row['events']:
+        local=F(event['beat'])
+        latest=max(latest,segment['start_seconds']+float(local)*60/bpm)
+        grouped.setdefault(base+local,[]).extend(adapt_object(t,event['bpm'],bpm) for t in event['objects'])
+    times=sorted(grouped)
+    if not times:
+        return None
+    gaps=[right-left for left,right in zip(times,times[1:])]
+    body=''.join(render_cell(gap,'/'.join(grouped[at]),str(bpm)) for at,gap in zip(times,gaps))
+    return times[0],times[-1],body,'/'.join(grouped[times[-1]]),latest,all(map(audio_grid_supported,gaps))
+
+
+def render_cached_audio(segments,path,bpm,offset,difficulty,level,title,duration,external_when,cache):
+    from mct_v4_core import render_cell,audio_document
+    bpm_text=str(bpm)
+    parts=['('+bpm_text+')']
+    previous=None
+    last_notes=''
+    for segment,row in zip(segments,path):
+        if not row:
+            continue
+        key=(id(segment),id(row))
+        if key not in cache:
+            cache[key]=(segment,row,render_audio_phrase(segment,row,bpm))
+        phrase=cache[key][2]
+        if phrase is None:
+            continue
+        first,last,interior,content,latest,internal_grid=phrase
+        if latest>=duration:
+            raise ValueError('结尾片段越过音频；需要完整结束配置')
+        if first<0 or (previous is not None and first<=previous):
+            # The general renderer sorts and merges interleaved/EACH boundaries.
+            return render_audio_path(segments,path,bpm,offset,difficulty,level,title,duration,external_when)
+        gap=first-(previous if previous is not None else 0)
+        if not external_when and (not internal_grid or (gap and not audio_grid_supported(gap))):
+            raise ValueError('Audio 整谱存在非首选采音网格；不量化原始官谱')
+        if gap:
+            parts.append(render_cell(gap,last_notes,bpm_text))
+        parts.append(interior)
+        previous,last_notes=last,content
+    end=F(math.ceil(max(0.,(duration-offset)*bpm/60)))
+    if previous is None:
+        return render_audio_path(segments,path,bpm,offset,difficulty,level,title,duration,external_when)
+    if not external_when and previous>=end:
+        raise ValueError('Audio 整谱存在非首选采音网格；不量化原始官谱')
+    parts.append(render_cell(F(max(1,math.ceil(end-previous))),last_notes,bpm_text))
+    return audio_document(''.join(parts),bpm_text,offset,difficulty,level,title)
 
 
 def render_audio_path(segments,path,bpm,offset,difficulty,level,title,duration,external_when=False):
@@ -928,11 +1230,11 @@ def fit_audit_worker_count(job_count):
     return min(4,by_cpu,by_jobs,max(1,job_count))
 
 
-def run_fit_audit_jobs(root,jobs,cfg,stamp,progress):
+def run_fit_audit_jobs(root,jobs,cfg,stamp,progress,*,parallel_stage='fit_candidate_parallel'):
     """Run independent native engines in parallel and merge by global index."""
     root.mkdir(parents=True,exist_ok=True)
     count=fit_audit_worker_count(len(jobs))
-    print(json.dumps(dict(stage='fit_candidate_parallel',workers=count,
+    print(json.dumps(dict(stage=parallel_stage,workers=count,
                           candidates=len(jobs))),flush=True)
     groups=[[] for _ in range(count)]
     for index,job in enumerate(jobs):groups[index%count].append(dict(job,index=index))
@@ -999,28 +1301,49 @@ def run_fit_audit_jobs(root,jobs,cfg,stamp,progress):
             item['log'].close()
 
 
-def screen_fit_choices(composer,segments,prepared,banned):
-    """Check donor geometry AFTER mapping onto the real source attack grid.
+def render_locked_when_audit(composer,segment,row):
+    """Render the mapped phrase in isolation with its entire action tail."""
+    bpm=segment['bpm']
+    end=max(F(8),occupied_end(row['events']))
+    return render_chart(row['events'],bpm,0,composer.difficulty,composer.level,
+                        end_beat=math.ceil(end)+1,preferred_tail_grid=True)
 
-    Local passes never replace final whole-song checks across phrase edges.
-    Cache by source segment/donor within this generation job only.
-    """
-    cache=composer.fit_audit_cache; root=composer.fit_audit_root
+
+def screen_fit_choices(composer,segments,prepared,banned):
+    screen_mapped_choices(
+        composer,prepared,banned,'fit',composer.fit_audit_root,composer.fit_audit_cache,
+        lambda index,row: render_fit(composer.fit_audit_source,composer.difficulty,
+                                     [segments[index]],[row],composer.level,0),
+        recover=lambda i,target: high_fit_choices(composer,segments,i,target))
+
+
+
+def high_fit_choices(composer,segments,index,target):
+    segment=segments[index]
+    anchors=segment['source_events']
+    return high_choices(composer,target,segment['start_seconds'],segment['bpm'],
+                        [F(cell['beat'])-segment['begin_beat'] for cell in anchors],
+                        [(float(F(cell['start'])),cell['bpm']) for cell in anchors],
+                        fit_source_tail_limit(segments,index))
+
+
+def screen_mapped_choices(composer,prepared,banned,mode,root,cache,render_choice,*,recover=None,allow_empty=False):
+    """Reject intrinsic mapped-phrase conflicts before testing whole prefixes."""
     root.mkdir(parents=True,exist_ok=True);jobs=[];pending_keys=[];texts=[];pending_texts={};reused=0
-    from fit_verdict_cache import FitVerdictCache
-    if not hasattr(composer,'fit_verdict_cache'):
-        composer.fit_verdict_cache=FitVerdictCache(Path(__file__).with_name('muri-checker.json'))
-    persistent=composer.fit_verdict_cache
     candidates=[]
     for index,(choices,target) in prepared.items():
         for _,row in choices:
             key=(index,row['id'])
             if key in cache:continue
-            text=render_fit(composer.fit_audit_source,composer.difficulty,[segments[index]],[row],composer.level,0)
-            candidates.append((key,text))
+            candidates.append((key,render_choice(index,row)))
     # One bounded SQLite query for the whole candidate set avoids thousands of
     # round trips while still proving exact text/policy identity.
-    prior_values=persistent.get_many([text for _,text in candidates])
+    persistent=getattr(composer,'fit_verdict_cache',None)
+    if candidates and persistent is None:
+        from fit_verdict_cache import FitVerdictCache
+        persistent=FitVerdictCache(Path(__file__).with_name('muri-checker.json'))
+        composer.fit_verdict_cache=persistent
+    prior_values=persistent.get_many([text for _,text in candidates]) if candidates else []
     for (key,text),prior in zip(candidates,prior_values):
         if prior is not None:
             cache[key]=prior;reused+=1;continue
@@ -1034,14 +1357,15 @@ def screen_fit_choices(composer,segments,prepared,banned):
         pending_texts[text]=len(jobs)
         jobs.append(dict(file=str(file.resolve()),difficulty=composer.difficulty))
         pending_keys.append([key]);texts.append(text)
-    if reused:print(json.dumps(dict(stage='fit_candidate_cache',exact_text_hits=reused,new_checks=len(jobs))),flush=True)
+    stage=f'{mode}_candidate_audit'
+    if reused:print(json.dumps(dict(stage=f'{mode}_candidate_cache',exact_text_hits=reused,new_checks=len(jobs))),flush=True)
     if jobs:
         stamp=str(time.time_ns())
         cfg=json.loads(Path(__file__).with_name('muri-checker.json').read_text(encoding='utf-8'))
-        print(json.dumps(dict(stage='fit_candidate_audit',candidates=len(jobs))),flush=True)
+        print(json.dumps(dict(stage=stage,candidates=len(jobs))),flush=True)
         labels=run_fit_audit_jobs(root,jobs,cfg,stamp,
-            lambda done,total:print(json.dumps(dict(stage='fit_candidate_audit',
-                                                     batch=done,batches=total)),flush=True))
+            lambda done,total:print(json.dumps(dict(stage=stage,batch=done,batches=total)),flush=True),
+            parallel_stage=f'{mode}_candidate_parallel')
         verdicts=[]
         for item in labels:
             verdict=bool(item['passed']) and not item.get('parse_errors')
@@ -1049,11 +1373,30 @@ def screen_fit_choices(composer,segments,prepared,banned):
             verdicts.append(verdict)
         persistent.put_many(texts,verdicts)
         persistent.flush()
-    for index,(choices,target) in list(prepared.items()):
-        banned.setdefault(index,set()).update(row['id'] for _,row in choices if not cache[(index,row['id'])])
+    backups={}
+    level=getattr(composer,'level',0)
+    for index,(choices,target) in prepared.items():
+        rejected=banned.setdefault(index,set())
+        rejected.update(row['id'] for _,row in choices if not cache[(index,row['id'])])
         clean=[choice for choice in choices if cache[(index,choice[1]['id'])]]
-        if not clean:raise ValueError(f'Fit 第 {index+1} 段候选均不适配原采音，不能靠删除滑轨补齐')
         prepared[index]=(clean,target)
+        if (recover is not None and level>=14.8 and
+                (not clean or (level>=15 and len(clean)<16))):
+            available={row['id'] for _,row in choices}
+            fallback=[(score,row) for score,row in recover(index,target)
+                      if row['id'] not in rejected and row['id'] not in available]
+            if fallback:
+                backups[index]=(fallback[:72] if clean else fallback,target)
+    if backups:
+        screen_mapped_choices(composer,backups,banned,mode,root,cache,render_choice,allow_empty=True)
+        for index,(fallback,target) in backups.items():
+            prepared[index]=(prepared[index][0]+fallback,target)
+    if not allow_empty:
+        for index,(choices,_) in prepared.items():
+            if not choices:
+                label='Fit' if mode=='fit' else '锁定 WHEN'
+                raise ValueError(f'{label} 第 {index+1} 段候选均不适配固定采音，不能靠删除滑轨补齐')
+
 
 
 def reject_replacements(path,locked,banned):
@@ -1088,7 +1431,7 @@ def quality(text,difficulty,manifest,level,selected,targets,chart_type='dx'):
             # count (e.g. 9.68 -> 9), not the former broad 40% relaxation.
             discrete_slack=(1/max(1,stats['objects'])) if i in (2,3,4,8) else 0
             if value+discrete_slack<lower or value>upper+max(discrete_slack,1e-6):
-                issues.append(dict(type='DifficultyProfile',detail=f'{name}偏离目标定数参考范围',value=value,reference=[lower,upper]))
+                issues.append(dict(type='DifficultyProfile',field=i,detail=f'{name}偏离目标定数参考范围',value=value,reference=[lower,upper]))
         if stats['tail_beats']>max(.125,band['q95'][14]+.125):
             issues.append(dict(type='TailOccupation',detail='最后物件占用超过谱面结束点',value=stats['tail_beats']))
     return dict(passed=not issues,issues=issues,metrics=stats,reference=band)
@@ -1145,6 +1488,11 @@ def main():
     p.add_argument('--chart-type',choices=['standard','dx'],default='dx')
     p.add_argument('--game-version',type=parse_game_version,help='目标游戏版本（实验）；可用版本名或 0–26，留空保持现有配置池')
     p.add_argument('--device',choices=['auto','cpu','cuda'],default='auto')
+    p.add_argument('--planner-backend',choices=['torch','tensorrt'],default=os.environ.get('MCT_PLANNER_BACKEND','torch'),help='配置规划器单样本推理后端')
+    available_cpus=getattr(os,'process_cpu_count',os.cpu_count)() or 1
+    default_workers=min(4,max(1,available_cpus//2))
+    p.add_argument('--prefix-workers',type=int,choices=range(1,5),default=os.environ.get('MCT_PREFIX_WORKERS',default_workers),
+                   help='并行动态判定进程数，共用同一前缀快照')
     p.add_argument('--planning-mode',choices=['accent-first','joint','when-what-where','song-workload','locked-when'],default=DEFAULT_PLANNING_MODE)
     p.add_argument('--when-recovery',action='append',type=float,nargs=2,default=[],metavar=('START','END'),
                    help='锁定 WHEN 模式的低负荷提示，使用音频绝对秒数')
@@ -1185,7 +1533,7 @@ def main():
     structure_segments=normalize(structure_segments,duration)
     atomic_json(a.output.parent/'section-labels-used.json',structure_segments)
     composer=Composer(a.checkpoint,a.level,a.difficulty,seed,a.transformer_checkpoint,a.chart_type,a.device,
-                      game_version=a.game_version)
+                      game_version=a.game_version,planner_backend=a.planner_backend)
     if a.game_version is not None:
         print(json.dumps(dict(stage='game_version',**composer.version_pool),ensure_ascii=False),flush=True)
     composer.planning_mode=a.planning_mode
@@ -1194,6 +1542,8 @@ def main():
     composer.section_expression = build_section_expression(audio, structure_segments, fit=a.mode=='fit')
     print(json.dumps(dict(stage='audio_features',device=str(composer.device),structure=structure_source),ensure_ascii=False),flush=True)
     if a.mode=='fit':
+        if a.level>=14.8:
+            condition_fit_density(composer,cells)
         segments=fit_segments(source,a.difficulty,audio)
         bpm=cells[0]['bpm'];offset=float(field(source,f'first_{a.difficulty}') or field(source,'first') or 0)
         contract=dict(event_times=[c['start'] for c in cells if c['objects']],audio_seconds=duration)
@@ -1240,8 +1590,12 @@ def main():
             else:
                 nearby_counts = Counter(len(row['events']) for row in composer.rows
                                         if abs(math.log2(row['bpm']/bpm)) <= math.log2(1.5))
-                when = freeze(audio,segments,plan,[count for count,n in nearby_counts.items() if n>=8],
-                              offset,bpm,a.when_recovery,evidence=composer.onset_evidence)
+                counts=[count for count,n in nearby_counts.items() if n>=8]
+                if a.level>=14.8 and a.game_version is None and len(counts)<8:
+                    counts=range(1,33)
+                when = freeze(audio,segments,plan,counts,offset,bpm,a.when_recovery,
+                              evidence=composer.onset_evidence,max_attacks=32 if a.level>=15 else 18)
+            composer.locked_when_audit_root = a.output.parent/'locked-when-candidate-audit'
             when_plan_path = a.output.parent/'when_plan.json'
             atomic_json(when_plan_path,when)
             contract['event_times'] = when['event_times']
@@ -1254,20 +1608,23 @@ def main():
         from generate_syntax_v3 import set_maidata_field
         contract['game_version']=a.game_version
     title=a.audio.parent.name if a.audio.stem.lower()=='track' else a.audio.stem
+    phrase_cache={}
     def render_path(path):
         selected_segments=segments[:len(path)]
         if a.mode=='fit':
-            text=render_fit(source,a.difficulty,selected_segments,path,a.level,offset)
+            text=render_fit(source,a.difficulty,selected_segments,path,a.level,offset,
+                            phrase_cache=phrase_cache)
         else:
             # End the prefix at its real boundary. No action is truncated.
             end=duration if len(path)==len(segments) else selected_segments[-1]['end_seconds']
-            text=render_audio_path(selected_segments,path,bpm,offset,a.difficulty,a.level,title,end,
-                                   external_when=getattr(composer,'external_when',False))
+            text=render_cached_audio(selected_segments,path,bpm,offset,a.difficulty,a.level,title,end,
+                                     getattr(composer,'external_when',False),phrase_cache)
         if a.game_version is not None:
             text=set_maidata_field(text,'versionid',str(a.game_version))
             text=set_maidata_field(text,'version',GAME_VERSIONS[a.game_version])
         return text
-    checker=CheckerPool(Path(__file__).with_name('muri-checker.json'),a.difficulty,limit=a.attempts*256,workers=1,device=composer.device)
+    checker=CheckerPool(Path(__file__).with_name('muri-checker.json'),a.difficulty,limit=a.attempts*256,workers=1,device=composer.device,
+                        prefix_workers=a.prefix_workers)
     composer.planning_harness=PlanningHarness(checker,render_path,
         lambda text,path,targets:quality(text,a.difficulty,composer.manifest,a.level,path,targets,a.chart_type),
         frontier=lambda path:segments[len(path)-1]['end_seconds'])
@@ -1303,14 +1660,8 @@ def main():
             if not review['passed']:
                 (directory/'rejected-quality.txt').write_text(text,encoding='utf-8')
                 history.append(dict(attempt=attempt,quality=review,passed=False))
-                atomic_json(a.output.parent/'composition.json',dict(passed=False,seed=seed,timing=timing,attempts=history,
-                    reason='配置质量验收未通过，正在重选完整配置'))
-                # A failed replacement must not discard previously clean
-                # segments: doing so reintroduced conflicts elsewhere.
-                reject_replacements(path,locked,banned)
-                continue
+                break
             state=publish_candidate(text,directory/'maidata.txt',a.difficulty,Path(__file__).with_name('muri-checker.json'),contract=contract)
-            report=json.loads(Path(state['report']).read_text(encoding='utf-8'))
             history.append(dict(attempt=attempt,gate=state,quality=review,passed=state['passed']))
             if state['passed']:
                 from chart_scoring import score_chart
@@ -1328,25 +1679,34 @@ def main():
                     chart_score = {'score': None, 'error': str(exc)}
                 # Deliver an actual song package. Audio failures never leave a
                 # misleading successful maidata in the final destination.
-                track=a.output.parent/('track'+a.audio.suffix.lower())
-                if track.exists():raise FileExistsError('输出目录已有 track 音频，不覆盖')
-                pending_track=track.with_name(track.stem+'.pending'+track.suffix)
+                from track_audio import write_track_mp3
+                from generation_permits import write_publication_receipt
+                track=a.output.parent/'track.mp3'
+                pending_track=track.with_name('track.pending.mp3')
                 pending_chart=a.output.with_name(a.output.stem+'.pending'+a.output.suffix)
+                created=[]
                 try:
-                    with a.audio.open('rb') as src,pending_track.open('xb') as dst:shutil.copyfileobj(src,dst)
-                    with Path(state['output']).open('rb') as src,pending_chart.open('xb') as dst:shutil.copyfileobj(src,dst)
+                    write_track_mp3(a.audio,pending_track)
+                    created.append(pending_track)
+                    with pending_chart.open('xb') as dst:
+                        created.append(pending_chart)
+                        with Path(state['output']).open('rb') as src:
+                            shutil.copyfileobj(src,dst)
                     if hashlib.sha256(pending_chart.read_bytes()).hexdigest()!=state.get('content_sha256'):
                         raise RuntimeError('待发布 maidata 与已验收候选摘要不一致')
-                    pending_track.rename(track);pending_chart.rename(a.output)
+                    if track.exists() or a.output.exists():
+                        raise FileExistsError('输出目录已有音频或谱面，不覆盖')
+                    pending_track.rename(track)
+                    created.append(track)
+                    pending_chart.rename(a.output)
+                    created.append(a.output)
+                    receipt_path,_=write_publication_receipt(a.output,track,state['report'],composer.provenance,
+                        composer.transformer.provenance if composer.transformer else None,mode=a.mode,chart_type=a.chart_type)
                 except Exception:
-                    # These paths were created by this publication attempt only.
-                    for created in (pending_track,pending_chart,track,a.output):
-                        try:created.unlink(missing_ok=True)
+                    for file in reversed(created):
+                        try:file.unlink(missing_ok=True)
                         except OSError:pass
                     raise
-                from generation_permits import write_publication_receipt
-                receipt_path,_=write_publication_receipt(a.output,track,state['report'],composer.provenance,
-                    composer.transformer.provenance if composer.transformer else None,mode=a.mode,chart_type=a.chart_type)
                 from background_assets import copy_background
                 try:
                     background=copy_background(a.audio,a.output.parent)
@@ -1392,16 +1752,14 @@ def main():
                 print(json.dumps(dict(output=str(a.output),passed=True,core_version=CORE_VERSION,
                                       version=VERSION,slides=review['metrics']['slides'],seed=seed),ensure_ascii=False),flush=True)
                 return
-            if state.get('failure_kind')=='infrastructure':break
-            checked_text=Path(state['output']).read_text(encoding='utf-8')
-            indices=conflict_segments(report,segments,checked_text,a.difficulty) or set(range(len(path)))
-            for i in indices:
-                if path[i]:banned.setdefault(i,set()).add(path[i]['id'])
-            locked={i:row for i,row in enumerate(path) if row and i not in indices}
+            break
         except (ValueError,RuntimeError,OSError) as exc:
             history.append(dict(attempt=attempt,passed=False,error=str(exc)))
         finally:
             checker.close()
+            if hasattr(composer,'fit_verdict_cache'):
+                composer.fit_verdict_cache.close()
+                del composer.fit_verdict_cache
             atomic_json(a.output.parent/'planning-harness.json',composer.planning_harness.receipt())
         atomic_json(a.output.parent/'composition.json',dict(passed=False,seed=seed,timing=timing,attempts=history))
     atomic_json(a.output.parent/'composition.json',dict(passed=False,seed=seed,timing=timing,attempts=history,

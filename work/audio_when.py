@@ -63,7 +63,7 @@ def select_positions(onset, start, seconds_per_beat, width, count, resting=False
     return max(choices, key=lambda item: item[0])[1] if choices else ()
 
 
-def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recovery, *, evidence=None):
+def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recovery, *, evidence=None,max_attacks=18):
     if any(not (math.isfinite(a) and math.isfinite(b) and 0 <= a < b) for a,b in recovery):
         raise ValueError('休息提示需要有效的音频起止秒数')
     if len(segments) != len(workload_plan['phrases']):
@@ -88,7 +88,7 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
         count = 0
         if requested:
             capacity = math.ceil(max(0., width - 1e-7) * 6)
-            limit = min(capacity, 18 if not resting else max(1,requested))
+            limit = min(capacity, max_attacks if not resting else max(1,requested))
             counts = [n for n in available_counts if 0 < n <= limit]
             if not counts:
                 raise ValueError(f'{start:.3f} 秒没有对应采音数的完整配置')

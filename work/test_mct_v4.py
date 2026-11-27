@@ -72,6 +72,23 @@ class CoreTests(unittest.TestCase):
         self.assertLessEqual(occupied_end(early),F(4))
         self.assertGreater(occupied_end(late),F(4))
 
+    def test_fit_sparse_phrase_does_not_need_the_whole_song_slide_share(self):
+        from types import SimpleNamespace
+        from generate_mct_v4 import Composer
+
+        row=dict(id=1,level=13.8,bpm=150,song='fixture',motif='a',
+                 stats=dict(objects=1,slides=0),events=[dict(beat='0',bpm=150,objects=['1'])])
+        band=[0.]*16
+        band[2]=.1
+        composer=SimpleNamespace(
+            rows=[row], y=np.zeros((1,16)), ys=np.ones(16), risks=np.zeros(1),
+            risk_weight=0, level=13.8, chart_type='dx', transformer=None,
+            band=dict(q05=band), strain_limits=np.array([8,20]),
+            target=lambda *args: np.zeros(16))
+
+        choices,_=Composer.shortlist(composer,None,0,3.2,150,count=1,source_beats=[0])
+        self.assertIs(choices[0][1],row)
+
     def test_fit_tail_limit_uses_mapped_source_grid(self):
         row=dict(events=[dict(beat='0',bpm=120,objects=['1h[4:3]'])])
         self.assertFalse(mapped_tail_fits(row,[6],8))

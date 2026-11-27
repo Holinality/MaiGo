@@ -57,3 +57,13 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_environment.ps1 -SkipMode
 ## 日常使用
 
 以后直接运行 `启动MCT.cmd`。换电脑后重新配置环境，保留所需的模型、配置库和用户数据即可。
+
+生成成功的谱面包统一输出 `track.mp3`。MP3 输入直接复制，其他格式在导出时转码并校验解码后的时间轴。
+
+### 可选的推理加速
+
+CUDA 模式会在可用时通过 CuPy/NVRTC 将三类静态判定合并为一次双精度 CUDA 调用。常规安装使用 PyTorch，生成日志的 `harness.static_backend` 记录本次实际后端。
+
+基线配置规划器支持 `--planner-backend tensorrt`。它使用独立的 CUDA 流和 FP32 TensorRT 引擎。首次运行会构建引擎，后续运行从本机用户缓存读取。缓存按权重、网络结构、设备和运行时版本区分。在桌面启动器的父进程设置 `MCT_PLANNER_BACKEND=tensorrt` 也可选择此后端。该路径需要兼容的 TensorRT 11 Python 运行时。TensorRT 与 PyTorch 的浮点输出可能存在细微差异。
+
+`--prefix-workers 1` 到 `4` 控制同一首歌的并行动态判定进程数。默认取可用逻辑 CPU 数的一半，范围为 1–4。桌面运行可通过 `MCT_PREFIX_WORKERS` 设置。多首并发时，各首歌分别使用自己的快照协调器。

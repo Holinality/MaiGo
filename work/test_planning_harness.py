@@ -39,6 +39,90 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(pool.check(MULTI,'static')['passed'])
         with self.assertRaises(PlanningExhausted):pool.check(CLEAN+'\n','full')
 
+    def test_shared_prefix_workers_preserve_accepted_state_and_verdict_order(self):
+        import json
+        from mct_harness.native_state import NativeStateKernel
+
+        def text(last):
+            return '&inote_5=(120){4}'+('1,3,5,7,'*8)+last+'E\n'
+        reference=CheckerPool(CONFIG,5,limit=32,workers=1)
+        shared=CheckerPool(CONFIG,5,limit=32,workers=1,prefix_workers=2)
+        self.addCleanup(reference.close)
+        self.addCleanup(shared.close)
+        prefix=[(text(''),'prefix',14.)]
+        follow=[(text(s),'prefix',16.5) for s in ('2,4,','1/3/5,4,','6,8,','5h[4:1],2,')]
+
+        initial=shared.check_many(prefix)
+        self.assertEqual(initial,reference.check_many(prefix))
+        actual=shared.check_many(follow)
+        self.assertEqual(actual,reference.check_many(follow))
+        self.assertTrue(all(report['state_stats']['snapshot_hits']>0 for report in actual))
+        self.assertEqual(shared.calls,reference.calls)
+
+        cold=NativeStateKernel(json.loads(CONFIG.read_bytes())['engine'],5)
+        for report,(candidate,_,frontier) in zip(actual,follow,strict=True):
+            cold.states.clear()
+            result=cold.evaluate(candidate,frontier)
+            for key in ('passed','static_types','dynamic_types'):
+                self.assertEqual(report[key],result[key])
+        reused_ticks=actual[-1]['state_stats']['simulated_ticks']-initial[-1]['state_stats']['simulated_ticks']
+        self.assertGreater(reused_ticks,0)
+        self.assertLess(reused_ticks*2,cold.stats['simulated_ticks'])
+
+    def test_cached_native_tick_preserves_slide_hold_and_touch_verdicts(self):
+        import json
+        from mct_harness.native_state import NativeStateKernel
+
+        cfg=json.loads(CONFIG.read_text(encoding='utf8'))
+        kernel=NativeStateKernel(cfg['engine'],5)
+        accelerated=kernel.tick
+        native=kernel.judge.JudgeManager.tick
+        self.assertIsNot(accelerated,native)
+        cases=[CLEAN,MULTI,'&inote_5=(120){8}1w5[4:1],3h[4:1],A4,A5,2,7h[8:1],,,,E\n']
+        for text in cases:
+            verdicts=[]
+            for tick in (native,accelerated):
+                kernel.tick=tick
+                prepared=kernel.prepare(text,2.)
+                result=kernel.simulate(*kernel.simulation_input(prepared))
+                checkpoint=result[-1]
+                verdicts.append((result[:-1],None if checkpoint is None else
+                                 (checkpoint.timer,checkpoint.pad_states,checkpoint.note_pointer)))
+            self.assertEqual(*verdicts)
+
+    def test_cached_note_blocks_preserve_clocks_cursors_and_forks(self):
+        import json
+        from mct_harness.native_state import NativeStateKernel,note_key
+        kernel=NativeStateKernel(json.loads(CONFIG.read_bytes())['engine'],5)
+        prefix='(177.6){12}'+('1,2/4,,6h[8:1],,,'*5)+'\r\n(88.8){16}'+('A1/2,3,5,7,'*12)
+        for ending in ('1w5[4:1],,,E','2-6[8:1],,,E','1w5[4:1],,,E'):
+            text='&first=1.5952\n&inote_5='+prefix+ending+'\n'
+            raw=kernel._parse(text)
+            prepared=kernel.prepare(text,5.)
+            self.assertEqual(tuple(map(note_key,raw)),prepared['keys'])
+            self.assertEqual([kernel._cursor_tree(n) for n in raw],
+                             [kernel._cursor_tree(n) for n in prepared['raw']])
+            previous,cursors,notes,target=kernel.simulation_input(prepared)
+            kernel.simulate(previous,cursors,notes,target)
+        self.assertGreater(kernel.note_blocks.hits,0)
+        self.assertIsNone(kernel.note_blocks.read('(120){4}1,||comment\n2,E',0.0))
+
+    def test_audio_phrase_cache_preserves_boundaries_and_variable_end(self):
+        from unittest.mock import patch
+        from generate_mct_v4 import render_audio_phrase,render_cached_audio
+        segments=[dict(begin_beat=i*8,start_seconds=i*4.) for i in range(3)]
+        def row(*events):
+            return dict(events=[dict(beat=beat,bpm=120,objects=[note]) for beat,note in events])
+        a=row(('1/2','1h[8:1]'),('3','4'))
+        b=row(('0','2'),('3/2','4-7[8:1]'))
+        equal=row(('8','3'))
+        cache={}
+        with patch('generate_mct_v4.render_audio_phrase',wraps=render_audio_phrase) as render:
+            for path,end in (([a],4.),([a,None,b],12.),([a,b,None],12.),([equal,b],8.)):
+                args=segments[:len(path)],path,120,0,5,13.8,'sample',end,True
+                self.assertEqual(render_cached_audio(*args,cache),render_audio_path(*args))
+            self.assertEqual(render.call_count,4)
+
     def test_malformed_candidate_never_passes(self):
         result=self.checker.check('&inote_5=(120){4}invalid,E\n','full')
         self.assertFalse(result['passed'])

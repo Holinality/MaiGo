@@ -68,6 +68,12 @@ class StaticMaskKernel:
         import torch
         self.torch = torch
         self.device = torch.device(device)
+        self.fused = None
+        if self.device.type == 'cuda':
+            from .fused_static import FusedStaticCounts
+            index=self.device.index if self.device.index is not None else torch.cuda.current_device()
+            self.fused=FusedStaticCounts.available(index)
+        self.backend='cuda-fused' if self.fused is not None else 'torch-'+self.device.type
 
     def evaluate(self, packets):
         torch = self.torch
@@ -75,6 +81,8 @@ class StaticMaskKernel:
         packets = list(packets)
         if not packets:
             return []
+        if self.fused is not None:
+            return self._results(self.fused.evaluate(packets))
         # Align to batch maxima; padding values cannot satisfy any predicate.
         ns = max(len(p['simple']) for p in packets)
         nl = max(len(p['slides']) for p in packets)
@@ -154,9 +162,15 @@ class StaticMaskKernel:
                             cx=contacts[:,None,:,e0:e1,3]
                             hit=base[:,:,:,None]&(sk[:,None,m0:m1,None]==0)&(spad[:,:,:,None]==cp)&(sm[:,:,:,None]>=cs)&(sm[:,:,:,None]<=cx)
                             counts['TapOnSlide'] += hit.sum((1,2,3)).to(torch.int64)
+        # One host synchronization for the entire batch of rule counts.
+        rows=torch.stack((*counts.values(),overlap),dim=1).cpu().tolist()
+        return self._results(rows)
+
+    @staticmethod
+    def _results(rows):
+        rules=('TapOnSlide','SlideHeadTap','Overlap')
         result=[]
-        for b in range(B):
-            types={k:int(v[b].item()) for k,v in counts.items() if int(v[b].item())}
-            if int(overlap[b].item()): types['Overlap']=int(overlap[b].item())
+        for row in rows:
+            types={rule:count for rule,count in zip(rules,row) if count}
             result.append(dict(passed=not types,static_count=sum(types.values()),static_types=types))
         return result

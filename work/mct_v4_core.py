@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from fractions import Fraction as F
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -56,6 +57,7 @@ def action_kind(obj, bpm):
     return kind
 
 
+@lru_cache(maxsize=32768,typed=True)
 def adapt_object(text, source_bpm, target_bpm):
     """Preserve beat-relative waits/motion even for explicit-seconds syntax.
 
@@ -253,6 +255,34 @@ def audio_context(audio, start, end, duration, level, difficulty, bpm, chart_typ
     return np.asarray(pooled, dtype=np.float32)
 
 
+def render_cell(gap,content,bpm_text):
+    # MaiMuriDX accepts integer {division}, not {#seconds}/decimal
+    # divisions. A rational gap is represented with exact empty commas.
+    divisor = math.gcd(4*gap.denominator, gap.numerator)
+    division = 4*gap.denominator//divisor
+    commas = gap.numerator//divisor
+    if commas > 16384:
+        # Rare non-integer subdivisions: encode one equivalent time cell,
+        # explicitly pin every object's duration clock to the real BPM.
+        # Restore the real tempo immediately; do not round its onset away.
+        def fixed_clock(match):
+            signature=match[1]
+            if '##' in signature:
+                wait,signature=signature.split('##',1)
+                return '['+wait+'##'+f'{bpm_text}#'+signature+']'
+            return '['+f'{bpm_text}#'+signature+']'
+        anchored=re.sub(r'\[([^\]]+)\]',fixed_clock,content)
+        return f'({float(F(bpm_text)/gap):.12g}){{4}}'+anchored+f',({bpm_text})'
+    return '{'+str(division)+'}'+content+','*commas
+
+
+def audio_document(body,bpm_text,offset,difficulty,level,title):
+    title = str(title).replace('\n', ' ').replace('\r', ' ').replace('&', ' ')
+    return (f'&title={title}\n&artist=\n&first={offset}\n&wholebpm={bpm_text}\n'
+            f'&des={RELEASE_NAME} Hybrid\n&lv_{difficulty}={level:g}\n'
+            f'&inote_{difficulty}={body}E\n')
+
+
 def render_chart(events, bpm, offset, difficulty, level, title='Mai Go!!!!! Audio', end_beat=None,
                  preferred_tail_grid=False):
     """Lossless rational event grid. No forced 16-slot rhythm quantisation."""
@@ -276,34 +306,12 @@ def render_chart(events, bpm, offset, difficulty, level, title='Mai Go!!!!! Audi
     # compares the same tempo and offset.
     bpm_text = str(bpm)
     body = f'({bpm_text})'
-    def cell(gap, content):
-        # MaiMuriDX accepts integer {division}, not {#seconds}/decimal
-        # divisions. A rational gap is represented with exact empty commas.
-        divisor = math.gcd(4*gap.denominator, gap.numerator)
-        division = 4*gap.denominator//divisor
-        commas = gap.numerator//divisor
-        if commas > 16384:
-            # Rare non-integer subdivisions: encode one equivalent time cell,
-            # explicitly pin every object's duration clock to the real BPM.
-            # Restore the real tempo immediately; do not round its onset away.
-            def fixed_clock(match):
-                signature=match[1]
-                if '##' in signature:
-                    wait,signature=signature.split('##',1)
-                    return '['+wait+'##'+f'{bpm_text}#'+signature+']'
-                return '['+f'{bpm_text}#'+signature+']'
-            anchored=re.sub(r'\[([^\]]+)\]',fixed_clock,content)
-            return f'({float(F(bpm_text)/gap):.12g}){{4}}'+anchored+f',({bpm_text})'
-        return '{'+str(division)+'}'+content+','*commas
     if times[0] > 0:
-        body += cell(times[0], '')
+        body += render_cell(times[0], '', bpm_text)
     for i, beat in enumerate(times):
         gap = (times[i+1] if i+1 < len(times) else final)-beat
-        body += cell(gap, '/'.join(grouped[beat]))
-    title = str(title).replace('\n', ' ').replace('\r', ' ').replace('&', ' ')
-    return (f'&title={title}\n&artist=\n&first={offset}\n&wholebpm={bpm_text}\n'
-            f'&des={RELEASE_NAME} Hybrid\n&lv_{difficulty}={level:g}\n'
-            f'&inote_{difficulty}={body}E\n')
+        body += render_cell(gap, '/'.join(grouped[beat]), bpm_text)
+    return audio_document(body,bpm_text,offset,difficulty,level,title)
 
 
 def section_hypotheses(audio, bpm, offset, phrase_beats=8):

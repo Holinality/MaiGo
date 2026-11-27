@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import numpy as np
 import torch
 import utf8_runtime
@@ -292,10 +291,17 @@ def main():
         quality_state.update(expected=expected,actual=actual,findings=findings)
         print(json.dumps(dict(stage='configuration_quality',**quality_state),ensure_ascii=False),flush=True)
         return findings
+    track=a.output.parent/'track.mp3'
+    if track.exists():raise FileExistsError('输出目录已有 track.mp3，不覆盖')
     result=generate_with_retry(generate,a.output,a.difficulty,Path(__file__).with_name('muri-checker.json'),attempts=a.attempts,
         contract=dict(event_times=[c['start'] for c in cells if c['objects']],audio_seconds=len(audio)*HOP/SR),quality_check=quality)
-    track=a.output.parent/('track'+a.audio.suffix.lower())
-    if result['passed']:shutil.copy2(a.audio,track)
+    if result['passed']:
+        from track_audio import write_track_mp3
+        try:
+            write_track_mp3(a.audio,track)
+        except Exception:
+            a.output.unlink()
+            raise
     report=dict(**result,model=provenance,checkpoint=provenance['checkpoint'],audio=str(track),timing=timing,configuration_quality=quality_state,
                 fit_configuration=fit_transform if a.mode=='fit' else None,
                 reason=None if result['passed'] else '严格验收未通过；候选谱面与逐次原因保留在 maidata.attempts 中，未换用旧模型')
