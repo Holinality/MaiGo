@@ -4,11 +4,13 @@ import inspect
 from textwrap import dedent
 
 
-def accelerated_tick(judge):
+def accelerated_tick(judge, *, contact_schedule=False):
     native=judge.JudgeManager.tick
     try:
         text=dedent(inspect.getsource(native))
     except (OSError,TypeError):
+        if contact_schedule:
+            raise RuntimeError('GPU contacts require inspectable native tick')
         return native
     replacements=(
         ("for note in self.note_sequence[self.note_pointer:]:",
@@ -25,8 +27,20 @@ def accelerated_tick(judge):
     for index,(old,new) in enumerate(replacements):
         # Unrecognized upstream versions continue to use the native method.
         if text.count(old)!=(2 if index==2 else 1):
+            if contact_schedule:
+                raise RuntimeError('GPU contacts require the expected native tick')
             return native
         text=text.replace(old,new)
+
+    if contact_schedule:
+        start=text.index("    # 首先计算本tick内的触点")
+        end=text.index("    # 出现多押的情况，记录多押无理",start)
+        text=text[:start]+(
+            "    this_frame_touch_points, next_pad_state, hand_count = "
+            "schedule.apply(self, pad_down_source_dict, pad_source_dict)\n\n"
+        )+text[end:]
+        text=text.replace('def tick(self, elapsed_time: float)',
+                          'def tick(self, elapsed_time: float, schedule)',1)
 
     pads=tuple((pad,1<<pad.value,pad.vec,pad.radius) for pad in judge.Pad)
     pad_bits=tuple((pad,bit) for pad,bit,_,_ in pads)

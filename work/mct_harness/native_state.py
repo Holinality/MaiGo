@@ -14,6 +14,7 @@ import math
 from pathlib import Path
 import re
 import sys
+from time import perf_counter
 
 
 def note_key(note):
@@ -162,7 +163,8 @@ class NativeStateKernel:
         cursors=tuple(self._cursor_tree(raw[n._harness_index]) for n in state.manager.note_sequence)
         return state.manager,cursors,notes,target
 
-    def _resume(self,previous,cursors,notes):
+    def _resume(self,previous,cursors,notes,profile=None):
+        started=perf_counter() if profile is not None else None
         if previous is None:
             chart=notes;manager=self.judge.JudgeManager()
         else:
@@ -170,7 +172,13 @@ class NativeStateKernel:
             for note,cursor in zip(manager.note_sequence,cursors,strict=True):
                 self._sync_cursor(note,cursor)
             chart=list(manager.note_sequence)+notes
+        if profile is not None:
+            profile['resume_fork']+=perf_counter()-started
+            started=perf_counter()
         self.parser.post_parse_workup(chart)
+        if profile is not None:
+            profile['resume_workup']+=perf_counter()-started
+            started=perf_counter()
         actions=list(self.converter.generate_action(chart))
         if previous is None:
             manager.load_chart(chart,actions)
@@ -181,10 +189,19 @@ class NativeStateKernel:
             manager.note_sequence=chart;manager.action_sequence=actions
             manager.action_pointer=sum(a.moment<=manager.timer+self.core.JUDGE_TPS for a in actions)
             manager.active_actions=[a for a in actions[:manager.action_pointer] if not a.finish(manager.timer)]
+        if profile is not None:
+            profile['resume_actions']+=perf_counter()-started
         return manager
 
-    def _checkpoint(self,manager):
-        state=clone_manager(manager);now=state.timer
+    def _checkpoint(self,manager,*,take_ownership=False,profile=None):
+        started=perf_counter() if profile is not None else None
+        # Finished GPU forks can be handed off. Live CPU simulations still
+        # need a copy because they continue advancing beyond this checkpoint.
+        state=manager if take_ownership else clone_manager(manager)
+        now=state.timer
+        if profile is not None:
+            profile['checkpoint_copy']+=perf_counter()-started
+            started=perf_counter()
         old_notes=list(state.note_sequence);old_pointer=state.note_pointer
         live_sources={id(a.source) for a in state.action_sequence if not a.finish(now)}
         keep=[i for i,n in enumerate(old_notes) if i>=old_pointer or not n.finish(now) or id(n) in live_sources]
@@ -198,6 +215,8 @@ class NativeStateKernel:
         state.action_pointer=sum(i<old_action_pointer for i in keep_actions)
         live_ids={id(a) for a in state.action_sequence}
         state.active_actions=[a for a in state.active_actions if id(a) in live_ids]
+        if profile is not None:
+            profile['checkpoint_prune']+=perf_counter()-started
         return state
 
     def static(self,text):
@@ -244,15 +263,17 @@ class NativeStateKernel:
             return dict(raw=raw,keys=keys,parent=parent,target=target,context=context,shared_until=shared_until)
 
     def simulate(self,previous,cursors,notes,target):
-        from collections import Counter
-        self.core.REPORT_WRITER.buf=io.StringIO()
         manager=self._resume(previous,cursors,notes)
+        return self.advance(manager,target,self.tick)
+
+    def advance(self,manager,target,tick):
+        self.core.REPORT_WRITER.buf=io.StringIO()
         checkpoint=None
         ticks=0
         while manager.note_pointer<len(manager.note_sequence) or manager.active_notes:
             if checkpoint is None and manager.timer>=target:
                 checkpoint=self._checkpoint(manager)
-            self.tick(manager,1)
+            tick(manager,1)
             ticks+=1
         dynamic=manager.muri_record_list
         if checkpoint is None:

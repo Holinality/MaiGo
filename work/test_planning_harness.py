@@ -208,6 +208,40 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(composer.planning_harness.initial_slide_budget,2)
 
     @unittest.skipUnless(torch.cuda.is_available(),'CUDA unavailable')
+    def test_dynamic_cuda_backends_match_native_reports_on_forked_snapshots(self):
+        from unittest.mock import patch
+
+        try:
+            import cupy
+        except ImportError:
+            self.skipTest('CuPy unavailable')
+        if not cupy.cuda.is_available():
+            self.skipTest('CuPy CUDA unavailable')
+        clean='&first=1.5952\n&inote_5=(120){4}1,3,5,7,'
+        tails=('2,4,','1/3/5,4,','1w5[4:1],3h[4:1],A4,A5,,,',
+               '(150){4}Ch[4:1],,1-5[4:1]*-5[4:1],,,,','A4/B4,,1V35[4:1],,,,')
+        for backend in ('1','full'):
+            with self.subTest(backend=backend):
+                with patch.dict('os.environ',{'MCT_DYNAMIC_GPU':backend,'MCT_DYNAMIC_GPU_AUDIT':'1'}):
+                    pool=CheckerPool(CONFIG,5,limit=32,workers=1,device='cuda')
+                try:
+                    self.assertTrue(pool.check(clean+'E\n','prefix',3.5)['passed'])
+                    reports=pool.check_many([(clean+tail+'E\n','prefix',6.) for tail in tails])
+                    self.assertEqual(reports[1]['dynamic_types'],{'MultiTouch':1})
+                    self.assertEqual(pool.state_stats['gpu_native_audits'],6)
+                    self.assertGreater(pool.state_stats['snapshot_hits'],0)
+                    if backend=='full':
+                        self.assertEqual(pool.state_stats['gpu_note_candidates'],6)
+                        self.assertEqual(pool.state_stats['gpu_note_fallbacks'],0)
+                        contacts=pool.state_stats['gpu_contacts_kernel_seconds']
+                        replay=pool.state_stats['gpu_note_kernel_seconds']
+                        self.assertGreater(contacts,0)
+                        self.assertGreater(replay,0)
+                        self.assertLessEqual(contacts+replay,pool.state_stats['gpu_transfer_kernel_seconds'])
+                finally:
+                    pool.close()
+
+    @unittest.skipUnless(torch.cuda.is_available(),'CUDA unavailable')
     def test_cuda_mask_transaction_matches_full_native_gate(self):
         pool=CheckerPool(CONFIG,5,limit=32,workers=1,device='cuda');self.addCleanup(pool.close)
         texts=[CLEAN,MULTI,'&inote_5=(120){4}1w5[4:1],,5h[4:1],,,,E\n']

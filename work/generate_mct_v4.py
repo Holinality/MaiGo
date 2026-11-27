@@ -1491,7 +1491,7 @@ def main():
     p.add_argument('--planner-backend',choices=['torch','tensorrt'],default=os.environ.get('MCT_PLANNER_BACKEND','torch'),help='配置规划器单样本推理后端')
     available_cpus=getattr(os,'process_cpu_count',os.cpu_count)() or 1
     default_workers=min(4,max(1,available_cpus//2))
-    p.add_argument('--prefix-workers',type=int,choices=range(1,5),default=os.environ.get('MCT_PREFIX_WORKERS',default_workers),
+    p.add_argument('--prefix-workers',type=int,choices=range(1,13),default=os.environ.get('MCT_PREFIX_WORKERS',default_workers),
                    help='并行动态判定进程数，共用同一前缀快照')
     p.add_argument('--planning-mode',choices=['accent-first','joint','when-what-where','song-workload','locked-when'],default=DEFAULT_PLANNING_MODE)
     p.add_argument('--when-recovery',action='append',type=float,nargs=2,default=[],metavar=('START','END'),

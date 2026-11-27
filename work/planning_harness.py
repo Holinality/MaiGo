@@ -50,6 +50,10 @@ class CheckerSession:
         self.reader=ThreadPoolExecutor(max_workers=1)
         command=[cfg['python'],'-u','-X','utf8',str(Path(__file__).with_name('planning_harness_worker.py')),
                  '--engine',cfg['engine'],'--prefix-workers',str(prefix_workers)]
+        if os.environ.get('MCT_DYNAMIC_GPU') in ('1','full'):
+            if self.device.split(':')[0] != 'cuda':
+                raise ValueError('MCT_DYNAMIC_GPU requires CUDA')
+            command.extend(['--dynamic-device',self.device.partition(':')[2] or '0'])
         self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
             text=True,encoding='utf8',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
@@ -187,12 +191,14 @@ class CheckerPool:
     def __init__(self,config,difficulty,limit=4096,workers=None,device='cpu',*,prefix_workers=1):
         count=max(1,min(4,workers if workers is not None else (os.cpu_count() or 1)//2))
         self.limit=limit;self.calls=0;self.hits=0;self.seconds=0.;self.rejections=0;self.cache=OrderedDict();self.reported=0;self.state_stats={}
-        if not 1<=prefix_workers<=4 or (prefix_workers>1 and count!=1):
-            raise ValueError('Shared prefix workers require one checker coordinator and 1–4 workers')
-        self.prefix_workers=prefix_workers
+        if not 1<=prefix_workers<=12 or (prefix_workers>1 and count!=1):
+            raise ValueError('Shared prefix workers require one checker coordinator and 1–12 workers')
+        self.dynamic_gpu=os.environ.get('MCT_DYNAMIC_GPU') in ('1','full')
+        self.dynamic_backend={'1':'cuda-contacts','full':'cuda-note-replay'}.get(os.environ.get('MCT_DYNAMIC_GPU'),'cpu')
+        self.prefix_workers=1 if self.dynamic_gpu else prefix_workers
         self.workers=[];self.executor=ThreadPoolExecutor(max_workers=count)
         try:
-            for _ in range(count):self.workers.append(CheckerSession(config,difficulty,limit,device=device,prefix_workers=prefix_workers))
+            for _ in range(count):self.workers.append(CheckerSession(config,difficulty,limit,device=device,prefix_workers=self.prefix_workers))
         except Exception:self.close();raise
 
     def check_many(self,requests):
@@ -291,6 +297,7 @@ class PlanningHarness:
             checker_seconds=self.checker.seconds,check_budget=self.checker.limit,prefix_rejected=self.prefix_rejected,
             terminal_rejected=self.terminal_rejected,initial_slide_budget=self.initial_slide_budget,
             cpu_workers=getattr(self.checker,'prefix_workers',1)*len(getattr(self.checker,'workers',[self.checker])),
+            dynamic_backend=getattr(self.checker,'dynamic_backend','cpu'),
             checkpoint_lag_seconds=2. if self.frontier else None,
             incremental_state=getattr(self.checker,'state_stats',{}),
             original_path_reused=self.original_path_reused,

@@ -58,13 +58,14 @@ def parallel_simulations(pool,kernel,records,masks,workers):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--engine',type=Path,required=True)
-    p.add_argument('--prefix-workers',type=int,choices=range(1,5),default=1)
+    p.add_argument('--prefix-workers',type=int,choices=range(1,13),default=1)
+    p.add_argument('--dynamic-device',type=int)
     a=p.parse_args()
-    kernels={};pending=None;sent=OrderedDict()
+    kernels={};pending=None;sent=OrderedDict();gpu=None
     with ExitStack() as stack:
         folder=stack.enter_context(tempfile.TemporaryDirectory(prefix='mct-planning-'))
         pool=None
-        if a.prefix_workers>1:
+        if a.prefix_workers>1 and a.dynamic_device is None:
             pool=stack.enter_context(ProcessPoolExecutor(
                 max_workers=a.prefix_workers,mp_context=multiprocessing.get_context('spawn'),
                 initializer=init_simulator,initargs=(a.engine,)))
@@ -113,7 +114,21 @@ def main():
                         if 'error' not in prepared and (type(mask['passed']) is not bool or mask['static_count']!=sum(mask['static_types'].values()) or mask['passed']!=(mask['static_count']==0)):
                             raise RuntimeError('Malformed static mask')
                     kernel=kernels[difficulty]
-                    simulations=parallel_simulations(pool,kernel,records,request['masks'],a.prefix_workers) if pool else {}
+                    if a.dynamic_device is not None:
+                        if gpu is None:
+                            from mct_harness.dynamic_gpu import DynamicGPU
+                            with redirect_stdout(io.StringIO()):
+                                gpu=DynamicGPU(kernel.judge,a.dynamic_device)
+                        for key in ('gpu_dynamic_batches','gpu_dynamic_candidates','gpu_dynamic_contacts',
+                                    'gpu_dynamic_border_frames','gpu_native_audits','gpu_prepare_seconds',
+                                    'gpu_transfer_kernel_seconds','gpu_replay_seconds'):
+                            kernel.stats.setdefault(key,0)
+                        tasks=[(index,kernel.simulation_input(prepared))
+                               for index,((prepared,_,_),mask) in enumerate(zip(records,request['masks'],strict=True))
+                               if 'error' not in prepared and mask['passed']]
+                        simulations=gpu.simulate(kernel,tasks) if tasks else {}
+                    else:
+                        simulations=parallel_simulations(pool,kernel,records,request['masks'],a.prefix_workers) if pool else {}
                     for index,((prepared,digest,_),mask) in enumerate(zip(records,request['masks'],strict=True)):
                         if 'error' not in prepared:
                             key=mask['context_digest']
