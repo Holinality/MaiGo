@@ -75,6 +75,18 @@ class ExpressiveTests(unittest.TestCase):
 
 
 class FormattingTests(unittest.TestCase):
+    def test_audio_bar_layout_uses_one_grid_and_preserves_the_accepted_clock(self):
+        from chart_text_format import AUDIO_BAR_FORMAT_VERSION,event_signature,format_chart
+
+        text=('&first=1.5952\n&inote_6=(150){12}1,{24}6,{8}8,{4}4/8,{12}2/3,'
+              '{24}1,{12}8,{24}6/7,{12}5,{24}4,{8}3/7,{4}2,3,4,5,E\n')
+        formatted,version=format_chart(text,6,audio_bar_grid=True)
+        self.assertEqual(version,AUDIO_BAR_FORMAT_VERSION)
+        self.assertIn('(150){24}\n    1,,6,8,,,4/8,,,,,,2/3,,1,8,,6/7,5,,4,3/7,,,',formatted)
+        self.assertIn('\n    {4}2,3,4,5,\n',formatted)
+        self.assertEqual(event_signature(parse_chart(text,6)),event_signature(parse_chart(formatted,6)))
+        self.assertEqual((formatted,version),format_chart(formatted,6,audio_bar_grid=True))
+
     def test_variable_bpm_holds_branches_and_metadata_are_preserved(self):
         text='&title=测试曲\n&first=-0.125\n&inote_4=(120){4}1,2,E\n&inote_5=(120){4}1h,2-6b[8:1]*-5[8:1],C1f,4,(180){12}1,2,3,4,5,6,7,8,1,2,3,4,E\n'
         formatted=format_checked_chart(text,5)

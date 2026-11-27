@@ -7,7 +7,7 @@ import re
 import utf8_runtime
 
 
-def publish_candidate(text, output, difficulty, config_path, *, schema='v3',contract=None):
+def publish_candidate(text, output, difficulty, config_path, *, schema='v3',contract=None,audio_bar_grid=False):
     output = Path(output)
     candidate = output.with_name(output.stem + '.candidate.txt')
     report = output.with_suffix('.validation.json')
@@ -31,11 +31,11 @@ def publish_candidate(text, output, difficulty, config_path, *, schema='v3',cont
                     raise ValueError('Musical contract: event count outside requested range')
                 if 'audio_seconds' in contract and any(t<0 or t>=Fraction(str(contract['audio_seconds'])) for t in event_times):
                     raise ValueError('Musical contract: event outside audio')
-            from chart_text_format import format_checked_chart,FORMAT_VERSION
-            text=format_checked_chart(text,difficulty)
+            from chart_text_format import format_chart
+            text,format_version=format_chart(text,difficulty,audio_bar_grid=audio_bar_grid)
             candidate.write_text(text,encoding='utf-8')
             state['syntax']='v3-validated'
-            state['text_format']=FORMAT_VERSION
+            state['text_format']=format_version
             state['format_preserved_notes_and_timing']=True
         elif schema!='v2':raise ValueError('Unknown schema')
         if contract and 'game_version' in contract:

@@ -1661,7 +1661,8 @@ def main():
                 (directory/'rejected-quality.txt').write_text(text,encoding='utf-8')
                 history.append(dict(attempt=attempt,quality=review,passed=False))
                 break
-            state=publish_candidate(text,directory/'maidata.txt',a.difficulty,Path(__file__).with_name('muri-checker.json'),contract=contract)
+            state=publish_candidate(text,directory/'maidata.txt',a.difficulty,Path(__file__).with_name('muri-checker.json'),
+                                    contract=contract,audio_bar_grid=a.mode=='audio')
             history.append(dict(attempt=attempt,gate=state,quality=review,passed=state['passed']))
             if state['passed']:
                 from chart_scoring import score_chart
