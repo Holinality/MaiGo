@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "MaiGoTheme.js" as Theme
 
 ComboBox {
     id: combo
@@ -7,10 +8,20 @@ ComboBox {
     leftPadding: 14; rightPadding: 34
     font.family: "Microsoft YaHei UI"
     font.pixelSize: 12
+
+    function syncOptions(options, selectFirst) {
+        if (JSON.stringify(model) === JSON.stringify(options))
+            return
+        const selected = currentIndex >= 0 ? currentValue : undefined
+        model = options
+        const index = selected === undefined ? -1 : indexOfValue(selected)
+        currentIndex = index >= 0 ? index : selectFirst && count > 0 ? 0 : -1
+    }
+
     contentItem: Text {
         leftPadding: 0
         text: combo.displayText
-        color: combo.enabled ? "#3f485f" : "#969db0"
+        color: combo.enabled ? Theme.ink : Theme.disabledText
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         font: combo.font
@@ -22,20 +33,44 @@ ComboBox {
     }
     background: Rectangle {
         radius: 13
-        color: combo.enabled ? (combo.down ? "#a6e9ecf8" : "#7ffbfcff") : "#63f5f6fb"
+        color: combo.enabled ? (combo.down ? "#beeeced6" : Theme.surface) : "#a6f3edef"
         border.width: 1
-        border.color: combo.activeFocus ? "#8bb6df" : "#dce1ef"
+        border.color: combo.activeFocus ? Theme.focus : Theme.line
     }
     popup: Popup {
-        y: combo.height + 5; width: combo.width; implicitHeight: contentItem.implicitHeight + 12
+        y: combo.height + 5
+        width: combo.width
         padding: 6
-        contentItem: ListView { clip:true; implicitHeight:contentHeight; model:combo.popup.visible?combo.delegateModel:null; currentIndex:combo.highlightedIndex; ScrollIndicator.vertical:ScrollIndicator{} }
-        background: Rectangle { radius:14; color:"#f7f8ff"; border.width:1; border.color:"#dce1ef" }
+        implicitHeight: Math.min(276, contentItem.implicitHeight + 2 * padding)
+        contentItem: ListView {
+            clip: true
+            implicitHeight: contentHeight
+            model: combo.popup.visible ? combo.delegateModel : null
+            currentIndex: combo.highlightedIndex
+            ScrollIndicator.vertical: ScrollIndicator {}
+        }
+        background: Rectangle { radius:14; color:"#fffbfb"; border.width:1; border.color:Theme.line }
     }
     delegate: ItemDelegate {
-        width: combo.width-12; height: 36
-        contentItem: Text { text:modelData; color:"#4b546c"; font:combo.font; verticalAlignment:Text.AlignVCenter; leftPadding:8 }
-        background: Rectangle { radius:9; color:highlighted?"#e8eafd":"transparent" }
-        highlighted: combo.highlightedIndex===index
+        id: option
+        required property var model
+        required property int index
+        width: ListView.view.width
+        height: 36
+        text: option.model[combo.textRole]
+        highlighted: combo.highlightedIndex === index
+        contentItem: Text {
+            text: option.text
+            color: Theme.ink
+            font: combo.font
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            leftPadding: 8
+            rightPadding: 8
+        }
+        background: Rectangle { radius:9; color:option.highlighted?"#d9f1fb":"transparent" }
+        ToolTip.visible: option.hovered && contentItem.truncated
+        ToolTip.delay: 600
+        ToolTip.text: option.text
     }
 }

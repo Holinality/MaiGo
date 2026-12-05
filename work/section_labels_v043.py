@@ -1,5 +1,6 @@
 """Read editable whole-song section labels without importing UI dependencies."""
 import csv
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -7,6 +8,28 @@ from pathlib import Path
 LABELS={'unknown','start','end','intro','outro','break','bridge','inst','solo','verse','chorus'}
 ALIASES={'主歌':'verse','副歌':'chorus','前奏':'intro','尾奏':'outro','间奏':'inst',
          '桥段':'bridge','独奏':'solo','休止':'break','乐器':'inst'}
+SIDECAR = 'mct_sections.json'
+
+
+def adjacent(path):
+    label = Path(path).parent / SIDECAR
+    return label if label.is_file() else None
+
+
+def snapshot(charts):
+    """Freeze explicit per-song labels when creating the training job."""
+    result = {}
+    for chart in dict.fromkeys(Path(row['chart']).resolve() for row in charts):
+        path = adjacent(chart)
+        if path is None:
+            continue
+        try:
+            raw = path.read_bytes()
+            segments = normalize(json.loads(raw.decode('utf-8-sig')), math.inf)
+        except (UnicodeError, ValueError) as exc:
+            raise ValueError(f'{path} 的段落标注无效：{exc}') from exc
+        result[str(chart).casefold()] = dict(sha256=hashlib.sha256(raw).hexdigest(), segments=segments)
+    return result
 
 
 def normalize(items,duration):
@@ -14,6 +37,8 @@ def normalize(items,duration):
     if not isinstance(items,list) or not items:raise ValueError('段落标注必须包含非空 segments 列表')
     result=[]
     for index,item in enumerate(items,1):
+        if not isinstance(item,dict):
+            raise ValueError(f'第 {index} 段必须包含起点、终点和标签')
         try:
             start=float(item.get('start_seconds',item.get('start')))
             end=float(item.get('end_seconds',item.get('end')))

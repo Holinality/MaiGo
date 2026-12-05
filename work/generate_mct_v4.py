@@ -34,12 +34,13 @@ from difficulty_v041 import envelope, within
 from accent_priority import AccentProfile, DEFAULT_MODE, DEFAULT_PLANNING_MODE
 from rhythm_evidence import onset_evidence, onset_times
 from hand_flow import HandFlow
+from phrase_configuration import configuration_reuse_cost, phrase_motifs
 from section_expression import build_section_expression
 from mct_game_versions import GAME_VERSIONS, parse_game_version, phrase_supported, validate_version_type
 
 
 class Composer:
-    def __init__(self, checkpoint, level, difficulty, seed, transformer_checkpoint=None, chart_type='dx', device='auto', *, game_version=None,planner_backend='torch'):
+    def __init__(self, checkpoint, level, difficulty, seed, transformer_checkpoint=None, chart_type='dx', device='auto', *, game_version=None,planner_backend='torch',source_chart=None,audio_path=None):
         validate_version_type(game_version,chart_type)
         checkpoint=Path(checkpoint).resolve()
         ck=torch.load(checkpoint,map_location='cpu',weights_only=True)
@@ -98,7 +99,8 @@ class Composer:
             chart_rows=db.execute("SELECT metrics FROM charts WHERE split='train' AND chart_type=? AND ABS(level-?)<=.400001",
                                   (chart_type,level)).fetchall()
         db.close()
-        self.transformer = TransformerProfile(transformer_checkpoint,chart_type,difficulty,level,self.device) if transformer_checkpoint else None
+        self.transformer = TransformerProfile(transformer_checkpoint,chart_type,difficulty,level,self.device,
+                                              source_chart=source_chart,audio_path=audio_path) if transformer_checkpoint else None
         self.rows=[dict(id=r[0],song=r[1],level=r[2],bpm=r[3],beats=r[4],entry_clear=bool(r[5]),
                         motif=r[6],events=json.loads(r[7]),y=np.frombuffer(r[8],np.float32),
                         designer=r[9] or None,source_chart=r[10] or None) for r in raw]
@@ -110,8 +112,8 @@ class Composer:
             row['y'] = row['y'].copy()
             if np.isfinite(row['y'][hold_index]):
                 row['y'][hold_index] = row['stats']['vector'][hold_index]
-        from reference_context_v4 import REFERENCE_POLICY
-        if self.transformer and self.transformer.model.reference_policy==REFERENCE_POLICY:
+        from reference_context_v4 import COMMUNITY_POLICIES
+        if self.transformer and self.transformer.model.reference_policy in COMMUNITY_POLICIES:
             from community_phrases_v4 import phrases_from_references
             supplemental,exclusions=phrases_from_references(self.transformer.model.references)
             self.rows.extend(supplemental)
@@ -195,9 +197,9 @@ class Composer:
 
 class TransformerProfile:
     """Map the trained V4 bar-plan head into the official phrase-bank space."""
-    def __init__(self,checkpoint,chart_type,difficulty,level,device):
+    def __init__(self,checkpoint,chart_type,difficulty,level,device,*,source_chart=None,audio_path=None):
         from generate_context_v4 import load_model
-        self.model,self.provenance=load_model(checkpoint,chart_type,difficulty,level,device)
+        self.model,self.provenance=load_model(checkpoint,chart_type,difficulty,level,device,source_chart,audio_path=audio_path)
         self.device=device;self.level=level;self.difficulty=difficulty
         self.plan=None;self.offset=0.;self.bpm=120.;self.bar_intervals=None
 
@@ -799,6 +801,13 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
         choice_profiles={id(row):profile_counts([row],families) for _,row in choices} if composer.band else {}
         choice_slides={id(row):slide_heads(row) for _,row in choices} if reference_slides or fit_recovery_choices is not None else {}
         expected_slides=math.ceil(sum(reference_slides[:index+1])*.75) if reference_slides else 0
+        score_motifs=count is None
+        choice_motifs={id(row):phrase_motifs(row) for _,row in choices} if score_motifs else {}
+        repeat=segment.get('repeated_from')
+        if repeat is not None and not 0<=repeat<index:repeat=None
+        if score_motifs and repeat is not None:
+            labels={segment.get('semantic_label'),segments[repeat].get('semantic_label')} - {None,'unknown'}
+            if len(labels)>1:repeat=None
         for score,path,used,songs in beam:
             prefix_profile=profile_counts(path,families) if composer.band else ()
             prefix_slides=sum(slide_heads(row) for row in path) if reference_slides else 0
@@ -807,6 +816,9 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
             designers={row['designer'] for row in path if row and row.get('designer')}
             previous_index=next((j for j in range(len(path)-1,-1,-1) if path[j] is not None),None)
             previous=path[previous_index] if previous_index is not None else None
+            has_reference=repeat is not None and path[repeat] is not None
+            recent_motifs=tuple(motif for old in path[-2:] for motif in phrase_motifs(old)) if score_motifs else ()
+            reference_motifs=phrase_motifs(path[repeat]) if score_motifs and has_reference else None
             for local,row in choices:
                 mirrored=bool(row.get('geometry',{}).get('mirror'))
                 if mirrored:
@@ -820,7 +832,9 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 occurrences=donor_counts[row['id']]
                 cost+=2.*occurrences*occurrences
                 cost+=row_costs[row['id']]
-                if 'where_geometry' in row:
+                if score_motifs:
+                    cost+=configuration_reuse_cost(choice_motifs[id(row)],recent_motifs,reference_motifs)
+                elif 'where_geometry' in row:
                     # Count complete structures even if their source or D8 placement differs.
                     cost+=sum(1 for old in path if old and old.get('where_geometry')==row['where_geometry'])
                 if reference_slides:
@@ -889,11 +903,8 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                     # exactly when a missing minority family must be recovered.
                     for family,deficit in deficits.items():
                         cost+=(1.5 if family=='each' else 3.)*deficit**2
-                repeat=segment.get('repeated_from')
-                if repeat is not None and repeat<len(path) and path[repeat]:
-                    # Repeated musical section should recall a configuration
-                    # family and recognizable motif, not merely a numeric match.
-                    if row['motif']!=path[repeat]['motif']:
+                if has_reference:
+                    if not score_motifs and row['motif']!=path[repeat]['motif']:
                         cost+=.9
                     cost+=.25*float(np.mean(np.abs(row['y'][:9]-path[repeat]['y'][:9])/composer.ys[:9]))
                 if attempt>1:cost+=float(composer.random.uniform(0,.25))
@@ -1520,20 +1531,22 @@ def main():
         source=apply_fit_metadata(read_text(a.source),a.difficulty,a.level,a.offset)
         cells=parse_chart(source,a.difficulty)
     audio=extract_audio(a.audio);duration=len(audio)*HOP/SR
-    if a.sections:
-        from section_labels_v043 import load
-        structure_segments=load(a.sections,duration)
-        structure_source='provided_section_annotation'
+    from section_labels_v043 import adjacent, load, normalize
+    section_path=a.sections if a.sections is not None else adjacent(a.audio)
+    if section_path is not None:
+        structure_segments=load(section_path,duration)
+        structure_source=('provided_section_annotation' if a.sections is not None
+                          else 'adjacent_section_annotation')
     else:
         from structure_analyzer_v041 import analyze
         structure_device='cpu' if a.device=='cpu' else ('cuda' if torch.cuda.is_available() else 'cpu')
         structure=analyze(a.audio,Path(__file__).parents[1]/'output-mct-v4'/'structure-cache',device=structure_device)
         structure_segments=structure['segments'];structure_source=structure['analyzer']
-    from section_labels_v043 import normalize
     structure_segments=normalize(structure_segments,duration)
     atomic_json(a.output.parent/'section-labels-used.json',structure_segments)
     composer=Composer(a.checkpoint,a.level,a.difficulty,seed,a.transformer_checkpoint,a.chart_type,a.device,
-                      game_version=a.game_version,planner_backend=a.planner_backend)
+                      game_version=a.game_version,planner_backend=a.planner_backend,
+                      source_chart=a.source if a.mode=='fit' else None,audio_path=a.audio)
     if a.game_version is not None:
         print(json.dumps(dict(stage='game_version',**composer.version_pool),ensure_ascii=False),flush=True)
     composer.planning_mode=a.planning_mode

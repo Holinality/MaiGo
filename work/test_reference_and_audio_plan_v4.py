@@ -17,6 +17,15 @@ def candidate(song, text='1,', kind='unknown', status='weak', bpm=120., split='t
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_finished_standard_windows_and_actual_touch_zones(self):
+        from reference_context_v4 import has_touch_notes, TEMPO_POLICY
+        target=dict(chart_type='standard',difficulty=5,level=12.,audio_sha256='target',start='0',bpm=120.)
+        standard=candidate('ordinary','(120){4}1-5b[8:1],2/3,E')
+        self.assertTrue(compatible(standard,target))
+        self.assertTrue(has_touch_notes(standard['tokens'],TEMPO_POLICY))
+        for note in ('A1','B2','C','Ch[4:1]','D4','E1','E8h[4:1]'):
+            self.assertFalse(compatible(candidate('touch',f'(120){{4}}1/{note},E'),target),note)
+
     def test_cached_community_phrases_keep_configuration_and_avoid_cut_actions(self):
         from community_phrases_v4 import phrases_from_references
         text='(120){4}'+','.join(['1-5[4:1]','2','3','4']*6)+',E'
@@ -56,6 +65,9 @@ class ReferenceTests(unittest.TestCase):
             root=Path(tmp);audit=root/'audit.json'
             songs=[root/name for name in ('source','copy','other','heldout')]
             rows=[candidate(str(song)) for song in songs]
+            track=root/'copy-of-track.mp3'
+            track.write_bytes(b'same audio in a different directory')
+            rows[0]['audio_sha256']=hashlib.sha256(track.read_bytes()).hexdigest()
             rows[1]['audio_sha256']=rows[0]['audio_sha256'];rows[3]['split']='test'
             for row in rows:row['label_status']='weak'
             audit.write_text(json.dumps(dict(charts=[dict(row['catalog'],chart=row['chart'],difficulty=5) for row in rows])),encoding='utf-8')
@@ -64,6 +76,7 @@ class ReferenceTests(unittest.TestCase):
             selected=references(ck,'dx',5,12.,songs[0])
             self.assertEqual([r['chart'] for r in selected],[str(songs[2])])
             self.assertEqual(selected[0]['label_status'],'weak')
+            self.assertEqual(references(ck,'dx',5,12.,audio_path=track),selected)
 
 
 class AudioPlanTests(unittest.TestCase):

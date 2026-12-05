@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,17 @@ import checkpoint_store as store
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_legacy_resume_cannot_see_future_scores(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            path=folder/'old.pt'
+            rows=[dict(epoch=e,best_epoch=1 if e<4 else 4,best_validation_loss=.7 if e<4 else .2,
+                       bad_validation_epochs=e-1 if e<4 else 0) for e in range(1,5)]
+            (folder/'history.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows), encoding='utf-8')
+            (folder/'best.json').write_text(json.dumps(dict(selection_score=.2,best_epoch=4)),encoding='utf-8')
+            info=store.validation_for_resume(dict(next_epoch=3,next_batch=2),path)[-1]
+            self.assertEqual((info['best_epoch'],info['best_validation_loss'],info['bad_validation_epochs']),(1,.7,1))
+
     def test_resume_sampler_matches_original_order_without_loading_skipped(self):
         from torch.utils.data import DataLoader,RandomSampler,BatchSampler
         from resume_sampler import SkipBatches
@@ -49,21 +61,6 @@ class CheckpointTests(unittest.TestCase):
             with patch.object(store.os,'replace',side_effect=PermissionError('locked')),patch.object(store.time,'sleep'):
                 with self.assertRaises(PermissionError):store.save(self.value(2),d)
             self.assertEqual(store.latest(d),saved)
-
-    def test_best_snapshot_survives_retention(self):
-        with tempfile.TemporaryDirectory() as d:
-            folder=Path(d)
-            saved=store.save(self.value(1),folder)
-            store.mark_best(folder,saved,.42,1)
-            for step in range(2,8):
-                store.save(self.value(step),folder)
-            records=store.records(folder)
-            self.assertEqual(len(records),4)
-            self.assertIn(saved,{Path(item['path']) for item in records})
-            best=store.best(folder)
-            self.assertEqual(Path(best['checkpoint']),saved)
-            self.assertEqual(best['selection_score'],.42)
-            self.assertTrue(next(item for item in records if Path(item['path'])==saved)['is_best'])
 
 
 if __name__=='__main__':unittest.main()

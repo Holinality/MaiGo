@@ -19,8 +19,8 @@ from structure_analyzer_v041 import ANALYZER
 
 class ContextDataset(SyntaxDataset):
     def __init__(self, cache, split, audit_file,bar_audio_schema=None,reference_policy='verified-only-v1',learning_profile='audio-context-v1',geometry_policy='unaugmented-v1',causal_prefix_policy='off'):
-        super().__init__(Path(cache), split)
-        schema=json.loads((self.cache/'schema.json').read_text(encoding='utf-8'))
+        super().__init__(Path(cache), split, load_index=False)
+        schema=self.schema
         if schema.get('semantic_structure')!=ANALYZER:
             raise ValueError('该缓存没有 0.4.1 真实歌曲结构标签，必须重新切片；禁止把旧缓存用于新 Transformer')
         if bar_audio_schema and schema.get('bar_audio_schema','bar-mean80-v1')!=bar_audio_schema:
@@ -29,8 +29,8 @@ class ContextDataset(SyntaxDataset):
         from chart_geometry_v4 import GEOMETRY_POLICY,LEGACY_GEOMETRY
         if geometry_policy not in (GEOMETRY_POLICY,LEGACY_GEOMETRY):raise ValueError('Unknown D8 policy')
         self.geometry_policy=geometry_policy;self.epoch=0
-        from reference_context_v4 import LEGACY_POLICY, REFERENCE_POLICY, TOUCH_IDS
-        if reference_policy not in (LEGACY_POLICY, REFERENCE_POLICY):
+        from reference_context_v4 import LEGACY_POLICY, COMMUNITY_POLICIES, has_touch_notes
+        if reference_policy not in (LEGACY_POLICY, *COMMUNITY_POLICIES):
             raise ValueError('未知参考片段策略')
         self.reference_policy=reference_policy
         from learning_profile_v4 import validate_profile,ENHANCED_PROFILE
@@ -42,21 +42,36 @@ class ContextDataset(SyntaxDataset):
         self.causal_prefix_windows=0
         self.sustain_active_windows=0;self.sustain_truncated_actions=0
         audit=json.loads(Path(audit_file).read_text(encoding='utf-8'))
+        normalized_sections = {}
+        annotated = audit.get('section_annotations', {})
         labeled={(str(Path(r['chart']).resolve()).casefold(),r['difficulty']):r
                  for r in audit['charts'] if r['status'] in ('verified','weak')}
         self.records=[]; self.references=defaultdict(list); groups=defaultdict(list)
         with (self.cache/'index.jsonl').open(encoding='utf-8') as stream:
             for line in stream:
                 r=json.loads(line)
-                match=labeled.get((str(Path(r['chart']).resolve()).casefold(),r['difficulty']))
+                chart_key = str(Path(r['chart']).resolve()).casefold()
+                match=labeled.get((chart_key,r['difficulty']))
                 if match is None:
                     continue
+                if chart_key in annotated and chart_key not in normalized_sections:
+                    from dataset_v2 import SR, HOP
+                    from section_labels_v043 import normalize
+                    try:
+                        normalized_sections[chart_key] = normalize(
+                            annotated[chart_key]['segments'], r['audio_frames'] * HOP / SR)
+                    except ValueError as exc:
+                        raise ValueError(f"{r['chart']} 的段落标注无效：{exc}") from exc
                 r=dict(r,level=match['constant'],chart_type=match['chart_type'],catalog=match)
+                if chart_key in normalized_sections:
+                    r['manual_sections'] = normalized_sections[chart_key]
+                elif r.get('manual_structure'):
+                    raise ValueError(f"{r['chart']} 的人工段落标注已移除。重新切片可恢复自动标注。")
                 if r['split']==split and (split!='train' or match.get('quality_weight',1)>0):
                     self.records.append(r)
                     groups[(r['chart'],r['difficulty'])].append(r)
-                r['has_touch']=bool(TOUCH_IDS.intersection(r['tokens']))
-                if r['split']=='train' and match.get('quality_weight',1)>0 and (match['status']=='verified' or reference_policy==REFERENCE_POLICY):
+                if r['split']=='train' and match.get('quality_weight',1)>0 and (match['status']=='verified' or reference_policy in COMMUNITY_POLICIES):
+                    r['has_touch']=has_touch_notes(r['tokens'], reference_policy)
                     self.references[(r['chart_type'],r['difficulty'],round(r['level']*10))].append(r)
         for rows in groups.values():
             rows.sort(key=lambda r:Fraction(r['start']))
@@ -99,9 +114,29 @@ class ContextDataset(SyntaxDataset):
         from training_hand_flow import annotate_windows
         annotate_windows(self.records)
 
+    def prepare_fixed_clock(self):
+        from chart_schema_v2 import read_text
+        from chart_schema_v3 import parse_chart
+        from training_fixed_clock import annotate
+
+        groups = defaultdict(list)
+        for row in self.records:
+            groups[row['chart'], row['difficulty']].append(row)
+        negatives = skipped = 0
+        for (chart, difficulty), rows in groups.items():
+            path = Path(chart)
+            text = read_text(path)
+            signature = hashlib.sha256((str(path.resolve()) + str(difficulty) + text).encode()).hexdigest()
+            if any(Path(r['plan_file']).name.split('.', 1)[0] != signature for r in rows):
+                raise ValueError('原谱已改变，无法核对固定采音的触键位置：' + chart)
+            added, unsupported = annotate(parse_chart(text, difficulty), rows)
+            negatives += added
+            skipped += unsupported
+        return dict(negatives=negatives, skipped_charts=skipped)
+
     def reference(self, r):
-        from reference_context_v4 import REFERENCE_POLICY, choose_reference
-        if getattr(self,'reference_policy','verified-only-v1')==REFERENCE_POLICY:
+        from reference_context_v4 import COMMUNITY_POLICIES, choose_reference
+        if getattr(self,'reference_policy','verified-only-v1') in COMMUNITY_POLICIES:
             center=round(r['level']*10)
             kinds=('standard','dx','unknown') if r['chart_type']=='unknown' else (r['chart_type'],'unknown')
             pool=[candidate for kind in kinds for value in range(center-4,center+5)
@@ -130,6 +165,10 @@ class ContextDataset(SyntaxDataset):
     def __getitem__(self, index):
         item=super().__getitem__(index)
         r=self.records[index];reference=self.reference(r)
+        sections = r.get('manual_sections')
+        if sections:
+            from structure_analyzer_v041 import align
+            item['section_roles'] = align(sections, item['bar_times'])
         from training_schedule import CAUSAL_SUFFIX_POLICY, causal_target_prefix, context_input_dropout
         # Cap context only; training targets remain untruncated.
         item.update(chart_type={'standard':0,'dx':1,'unknown':2}[r['chart_type']],

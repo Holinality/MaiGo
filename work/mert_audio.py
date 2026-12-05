@@ -1,4 +1,4 @@
-"""Pinned MERT-v1-330M extraction for Mai Go training and inference.
+"""Pinned MERT-v1-330M extraction for MaiGo!!!!! training and inference.
 
 The extraction approach is adapted from ChroMAI's MIT-licensed MERT adapter:
 block 8 is captured directly, chunks carry context frames, and only float16

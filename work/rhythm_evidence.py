@@ -63,3 +63,14 @@ def grid_evidence(evidence, seconds, frames_per_second, seconds_per_cell):
     indices = np.arange(start, stop)
     weights = np.maximum(0., 1. - np.abs(indices - frame) / (radius + 1))
     return float(np.max(weights * evidence[start:stop]))
+
+
+def quiet_frames(features, evidence, frames_per_second):
+    """Mark the interior of real rests while protecting faint transients."""
+    if features is None or not len(features):
+        return np.zeros(0, dtype=bool)
+    energy = np.asarray(features)[:, 77]
+    floor = min(.075, max(.025, float(np.quantile(energy, .75)) * .025))
+    context = max(3, round(frames_per_second * .18) | 1)
+    return ((maximum_filter1d(energy, size=context, mode='nearest') < floor)
+            & (maximum_filter1d(evidence, size=context, mode='nearest') < .10))

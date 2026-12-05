@@ -2,9 +2,9 @@
 
 [返回使用文档](README.md)
 
-## 找不到 `py -3.11`
+## 找不到 Python 3.11
 
-安装 Python 3.11 64 位，并选择安装 Python Launcher。环境脚本只配置项目依赖，Python 和显卡驱动需要事先准备。
+`一键搭建并启动.cmd` 会先查找 Python 3.11 x64，缺少时尝试通过 Winget 安装。没有 Winget 时先手动安装 Python 3.11 x64，或通过安装脚本的 `-PythonExe` 参数指定解释器。显卡驱动请先在系统中装好。
 
 ## CUDA 不可用，或提示 `no kernel image`
 
@@ -12,7 +12,7 @@
 
 ## 出现 `ImportError` 或 DLL 加载错误
 
-先运行[环境诊断](COMPATIBILITY.md#手动检查)，查看是 PyTorch、SoundFile、Qt 还是其他组件加载失败。换电脑后重新运行环境配置脚本；虚拟环境 `.venv` 不适合直接跨机器复制。
+先运行[环境诊断](COMPATIBILITY.md#手动核对)，查看是 PyTorch、SoundFile、Qt 还是其他组件加载失败。换电脑后重新运行环境配置脚本。`.venv` 需要在目标机重建。
 
 ## 提示配置库未就绪，生成按钮不可用
 
@@ -28,13 +28,13 @@
 
 程序可能正在下载辅助权重，或进行分轨和歌曲结构分析。进度与错误信息会记录在日志中。已确认歌曲段落时，也可以导入 JSON、CSV 或 LAB 标签。
 
-## 提示端口被占用，或界面连接了另一份 MCT
+## 提示端口被占用，或界面连接了另一份 MaiGo!!!!!
 
 关闭旧实例后重试，或设置其他端口启动：
 
 ~~~powershell
 $env:MCT_PORT='5071'
-.\启动MCT.cmd
+.\启动MaiGo.cmd
 ~~~
 
 网页界面需要使用相同的端口。

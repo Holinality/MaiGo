@@ -12,10 +12,11 @@ import torch
 from checkpoint_store import latest
 from context_transformer_v4 import ContextChartTransformer060, MERTModelConfig
 from learning_profile_v4 import ENHANCED_PROFILE
-from mert_audio import (MERT_BAR_ALIGNMENT, MODEL_ID, MODEL_REVISION,
+from mert_audio import (MERT_BAR_ALIGNMENT, MODEL_ID,
                         SCHEMA as MERT_SCHEMA)
 from sustain_context_v4 import STATE_WIDTH
 from test_context_training_integration import TinyDataset
+from test_mert_cache_audit import make_cache
 from v3_worker import Reporter, train
 
 
@@ -56,18 +57,7 @@ class MERTTrainingIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='mct-mert-test-') as raw:
             root = Path(raw)
             cache = root / 'cache'
-            cache.mkdir()
-            (cache / 'schema.json').write_text(
-                json.dumps({
-                    'mert_audio_schema': MERT_SCHEMA,
-                    'mert_model': MODEL_ID,
-                    'mert_revision': MODEL_REVISION,
-                    'mert_features': 1024,
-                    'mert_rate': 75,
-                    'mert_bar_alignment': MERT_BAR_ALIGNMENT,
-                }),
-                encoding='utf-8',
-            )
+            make_cache(cache, root)
             audit = root / 'audit.json'
             audit.write_text('{"charts":[]}', encoding='utf-8')
             first = root / 'first'

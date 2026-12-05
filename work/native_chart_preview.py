@@ -125,7 +125,7 @@ class ChartPreviewDialog(QDialog):
         from release_runtime import configure_fonts
         configure_fonts()
         self.setFont(QFont('Microsoft YaHei UI', 10))
-        self.setWindowTitle('Mai Go!!!!! · MiaView 实时预览')
+        self.setWindowTitle('MaiGo!!!!! · MiaView 实时预览')
         self.resize(730, 760)
         self.setStyleSheet('''
             QDialog{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,#fff8fc,#eefcfa);color:#5b4558}
@@ -160,7 +160,7 @@ class ChartPreviewDialog(QDialog):
             speed.addItem(f'{value:g}×', value)
         speed.setCurrentIndex(2)
         controls.addWidget(speed)
-        layout.addWidget(QLabel('MiaView · Anon Stage · 轨迹与音频同步'))
+        layout.addWidget(QLabel('MiaView · 轨迹与音频同步'))
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
         self.audio.setVolume(.68)

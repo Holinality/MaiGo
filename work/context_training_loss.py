@@ -10,7 +10,7 @@ import torch
 from torch.nn import functional as F
 from musical_model import musical_loss
 from context_objective_version import (ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
-                                       PREVIOUS_OBJECTIVE_VERSION,
+                                       HAND_FLOW_OBJECTIVES,
                                        ROLE_OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES, uses_audio_objective)
 
 
@@ -102,7 +102,7 @@ def role_expression_loss(predicted,expected,roles,valid):
             sum(x*w for x,w in zip(variation,weights))/sum(weights))
 
 
-def configuration_token_loss(logits,target):
+def configuration_token_loss(logits,target, *, distinguish_touch_end=True):
     """Extra true-label supervision for grammar carrying configurations.
 
     Tap digits/commas dominate character CE. Focus a bounded auxiliary term
@@ -111,6 +111,12 @@ def configuration_token_loss(logits,target):
     from chart_schema_v3 import ALPHABET
     ids=torch.tensor([ALPHABET.index(c)+3 for c in 'h-<>pqvVszw*ABCDEbf/'],device=target.device)
     selected=torch.isin(target,ids)
+    if distinguish_touch_end:
+        from reference_context_v4 import E_ZONE, FIRST_KEY, LAST_KEY
+        is_e = target.eq(E_ZONE)
+        selected &= ~is_e
+        pad = target[..., 1:]
+        selected[..., :-1] |= is_e[..., :-1] & (pad >= FIRST_KEY) & (pad <= LAST_KEY)
     if not selected.any():return logits.sum()*0
     return F.cross_entropy(logits.float()[selected],target[selected])
 
@@ -365,7 +371,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
         return total/mass,{key:value/float(mass) for key,value in parts.items()}
     # Full-chart hold occupancy and impossible slide endpoints are proven
     # negatives from the cache. Strengthen that signal in hand-flow training.
-    constraint_weight = .22 if objective_version in (OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION) else .1
+    constraint_weight = .22 if objective_version in HAND_FLOW_OBJECTIVES else .1
     base,parts=musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
                             constraint_weight=constraint_weight)
     transition,allocation,budget=structure_objectives(predictions['plan'],plan_target,plan_valid)
@@ -412,17 +418,18 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
         # verse/chorus delta, not a fixed chorus-density rule, is the target.
         total=total+.1*contrast+.35*semantic+.12*audio_transition+.08*counterfactual
     if objective_version in (ROLE_OBJECTIVE_VERSION, ARTICULATION_OBJECTIVE_VERSION,
-                             PREVIOUS_OBJECTIVE_VERSION, OBJECTIVE_VERSION):
+                             *HAND_FLOW_OBJECTIVES):
         distribution,variation=role_expression_loss(predictions['plan'],plan_target,section_roles,plan_valid)
-        configuration=configuration_token_loss(predictions['token'],target)
+        configuration=configuration_token_loss(predictions['token'],target,
+                                              distinguish_touch_end=objective_version==OBJECTIVE_VERSION)
         parts.update(role_distribution=float(distribution.detach()),role_variation=float(variation.detach()),
                      configuration_tokens=float(configuration.detach()))
         total=total+.2*distribution+.08*variation+.08*configuration
-    if objective_version in (ARTICULATION_OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION,OBJECTIVE_VERSION):
+    if objective_version in (ARTICULATION_OBJECTIVE_VERSION,*HAND_FLOW_OBJECTIVES):
         articulation = phrase_articulation_loss(predictions['plan'], plan_target, section_roles, plan_valid)
         parts['phrase_articulation'] = float(articulation.detach())
         total = total + .18 * articulation
-    if objective_version in (OBJECTIVE_VERSION,PREVIOUS_OBJECTIVE_VERSION):
+    if objective_version in HAND_FLOW_OBJECTIVES:
         flow, geometry = hand_flow_losses(predictions['plan'], plan_target, plan_valid,
                                           predictions['token'], target, hand_flow_weights)
         parts.update(hand_flow=float(flow.detach()), hand_geometry=float(geometry.detach()))

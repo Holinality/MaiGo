@@ -12,6 +12,11 @@ deployment.local.json
 work/muri-checker.json
 work/mct_v4_config.json
 work/syntax_gui_config.json
+work/model_import_roots.json
+work/external_tools.json
+work/mct_quality.template.json
+work/assets/anon-*
+work/assets/ANON_LOGO_SOURCE.json
 work/checker/
 output-*/
 cache*/

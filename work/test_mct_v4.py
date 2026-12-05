@@ -40,6 +40,74 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(phrase_repeat_cost([donor,donor],donor),8.)
         self.assertEqual(phrase_repeat_cost([donor,donor],alternative),0.)
 
+    def test_audio_search_distinguishes_equal_density_configurations_at_locked_beats(self):
+        from types import SimpleNamespace
+        from phrase_configuration import phrase_motifs
+
+        def row(identifier, keys):
+            return dict(id=identifier, motif=identifier, song=identifier, y=np.zeros(16),
+                        events=[dict(beat=str(i), bpm=120, objects=[key]) for i,key in enumerate(keys)])
+
+        sweep=row('sweep','12343456')
+        rotated=row('rotated','34565678')
+        alternating=row('alternating','14142626')
+        self.assertEqual(phrase_motifs(sweep),phrase_motifs(rotated))
+        self.assertNotEqual(phrase_motifs(sweep),phrase_motifs(alternating))
+        candidates={0:[(0.,sweep)], 4:[(0.,rotated),(.2,alternating)]}
+        composer=SimpleNamespace(band=None,chart_type='dx',ys=np.ones(16),external_when=True,
+            transition_risk=lambda previous,current:0.,
+            shortlist=lambda audio,start,end,bpm,**kw:(candidates[start],np.zeros(16)))
+        segments=[dict(start_seconds=start,end_seconds=start+4,bpm=120,
+                       begin_beat=start*2,when_beats=tuple(F(i) for i in range(8)))
+                  for start in (0,4)]
+        selected,_=sequence_plan(composer,np.zeros((10,80)),segments,{},1)
+        self.assertEqual([r['id'] for r in selected],['sweep','alternating'])
+        for selected_row,segment in zip(selected,segments):
+            self.assertEqual(tuple(F(e['beat']) for e in selected_row['events']),segment['when_beats'])
+
+    def test_music_reference_supports_echo_but_does_not_reward_tiling(self):
+        from phrase_configuration import configuration_reuse_cost, phrase_motifs
+
+        def motif(keys):
+            events=[dict(beat=str(i),objects=[key]) for i,key in enumerate(keys)]
+            return phrase_motifs(dict(events=events))
+
+        sweep=motif('1234')
+        alternating=motif('1414')
+        sparse=motif('123')
+        recent=[sweep[0]]
+        self.assertGreater(configuration_reuse_cost(sweep,recent,None),0.)
+        self.assertLess(configuration_reuse_cost(sweep,recent,sweep),
+                        configuration_reuse_cost(alternating,recent,sweep))
+        self.assertGreater(configuration_reuse_cost(sweep,recent*2,sweep),
+                           configuration_reuse_cost(alternating,recent*2,sweep))
+        self.assertEqual(configuration_reuse_cost(sparse,recent,sweep),0.)
+
+    def test_audio_cli_uses_adjacent_sections_with_explicit_override(self):
+        from unittest.mock import patch
+        from generate_mct_v4 import main
+
+        class ReadyToCompose(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            sections=[dict(start_seconds=0,end_seconds=1,label='verse')]
+            (root/'mct_sections.json').write_text(json.dumps(sections),encoding='utf-8')
+            other=root/'explicit.json'
+            other.write_text(json.dumps([dict(sections[0],label='chorus')]),encoding='utf-8')
+            for label,override in [('verse',[]),('chorus',['--sections',str(other)])]:
+                output=root/label/'maidata.txt'
+                args=['generate_mct_v4','--checkpoint',str(root/'model.pt'),
+                      '--audio',str(root/'track.wav'),'--output',str(output),'--mode','audio',*override]
+                with (patch('sys.argv',args),
+                      patch('generate_mct_v4.extract_audio',return_value=np.zeros((400,80))),
+                      patch('generate_mct_v4.Composer',side_effect=ReadyToCompose)):
+                    with self.assertRaises(ReadyToCompose):
+                        main()
+                used=json.loads((output.parent/'section-labels-used.json').read_text(encoding='utf-8'))
+                self.assertEqual(used,[dict(sections[0],label=label)])
+
     def test_donor_diversity_is_reported(self):
         rows=[dict(id=1,motif='a'),dict(id=2,motif='a'),None,dict(id=1,motif='a')]
         self.assertEqual(retrieval_diversity(rows),dict(phrases=3,unique_donors=2,
@@ -207,7 +275,26 @@ class CoreTests(unittest.TestCase):
                 {'path':str(root/'missing-checkpoint.pt'),'schema':dashboard.TRANSFORMER_SCHEMA},
             ]
             engines=dashboard.generation_engines(planner,items)
+            self.assertEqual(dashboard.generation_engines(root/'missing.pt',items),[])
         self.assertEqual([item['kind'] for item in engines],['v5','v5-transformer'])
+
+    def test_validation_progress_advances_with_validation_batches(self):
+        from mct_v4_view import view
+        progress=dict(stage='validation',epoch=1,epochs=1,batch=0,batches=2,
+                      training_batches=8,validation_batches=2)
+        self.assertEqual(view(progress,{})['total'],.8)
+        progress['batch']=1
+        self.assertEqual(view(progress,{})['total'],.9)
+
+    def test_free_dashboard_port_does_not_depend_on_connect_retry_time(self):
+        import socket
+        from unittest.mock import patch
+        from dashboard_endpoint import probe
+        with socket.socket() as port_picker:
+            port_picker.bind(('127.0.0.1',0))
+            port=port_picker.getsockname()[1]
+        with patch('socket.create_connection',side_effect=TimeoutError):
+            self.assertIsNone(probe(port))
 
     def test_overview_falls_back_to_real_planner_metadata_not_phantom_transformer(self):
         from v4_overview import overview

@@ -6,6 +6,7 @@ import numpy as np
 
 from chart_schema_v3 import parse_object
 from mct_v4_core import HOP, SR, object_tail
+from rhythm_evidence import quiet_frames
 
 DEFAULT_MODE = 'fit'
 DEFAULT_PLANNING_MODE = 'accent-first'
@@ -33,10 +34,13 @@ class AccentProfile:
         self.last = stop
         self.strength = np.asarray([], dtype=np.float32)
         self.peaks = ()
+        self.quiet = np.zeros(0, dtype=bool)
         if stop <= self.first:
             return
         raw = (evidence[self.first:stop] if evidence is not None
                else np.expm1(np.maximum(audio[self.first:stop,76],0)))
+        if evidence is not None and source_clock is None:
+            self.quiet = quiet_frames(audio[self.first:stop], raw, FRAMES_PER_SECOND)
         floor, high = np.quantile(raw, [.2,.9])
         if high-floor <= 1e-5:
             high = float(raw.max())
@@ -71,10 +75,11 @@ class AccentProfile:
         return sum(not any(abs(p-f)<=3 for f in frames) for p in self.peaks)/len(self.peaks)
 
     def grid_cost(self, events):
-        if self.source_clock is not None or not self.peaks:
+        if self.source_clock is not None or not events:
             return 0.
         frames = [round(t*FRAMES_PER_SECOND) for t,_ in self.heads(events)]
-        return 2.5*self.missed(frames)
+        quiet_hits = sum(0 <= f-self.first < len(self.quiet) and self.quiet[f-self.first] for f in frames)
+        return 2.5*self.missed(frames) + 1.75*quiet_hits/len(frames)
 
     def configuration_cost(self, events):
         if not self.peaks:

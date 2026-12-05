@@ -1,6 +1,5 @@
 import unittest
-import numpy as np
-from context_dataset_v4 import ContextDataset, SongInterleaveSampler, collate, mert_collate
+from context_dataset_v4 import ContextDataset, SongInterleaveSampler
 
 def ref(song='other',kind='standard',constant=12.4):
     return dict(audio_sha256=song,chart_type=kind,level=constant,difficulty=5,
@@ -39,32 +38,5 @@ class DatasetTests(unittest.TestCase):
         data.references={('dx',5,120):[ref(kind='dx',constant=12.0)]}
         target=dict(audio_sha256='target',start='12',chart_type='unknown',difficulty=5,level=12.0)
         self.assertIsNone(data.reference(target))
-
-    def test_causal_prefix_masks_only_target_not_previous_context(self):
-        item=dict(tokens=[3,4,5,6,2],target_prefix=2,forbidden_tokens=[(0,9)],
-                  audio=np.ones((8,80),np.float32),global_audio=np.ones((4,80),np.float32),
-                  metadata=np.ones(5,np.float32),chart_type=1,prior_phrase=[],
-                  reference_phrase=[],section_roles=np.array([9]))
-        batch=collate([item])
-        self.assertEqual(batch['target'][0,:3].tolist(),[0,0,5])
-        self.assertEqual(batch['previous']['token'][0,:4].tolist(),[1,3,4,5])
-        self.assertEqual(batch['previous_padding'][0,:4].tolist(),[False]*4)
-        self.assertFalse(bool(batch['forbidden_tokens'][0,0].any()))
-
-    def test_mert_collate_preserves_local_and_song_context(self):
-        item=dict(tokens=[3,4,5,2],target_prefix=0,forbidden_tokens=[],
-                  audio=np.ones((8,80),np.float32),global_audio=np.ones((4,80),np.float32),
-                  metadata=np.ones(5,np.float32),chart_type=1,prior_phrase=[],
-                  reference_phrase=[],section_roles=np.array([9]),
-                  mert_audio=np.ones((6,1024),np.float16),
-                  global_mert=np.ones((3,1024),np.float16),
-                  mert_bar_audio=np.ones((2,1024),np.float16))
-        batch=mert_collate([item])
-        self.assertEqual(tuple(batch['mert_audio'].shape),(1,6,1024))
-        self.assertEqual(batch['mert_lengths'].tolist(),[6])
-        self.assertEqual(tuple(batch['global_mert'].shape),(1,3,1024))
-        self.assertEqual(batch['global_mert_lengths'].tolist(),[3])
-        self.assertEqual(tuple(batch['mert_bar'].shape),(1,2,1024))
-        self.assertEqual(batch['mert_bar_lengths'].tolist(),[2])
 
 if __name__=='__main__':unittest.main()

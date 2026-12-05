@@ -23,6 +23,7 @@ TRANSFORMER_SCHEMA='mct-context-event-transformer-0.6.0-mert'
 PREVIOUS_TRANSFORMER_SCHEMA='mct-context-event-transformer-0.4.3-multiscale'
 LEGACY_TRANSFORMER_SCHEMA='mct-context-event-transformer-0.4.1-semantic'
 TRANSFORMER_SCHEMAS=(TRANSFORMER_SCHEMA,PREVIOUS_TRANSFORMER_SCHEMA,LEGACY_TRANSFORMER_SCHEMA)
+SLICE_DEFAULTS = {'max_tokens': 2048, 'window_seconds': 12}
 
 
 def transformer_execution_settings(saved):
@@ -128,15 +129,19 @@ def artifacts(source=None,cache=None):
 def status():
     bank,ready=artifacts();rec=read(RECORD);folder=Path(rec['folder']) if rec.get('folder') else None
     checkpoints=transformer_checkpoints()
-    generation_checkpoints=[item for item in checkpoints if item.get('schema')==TRANSFORMER_SCHEMA]
+    generation_checkpoints=[item for item in checkpoints if generation_ready(item)]
     from model_import import external_engine_item
     imported=external_engine_item((TRANSFORMER_SCHEMA,))
+    if imported and generation_ready(imported):
+        describe_generation_modes(imported)
+    else:
+        imported=None
     generation_checkpoints=add_newer_external_checkpoint(generation_checkpoints,imported)
     engines=generation_engines(ready.get('checkpoint') if bank else None,generation_checkpoints)
     state=read(folder/'progress.json') if folder else {}
     result=read(folder/'result.json') if folder else {}
     if result:
-        state={**state,**{k:v for k,v in result.items() if k!='stage'},'operation':result.get('stage')}
+        state={**state,**{k:v for k,v in result.items() if k!='stage'},'operation':result.get('stage') or state.get('operation')}
     active=process() is not None
     progress_age=max(0.,time.time()-state['updated']) if isinstance(state.get('updated'),(int,float)) else None
     progress_stalled=bool(active and state.get('state')=='running' and progress_age is not None and progress_age>120)
@@ -154,12 +159,12 @@ def status():
     from v4_overview import overview
     saved=read(SETTINGS);saved['audit_samples']=max(256,int(saved.get('audit_samples',256)))
     import v3_dashboard
-    saved.update(transformer_controls(saved,v3_dashboard.status()['config']))
+    old_config=v3_dashboard.status()['config']
+    saved.update(transformer_controls(saved,old_config))
+    for key,default in SLICE_DEFAULTS.items():
+        saved.setdefault(key,old_config.get(key,default))
     from musical_structure import MULTISCALE_AUDIO_SCHEMA
     cache_state=semantic_cache_state(saved.get('cache',''),saved.get('source',''),MULTISCALE_AUDIO_SCHEMA,require_mert=True)
-    old_cache_state=semantic_cache_state(saved.get('cache',''),saved.get('source',''),'bar-mean80-v1')
-    old_cache_state['upgrade_cache_ready']=False
-    old_cache_state['upgrade_cache_reason']='0.6 MERT 架构必须重新提取双流缓存，不能只升级旧小节摘要'
     from learning_profile_v4 import BASE_PROFILE,ENHANCED_PROFILE
     from context_objective_version import OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES
     objective = state.get('objective_version')
@@ -175,12 +180,12 @@ def status():
                 progress_stalled=progress_stalled,bank=bank,checkpoint=ready.get('checkpoint'),
                 view=view(state,evaluation),job_folder=str(folder) if folder else '',
                 ready=ready,overview=overview(BASE),config=saved,log=log,
-                evaluation=evaluation,transformer_checkpoints=checkpoints,
+                evaluation=evaluation,transformer_checkpoints=checkpoints,transformer_schema=TRANSFORMER_SCHEMA,
                 generation_checkpoints=generation_checkpoints,
                 generation_engines=engines,
                 mert=mert_available(),
-                upgrade_cache_ready=old_cache_state['semantic_cache_ready'],
-                upgrade_cache_reason=old_cache_state['cache_reason'],**cache_state)
+                upgrade_cache_ready=False,
+                upgrade_cache_reason='0.6 MERT 需要重新切片并提取双流缓存',**cache_state)
 
 
 def semantic_cache_state(cache,source='',expected_schema=None,require_mert=False):
@@ -199,49 +204,65 @@ def semantic_cache_state(cache,source='',expected_schema=None,require_mert=False
     required=expected_schema or 'bar-mean80-v1'
     if schema.get('bar_audio_schema','bar-mean80-v1')!=required:
         return dict(semantic_cache_ready=False,cache_reason='小节音频特征版本不匹配：当前模型需多尺度缓存；旧检查点可按原缓存续训')
+    if source and str(Path(schema.get('source','')).resolve()).casefold()!=str(Path(source).resolve()).casefold():
+        return dict(semantic_cache_ready=False,cache_reason='缓存来源与当前训练集不一致')
     if require_mert:
         from mert_audio import validate_schema as validate_mert_schema
         try:
             validate_mert_schema(schema)
         except ValueError:
             return dict(semantic_cache_ready=False,cache_reason='该缓存缺少完整的 MERT 1024 维 / 75 Hz 语义特征契约；请重新切片训练')
-        found=False
+        if 'splits' in schema and not all(schema['splits'].get(k,0)>0 for k in ('train','validation')):
+            return dict(semantic_cache_ready=False,cache_reason='缓存清单中缺少训练或验证切片')
         try:
             with (root/'index.jsonl').open(encoding='utf-8') as stream:
-                for line in stream:
-                    row=json.loads(line)
-                    local=row.get('mert_file')
-                    global_file=row.get('mert_global_file')
-                    plan_file=row.get('plan_file')
-                    if (local and global_file and plan_file
-                            and (root/local).is_file()
-                            and (root/global_file).is_file()
-                            and (root/plan_file).is_file()):
-                        import numpy as np
-                        with np.load(root/plan_file,allow_pickle=False) as plan:
-                            found='mert_bar_audio' in plan.files
-                    if found:
-                        break
-        except (OSError,ValueError):
+                row=json.loads(stream.readline())
+            # This runs on every GUI refresh. The worker checks every row and
+            # reads all feature contents before allocating the training model.
+            found=all((root/row[key]).is_file() for key in ('mert_file','mert_global_file','plan_file'))
+            if found:
+                import numpy as np
+                with np.load(root/row['plan_file'],allow_pickle=False) as plan:
+                    found='mert_bar_audio' in plan.files
+        except (OSError,ValueError,KeyError,TypeError,EOFError,zipfile.BadZipFile):
             found=False
         if not found:
             return dict(semantic_cache_ready=False,cache_reason='MERT 特征索引为空或文件不完整；请重新切片训练')
-    if source and str(Path(schema.get('source','')).resolve()).casefold()!=str(Path(source).resolve()).casefold():
-        return dict(semantic_cache_ready=False,cache_reason='缓存来源与当前训练集不一致')
     if not (root/'index.jsonl').is_file():
         return dict(semantic_cache_ready=False,cache_reason='缓存缺少事件索引 index.jsonl')
-    return dict(semantic_cache_ready=True,cache_reason=(
-        'MERT + 原生频谱双流缓存校验通过' if require_mert else
+    return dict(semantic_cache_ready=True,cache_slice_settings={key:schema[key] for key in SLICE_DEFAULTS if key in schema},cache_reason=(
+        '缓存版本匹配，开训时逐首核验音频与小节标注' if require_mert else
         '多尺度语义缓存校验通过' if required==MULTISCALE_AUDIO_SCHEMA else '旧版检查点原缓存校验通过'))
+
+
+def generation_ready(item):
+    from learning_profile_v4 import require_generation_training
+    from mert_audio import validate_schema
+    if item.get('schema') != TRANSFORMER_SCHEMA:
+        return False
+    try:
+        validate_schema(item)
+        require_generation_training(item)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def describe_generation_modes(item):
+    from generation_permits import load_checkpoint_permit
+    permit=load_checkpoint_permit(item['path'])
+    item['generation_permit']=permit or None
+    item['capabilities']=(permit.get('capabilities',[]) if permit else
+        [f'{kind}:{mode}:d{difficulty}' for kind in ('standard','dx')
+         for mode in ('audio','fit') for difficulty in range(1,8)])
 
 
 def transformer_checkpoints(certified_only=False, *, generation_only=False):
     from checkpoint_store import records
     from context_objective_version import SUPPORTED_OBJECTIVES
-    from generation_permits import load_checkpoint_permit
     schemas=(TRANSFORMER_SCHEMA,) if generation_only else TRANSFORMER_SCHEMAS
     items=[]
-    for folder in BASE.iterdir():
+    for folder in BASE.glob('*'):
         if not folder.is_dir():continue
         for item in records(folder):
             if item.get('schema') not in schemas:continue
@@ -251,12 +272,11 @@ def transformer_checkpoints(certified_only=False, *, generation_only=False):
                     validate_mert_schema(item)
                 except ValueError:
                     continue
-            permit=load_checkpoint_permit(item['path'])
+            if generation_only and not generation_ready(item):
+                continue
+            describe_generation_modes(item)
+            permit=item['generation_permit']
             if certified_only and not permit:continue
-            item['generation_permit']=permit or None
-            item['capabilities']=(permit.get('capabilities',[]) if permit else
-                [f'{kind}:{mode}:d{difficulty}' for kind in ('standard','dx')
-                 for mode in ('audio','fit') for difficulty in range(1,8)])
             state='已预认证' if permit else '生成时严格验收'
             version=(item.get('model_version') or (
                 '0.6.0' if item['schema']==TRANSFORMER_SCHEMA else
@@ -278,7 +298,7 @@ def generation_engines(planner_checkpoint, checkpoints):
                             description='音频条件规划、配置检索与独立规则验收'))
     usable=[item for item in checkpoints
             if item.get('schema')==TRANSFORMER_SCHEMA and Path(item.get('path','')).is_file()]
-    if usable:
+    if engines and usable:
         engines.append(dict(kind=TRANSFORMER_ENGINE,label=f'{CORE_VERSION} Transformer · MERT 双流',
                             description='MERT 音乐语义 + 原生频谱、事件解码与段落规划'))
     return engines
@@ -318,11 +338,12 @@ def action(name,data):
     from musical_structure import MULTISCALE_AUDIO_SCHEMA
     p=process();rec=read(RECORD)
     if name in ('pause','resume','stop'):
-        if not p:raise ValueError('没有运行中的 MCT 任务')
+        if not p:raise ValueError('没有运行中的 MaiGo!!!!! 任务')
         atomic(Path(rec['folder'])/'control.json',dict(action={'pause':'pause','resume':'run','stop':'stop'}[name]))
         return dict(ok=True,message='请求已提交，在安全步骤边界生效')
-    if p:raise ValueError('MCT 任务已在运行，不能重复启动或修改参数')
-    if name not in ('build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):raise ValueError('未知 MCT 操作')
+    if p:raise ValueError('MaiGo!!!!! 任务已在运行，不能重复启动或修改参数')
+    if name=='transformer-upgrade':raise ValueError('0.6 MERT 需要重新切片并提取双流缓存')
+    if name not in ('build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):raise ValueError('未知 MaiGo!!!!! 操作')
     data=dict(data)
     selected=None
     init_checkpoint=None
@@ -344,16 +365,20 @@ def action(name,data):
     config={'source':old['source'],'cache':old['cache'],'epochs':15,'batch_size':512,
             'learning_rate':.0003,'audit_samples':256,'hours':8,'weight_decay':.01,'grad_clip':1.,
             'early_stopping_patience':5,'warmup_fraction':.05,'min_lr_ratio':.1,
-            'causal_prefix_policy':CAUSAL_SUFFIX_POLICY,**read(SETTINGS)}
+            'causal_prefix_policy':CAUSAL_SUFFIX_POLICY,
+            **{key:old.get(key,default) for key,default in SLICE_DEFAULTS.items()},**read(SETTINGS)}
     config.update(transformer_controls(config,old))
     config.pop('init_checkpoint',None);config.pop('resume',None)
     config['audit_samples']=max(256,int(config.get('audit_samples',256)))
     ranges={'epochs':(int,1,100),'batch_size':(int,1,8),'gradient_accumulation':(int,1,64),'num_workers':(int,0,8),'learning_rate':(float,1e-6,.01),
             'hours':(float,0,72),'audit_samples':(int,256,4096),'weight_decay':(float,0,1),'grad_clip':(float,.01,100),
-            'early_stopping_patience':(int,1,50),'warmup_fraction':(float,0,.5),'min_lr_ratio':(float,.01,1)}
+            'early_stopping_patience':(int,1,50),'warmup_fraction':(float,0,.5),'min_lr_ratio':(float,.01,1),
+            'max_tokens':(int,64,4096),'window_seconds':(int,2,30)}
     for key,value in data.items():
         if key in ranges:
-            kind,lo,hi=ranges[key];num=kind(value)
+            kind,lo,hi=ranges[key]
+            try:num=kind(value)
+            except (TypeError,ValueError,OverflowError) as exc:raise ValueError('参数无效：'+key) from exc
             if not math.isfinite(num) or not lo<=num<=hi or isinstance(value,bool):raise ValueError('参数无效：'+key)
             if kind is int and float(value)!=num:raise ValueError('参数必须为整数：'+key)
             config[key]=num
@@ -379,7 +404,7 @@ def action(name,data):
             config[key]=value
         else:raise ValueError('未知参数：'+key)
     if name=='save':
-        atomic(SETTINGS,config);return dict(ok=True,message='已保存 MCT 参数，下一次启动生效')
+        atomic(SETTINGS,config);return dict(ok=True,message='已保存 MaiGo!!!!! 参数，下一次启动生效')
     if name in ('transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):
         from context_objective_version import LEGACY_OBJECTIVE_VERSION, OBJECTIVE_VERSION
         audits=sorted(BASE.glob('catalog-*/audit.json'),key=lambda p:p.stat().st_mtime,reverse=True)
@@ -395,14 +420,10 @@ def action(name,data):
         else:
             source_audit=audit_training_source(config['source'],audit.parent)
         stamp=time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%1000000)
-        folder=BASE/stamp;folder.mkdir(parents=True)
-        if source_audit is not None:
-            audit=folder/'source-audit.json'
-            atomic(audit,source_audit)
+        folder=BASE/stamp
         previous_cache=config.get('cache','')
-        if name=='transformer-upgrade':
-            raise ValueError('0.6 MERT 架构必须重新提取 MERT 与原生音频缓存，不能从旧小节缓存升级')
-        elif name=='transformer-both':
+        cache_slice_settings={}
+        if name=='transformer-both':
             # A new directory is mandatory: an old/incomplete cache is never overwritten.
             config['cache']=str((ROOT/'cache-syntax-v3'/(stamp+'-mct060-mert')).resolve())
         else:
@@ -412,6 +433,11 @@ def action(name,data):
                                        expected or MULTISCALE_AUDIO_SCHEMA,
                                        require_mert=selected_schema==TRANSFORMER_SCHEMA)
             if not state['semantic_cache_ready']:raise ValueError(state['cache_reason']+'；请点“语义重切片并训练”')
+            cache_slice_settings=state.get('cache_slice_settings',{})
+        folder.mkdir(parents=True)
+        if source_audit is not None:
+            audit=folder/'source-audit.json'
+            atomic(audit,source_audit)
         # Planner Batch=512 is never reused for a 38M event Transformer.
         # Keep the last usable cache selected until the new cache is complete.
         # A failed/stopped upgrade must not strand the GUI on a partial path.
@@ -431,8 +457,9 @@ def action(name,data):
         atomic(v3_dashboard.SETTINGS,v3_saved)
         config.update(operation=name if name in ('transformer-both','transformer-upgrade') else 'transformer',bank='',architecture=selected['schema'] if selected else TRANSFORMER_SCHEMA,
                       catalog_audit=str(audit.resolve()),clip_grad_norm=config['grad_clip'],
-                      max_tokens=old['max_tokens'],window_seconds=old['window_seconds'],
                       **transformer_execution_settings(config))
+        config.update(cache_slice_settings)
+        config.pop('audit_samples',None)
         if selected:
             config.update(resume=selected['path'],batch_size=selected['training_layout'][0],
                           gradient_accumulation=selected['training_layout'][1])

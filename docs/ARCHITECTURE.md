@@ -15,7 +15,7 @@
 
 配置预测网络使用 LayerNorm、GELU 和 Dropout。输入的 246 维包括前一段、当前段、后一段各 80 维音频摘要，以及定数、难度类别、BPM、歌曲位置、片段长度和谱面类型。
 
-仓库还保留了事件 Transformer 的训练代码，其结构和训练方法见[训练流程](TRAINING.md)与 [MCT 0.6 MERT](MCT_060.md)。未导入训练检查点时，基线生成不加载 Transformer 权重。
+事件 Transformer 的结构和训练方法见[训练流程](TRAINING.md)和 [MaiGo!!!!! 0.6 MERT](MCT_060.md)。基线生成使用独立配置规划器。
 
 ## 音频分析
 

@@ -40,6 +40,57 @@ def best(folder):
     return value if path.is_file() else {}
 
 
+def validation_for_resume(checkpoint, path):
+    """Use only validation results that existed at this snapshot's cursor."""
+    path = Path(path)
+    epoch, batch = checkpoint['next_epoch'], checkpoint['next_batch']
+    total, tokens = checkpoint.get('train_loss_sum', 0), checkpoint.get('train_tokens', 0)
+    info = read(path.with_suffix('.json'))
+    pending = checkpoint.get('pending_validation')
+    if pending:
+        if info.get('file') == path.name and info.get('validated_epoch') == pending['epoch']:
+            return epoch, batch, total, tokens, info['validation_state']
+        return (pending['epoch'], pending['batches'], pending['loss_sum'], pending['tokens'],
+                checkpoint['validation_state'])
+    if 'validation_state' in checkpoint:
+        return epoch, batch, total, tokens, checkpoint['validation_state']
+    # Older weights predate per-snapshot validation state. History may also
+    # include later epochs if the user intentionally chose an earlier weight.
+    state = {}
+    last_completed = 0
+    try:
+        with (path.parent/'history.jsonl').open(encoding='utf-8') as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if last_completed < row.get('epoch', 0) < epoch and row.get('best_validation_loss') is not None:
+                    state = row
+                    last_completed = row['epoch']
+    except FileNotFoundError:
+        pass
+    if not state:
+        for best_info in (info, read(path.parent/'best.json')):
+            if best_info.get('selection_score') is not None and 0 < best_info.get('best_epoch', 0) < epoch:
+                state = dict(best_validation_loss=best_info['selection_score'], best_epoch=best_info['best_epoch'],
+                             bad_validation_epochs=epoch-1-best_info['best_epoch'])
+                break
+    return epoch, batch, total, tokens, state
+
+
+def finish_validation(checkpoint, epoch, state):
+    """Advance the immutable weight's resume cursor only after validation."""
+    from v3_worker import atomic
+    path = Path(checkpoint)
+    sidecar = path.with_suffix('.json')
+    info = read(sidecar)
+    if not info.get('complete') or info.get('file') != path.name or info.get('next_epoch') != epoch:
+        raise ValueError('验证记录与检查点不匹配')
+    info.update(next_epoch=epoch+1, next_batch=0, validated_epoch=epoch, validation_state=state)
+    atomic(sidecar, info)
+
+
 def mark_best(folder, checkpoint, score, epoch, basis='validation_token_cross_entropy'):
     """Mark a retained snapshot without duplicating its model tensors."""
     from v3_worker import atomic
@@ -103,6 +154,9 @@ def save(value, folder):
                                           'mert_bar_alignment')}
     info.update(file=target.name, complete=True, size=target.stat().st_size,
                 saved_at=time.time(), managed=True)
+    if value.get('pending_validation'):
+        pending = value['pending_validation']
+        info.update(next_epoch=pending['epoch'], next_batch=pending['batches'])
     atomic(target.with_suffix('.json'), info)
     # Keep three committed snapshots per new job. Never remove legacy files,
     # imported recovery checkpoints or any file outside this exact directory.

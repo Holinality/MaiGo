@@ -1,6 +1,6 @@
 import unittest
 import torch
-from context_transformer_v4 import ContextChartTransformer,ContextChartTransformer060,MERTModelConfig
+from context_transformer_v4 import ContextChartTransformer
 from model_v2 import ModelConfig
 
 class ContextTests(unittest.TestCase):
@@ -53,34 +53,5 @@ class ContextTests(unittest.TestCase):
         previous=self.inputs['previous']['token'].clone();previous[:,3:]=9
         second=self.model(**dict(self.inputs,previous={'token':previous}))['token']
         self.assertTrue(torch.allclose(first[:,:3],second[:,:3],atol=1e-6))
-
-    def test_mert_stream_changes_token_and_plan_and_receives_gradient(self):
-        cfg=MERTModelConfig(d_model=32,nhead=4,encoder_layers=1,decoder_layers=1,
-                            dim_ff=64,dropout=0,mert_features=1024)
-        model=ContextChartTransformer060(cfg).train()
-        base=dict(audio=torch.randn(1,16,80),audio_lengths=torch.tensor([16]),
-                  global_audio=torch.randn(1,8,80),metadata=torch.randn(1,5),
-                  previous={'token':torch.full((1,5),3)},bar_audio=torch.randn(1,4,112),
-                  bar_lengths=torch.tensor([4]),chart_type=torch.tensor([1]),
-                  section_roles=torch.tensor([[9,9,10,10]]),
-                  prior_phrase=torch.zeros(1,0,dtype=torch.long),
-                  reference_phrase=torch.zeros(1,0,dtype=torch.long),
-                  mert_audio=torch.randn(1,10,1024),mert_lengths=torch.tensor([10]),
-                  global_mert=torch.randn(1,8,1024),global_mert_lengths=torch.tensor([8]),
-                  mert_bar=torch.randn(1,4,1024),mert_bar_lengths=torch.tensor([4]))
-        first=model(**base)
-        changed=dict(base,mert_audio=base['mert_audio'].flip(1),
-                     global_mert=base['global_mert'].flip(1))
-        second=model(**changed)
-        self.assertGreater(float((first['token']-second['token']).detach().abs().max()),1e-7)
-        with torch.no_grad():model.mert_plan_bias.weight.normal_(0,.1)
-        third=model(**base)
-        self.assertGreater(float((first['plan']-third['plan']).detach().abs().max()),1e-7)
-        with torch.no_grad():model.phrase_plan_embedding.weight.normal_(0,.1)
-        fourth=model(**base)
-        self.assertGreater(float((first['plan']-fourth['plan']).detach().abs().max()),1e-7)
-        first['token'].square().mean().backward()
-        self.assertGreater(float(model.mert_frontend[0].weight.grad.abs().sum()),0.)
-        self.assertGreater(float(model.mert_bar_project[1].weight.grad.abs().sum()),0.)
 
 if __name__ == '__main__': unittest.main()

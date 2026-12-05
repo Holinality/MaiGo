@@ -4,8 +4,22 @@ import math
 from chart_schema_v3 import ALPHABET
 
 LEGACY_POLICY = 'verified-only-v1'
-REFERENCE_POLICY = 'community-context-tempo-v2'
+TEMPO_POLICY = 'community-context-tempo-v2'
+REFERENCE_POLICY = 'community-context-touch-zones-v3'
+COMMUNITY_POLICIES = (TEMPO_POLICY, REFERENCE_POLICY)
 TOUCH_IDS = frozenset(ALPHABET.index(c) + 3 for c in 'ABCDE')
+E_ZONE = ALPHABET.index('E') + 3
+FIRST_KEY = ALPHABET.index('1') + 3
+LAST_KEY = ALPHABET.index('8') + 3
+
+
+def has_touch_notes(tokens, policy=REFERENCE_POLICY):
+    if policy != REFERENCE_POLICY:
+        return not TOUCH_IDS.isdisjoint(tokens)
+    # Bare E closes every Simai window. Only E followed by a pad is a touch.
+    return any(token in TOUCH_IDS and (token != E_ZONE or
+               (i + 1 < len(tokens) and FIRST_KEY <= tokens[i + 1] <= LAST_KEY))
+               for i, token in enumerate(tokens))
 
 
 def compatible(candidate, target):
@@ -26,8 +40,10 @@ def compatible(candidate, target):
         return False
     # Unknown does not become a verified SD/DX label. A Standard reference must
     # nevertheless be touch-free; DX supports the non-touch geometry too.
-    if wanted == 'standard' and candidate.get('has_touch', bool(TOUCH_IDS.intersection(candidate['tokens']))):
-        return False
+    if wanted == 'standard':
+        touch = candidate['has_touch'] if 'has_touch' in candidate else has_touch_notes(candidate['tokens'])
+        if touch:
+            return False
     return True
 
 

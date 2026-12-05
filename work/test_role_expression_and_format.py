@@ -62,6 +62,17 @@ class ExpressiveTests(unittest.TestCase):
         self.assertEqual(float(logits.grad[0,0].abs().sum()),0.)
         self.assertEqual(float(logits.grad[0,2].abs().sum()),0.)
 
+    def test_chart_end_is_not_a_touch_configuration_target(self):
+        from chart_schema_v3 import encode
+        ids=encode('(120){4}E8,1,E')
+        target=torch.tensor([ids])
+        for distinguish in (True,False):
+            logits=torch.zeros(1,len(ids),VOCAB_SIZE,requires_grad=True)
+            configuration_token_loss(logits,target,distinguish_touch_end=distinguish).backward()
+            e_grad=logits.grad[0,target[0].eq(ALPHABET.index('E')+3)].abs().sum(-1)
+            self.assertGreater(e_grad[0].item(),0)
+            self.assertEqual(e_grad[1].item()>0,not distinguish)
+
     def test_new_plan_is_not_blended_back_into_old_baseline(self):
         from generate_mct_v4 import TransformerProfile
         profile=object.__new__(TransformerProfile);profile.plan=np.full((4,12),.2,np.float32)

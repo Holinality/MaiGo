@@ -52,6 +52,7 @@ def main():
             report=Reporter(folder)
             report.update(state='running',stage='starting',operation=operation,architecture='context_transformer')
             try:
+                cache_audit=None
                 if operation in ('transformer-both','transformer-upgrade'):
                     from train_syntax_v3 import build_cache
                     cache=Path(config['cache'])
@@ -72,6 +73,7 @@ def main():
                                     window_seconds=config['window_seconds'],semantic_structure=True,
                                     multiscale_audio=multiscale,mert_audio=mert,
                                     mert_device=config.get('mert_device','auto'),mert_model=config.get('mert_model'),
+                                    section_annotations=audit.get('section_annotations', {}),
                                     progress=lambda values:report.update(**values),control=report.control)
                     from mct_v4_dashboard import semantic_cache_state
                     from musical_structure import MULTISCALE_AUDIO_SCHEMA
@@ -80,14 +82,18 @@ def main():
                                                require_mert=mert)
                     if not state['semantic_cache_ready']:
                         raise ValueError('新缓存完成后校验失败：'+state['cache_reason'])
+                    if mert:
+                        from mert_cache_audit import verify_training_cache
+                        cache_audit=verify_training_cache(cache,report)
                     from mct_v4_dashboard import SETTINGS,read
                     saved=read(SETTINGS)
                     if operation=='transformer-both' or saved.get('cache')==config.get('upgrade_from'):
                         atomic_json(SETTINGS,{**saved,'cache':str(cache)})
                     report.update(stage='cache-complete',message='语义缓存校验通过，准备训练 Transformer')
-                train_transformer(config,Path(config['cache']),folder,report)
-            except StopJob:
-                raise Stopped('任务已在安全边界停止；已完成的缓存或 Transformer 检查点保留')
+                train_transformer(config,Path(config['cache']),folder,report,cache_audit=cache_audit)
+            except StopJob as exc:
+                reason = str(exc) or '任务已在安全边界停止'
+                raise Stopped(reason + '；已完成的缓存或 Transformer 检查点保留') from exc
             from checkpoint_store import latest
             result=dict(architecture=config['architecture'],checkpoint=str(latest(folder) or ''),
                         generation_validated=False)

@@ -5,6 +5,7 @@ train: --cache NEW_DIR --output NEW_DIR --train --epochs 15
 No training runs unless --train is explicitly supplied.
 """
 import argparse
+from collections import OrderedDict
 from contextlib import nullcontext
 from dataclasses import asdict
 from fractions import Fraction
@@ -39,7 +40,7 @@ def dump(path, data):
 
 def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
                 progress=None, control=None, semantic_structure=True,multiscale_audio=False,
-                mert_audio=False,mert_model=None,mert_device='auto'):
+                mert_audio=False,mert_model=None,mert_device='auto',section_annotations=None):
     if cache.exists() and any(cache.iterdir()):
         raise ValueError('Use a NEW empty v3 cache directory')
     paths = sorted(source.rglob('maidata.txt'))
@@ -49,6 +50,7 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
         raise ValueError('No maidata.txt source files')
     cache.mkdir(parents=True, exist_ok=True)
     records, failures, profiles = [], IssueLog(cache), []
+    manual_sections = 0
     began=time.time()
     from structure_analyzer_v041 import ANALYZER
     from musical_structure import MULTISCALE_AUDIO_SCHEMA
@@ -121,6 +123,20 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
         except Exception as exc:
             failures.append(dict(chart=str(chart), reason='Audio: '+str(exc)))
             continue
+        sections=None;structure_file=None
+        if semantic_structure:
+            from section_labels_v043 import adjacent, load, normalize
+            captured = (section_annotations or {}).get(str(chart.resolve()).casefold())
+            sidecar = adjacent(chart) if section_annotations is None else None
+            try:
+                if captured:
+                    sections = normalize(captured['segments'], len(audio)*HOP/SR)
+                elif sidecar is not None:
+                    sections = load(sidecar, len(audio)*HOP/SR)
+            except ValueError as exc:
+                raise ValueError(f'{chart.parent} 的段落标注无效：{exc}') from exc
+        manual_structure = sections is not None
+        manual_sections += manual_structure
         # Equal audio bytes across folders/difficulties stay in one split.
         digest = hashlib.sha256()
         with track.open('rb') as stream:
@@ -153,8 +169,7 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
         split = ('validation' if int(identity[:8],16)%10 == 0 else 'test' if int(identity[:8],16)%10 == 1 else 'train')
         for profile in profiles[profile_start:]:
             profile.update(split=split,audio_sha256=identity)
-        sections=None;structure_file=None
-        if semantic_structure:
+        if semantic_structure and sections is None:
             try:
                 if progress:progress(dict(stage='structure',batch=number,batches=len(paths),current=str(track)))
                 from structure_analyzer_v041 import analyze
@@ -182,6 +197,7 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
                 continue
             records.append(dict(window, chart=str(chart), audio_file=audio_file, split=split,
                                 plan_file=plan_files[window['difficulty']],
+                                manual_structure=manual_structure,
                                 structure_file=structure_file,audio_sha256=identity, audio_frames=len(audio),
                                 mert_file=mert_file,mert_global_file=mert_global_file))
         print(f'cache songs={number+1}/{len(paths)} windows={len(records)} errors={failures.errors} excluded={failures.excluded}',flush=True)
@@ -191,6 +207,7 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
     dump(cache/'official_profiles.json',profiles)
     dump(cache/'train_profiles.json',[p for p in profiles if p.get('split')=='train'])
     summary=dict(schema=SCHEMA,alphabet=ALPHABET,complete=True,max_tokens=max_tokens,windows=len(records),
+                 manual_section_songs=manual_sections,
                  constraint_policy='counterfactual-hold-overlap-and-route-v1',
                  forbidden_tokens=sum(len(r['forbidden_tokens']) for r in records),
                  constraint_exemptions=sum(p['constraint_exemptions'] for p in profiles),
@@ -210,21 +227,42 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
     return summary
 
 class SyntaxDataset(Dataset):
-    def __init__(self, cache, split):
+    def __init__(self, cache, split, *, load_index=True):
         self.cache=cache
-        schema=json.loads((cache/'schema.json').read_text(encoding='utf-8'))
+        self._plans=OrderedDict()
+        self._plan_bytes=0
+        self.schema=schema=json.loads((cache/'schema.json').read_text(encoding='utf-8'))
         if schema.get('schema') != SCHEMA or schema.get('alphabet') != ALPHABET or not schema.get('complete'):
             raise ValueError('Incomplete or incompatible cache; v2 cannot be used')
-        self.records=[r for line in (cache/'index.jsonl').read_text(encoding='utf-8').splitlines()
-                      if (r:=json.loads(line))['split']==split]
+        if load_index:
+            with (cache/'index.jsonl').open(encoding='utf-8') as stream:
+                self.records=[r for line in stream if (r:=json.loads(line))['split']==split]
+
+    def _chart_plan(self, name):
+        # Neighboring windows share the whole chart. Keep a small per-loader
+        # cache and return independent arrays to augmentation and callers.
+        if name in self._plans:
+            self._plans.move_to_end(name)
+            arrays, _ = self._plans[name]
+        else:
+            with np.load(self.cache/name, allow_pickle=False) as archive:
+                arrays = {key: archive[key] for key in archive.files}
+            size = sum(value.nbytes for value in arrays.values())
+            limit = 8 * 1024 * 1024
+            if size <= limit:
+                while self._plans and (self._plan_bytes + size > limit or len(self._plans) >= 8):
+                    _, (_, evicted) = self._plans.popitem(last=False)
+                    self._plan_bytes -= evicted
+                self._plans[name] = arrays, size
+                self._plan_bytes += size
+        return {key: value.copy() for key,value in arrays.items()}
     def __len__(self): return len(self.records)
     def __getitem__(self,index):
         r=self.records[index]
         start,end=float(Fraction(r['start'])),float(Fraction(r['end']))
         audio=np.load(self.cache/r['audio_file'],mmap_mode='r',allow_pickle=False)
         global_audio=np.load(self.cache/(r['audio_sha256']+'.global.npy'),allow_pickle=False)
-        with np.load(self.cache/r['plan_file'],allow_pickle=False) as data:
-            plan={name:data[name].copy() for name in data.files}
+        plan=self._chart_plan(r['plan_file'])
         left=max(0,int((start-2)*SR/HOP));right=min(len(audio),int((end+2)*SR/HOP)+1)
         bpm=float(r['bpm'])
         return dict(**plan,tokens=r['tokens'],forbidden_tokens=r['forbidden_tokens'],audio=audio[left:right].copy(),global_audio=global_audio,

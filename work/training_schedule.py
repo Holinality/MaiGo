@@ -42,6 +42,8 @@ def context_input_dropout(identity, epoch):
 
 def validation_decision(score, best_score, bad_epochs, patience):
     """Return improved, new best, stale count and whether training should stop."""
+    if not math.isfinite(score):
+        raise ValueError('验证分数非有限，不能标记最佳检查点')
     if best_score is None or score < best_score - max(1e-6, best_score * 1e-4):
         return True, score, 0, False
     stale = int(bad_epochs) + 1

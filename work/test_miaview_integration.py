@@ -60,7 +60,7 @@ class MiaViewIntegrationTests(unittest.TestCase):
             with urlopen(base + 'renderer/build-identity.json', timeout=5) as response:
                 self.assertEqual(response.status, 200)
                 self.assertEqual(json.load(response)['protocolVersion'], 1)
-            with urlopen(f'http://127.0.0.1:{server.server_port}/assets/mct-logo.png', timeout=5) as response:
+            with urlopen(f'http://127.0.0.1:{server.server_port}/assets/maigo-wordmark.png', timeout=5) as response:
                 self.assertEqual(response.status, 200)
                 self.assertEqual(response.headers['Content-Type'], 'image/png')
                 self.assertEqual(response.read(8), b'\x89PNG\r\n\x1a\n')

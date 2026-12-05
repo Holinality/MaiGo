@@ -174,9 +174,17 @@ class CheckerSession:
                     # A Windows venv python.exe may be a launcher with a child
                     # interpreter holding stdout. Killing only the launcher
                     # leaves readline blocked forever on timeout.
-                    subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],
-                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10,
-                        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    import psutil
+                    try:
+                        parent = psutil.Process(process.pid)
+                        for child in reversed(parent.children(recursive=True)):
+                            try:
+                                child.kill()
+                            except psutil.NoSuchProcess:
+                                continue
+                        parent.kill()
+                    except psutil.NoSuchProcess:
+                        pass
                 else:process.terminate()
                 try:process.wait(timeout=10)
                 except subprocess.TimeoutExpired:process.kill();process.wait(timeout=10)

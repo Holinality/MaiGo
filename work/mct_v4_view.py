@@ -4,6 +4,10 @@ def view(progress,evaluation):
     stage=p.get('stage','idle');epoch=p.get('epoch',0);epochs=p.get('epochs',0)
     ratio=min(1,max(0,p.get('batch',0)/p['batches'])) if p.get('batches') else 0
     total=min(1,max(0,(epoch if stage=='validation' else max(0,epoch-1)+ratio)/epochs)) if epochs else 0
+    train_batches=p.get('training_batches',0);val_batches=p.get('validation_batches',0)
+    if epochs and train_batches and val_batches and stage in ('train','validation'):
+        completed=train_batches+ratio*val_batches if stage=='validation' else ratio*train_batches
+        total=min(1,(max(0,epoch-1)+completed/(train_batches+val_batches))/epochs)
     if p.get('state')=='complete':total=1
     elapsed=p.get('elapsed_seconds');eta=elapsed*(1-total)/total if elapsed and total>0 and p.get('state')=='running' and stage in ('train','validation') else None
     def number(value,suffix='',digits=2):return '—' if value is None else f'{value:,.{digits}f}'+suffix
@@ -24,5 +28,6 @@ def view(progress,evaluation):
         ('手顺监督窗口',number(p.get('hand_flow_windows'),digits=0)),
         ('风险验证准确率',number(last.get('risk_validation_accuracy')*100 if last.get('risk_validation_accuracy') is not None else None,' %',1)),
         ('设备',p.get('device','—'))]
-    return dict(stage={'train':'训练','validation':'验证','early_stopping':'早停','muri_labels':'无理标签检查','bank':'构建配置库','load_features':'读取训练数据'}.get(stage,stage),
-                total=total,batch=ratio,metrics=[dict(label=k,value=v) for k,v in pairs])
+    return dict(stage={'train':'训练','validation':'验证','cache_verify':'核验切片缓存','early_stopping':'早停','muri_labels':'无理标签检查','bank':'构建配置库','load_features':'读取训练数据'}.get(stage,stage),
+                total=total,batch=ratio,message=p.get('message','') if stage not in ('train','validation') or p.get('state') in ('stopped','failed') else '',
+                metrics=[dict(label=k,value=v) for k,v in pairs])

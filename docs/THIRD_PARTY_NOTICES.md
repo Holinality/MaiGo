@@ -2,7 +2,7 @@
 
 [返回使用文档](README.md)
 
-以下组件按各自的许可证使用。MCT 自有代码的公开许可尚未选定，当前仓库用于私有协作。
+以下组件按各自的许可证使用。MaiGo!!!!! 自有代码的公开许可尚未选定，当前仓库用于私有协作。
 
 - [PyTorch](https://github.com/pytorch/pytorch)、NumPy、SciPy、librosa、SoundFile、PySide6 等通过运行环境安装，各依其自身许可。
 - [MERT-v1-330M](https://huggingface.co/m-a-p/MERT-v1-330M) 用于只读音乐特征提取，固定 revision `5240c2708a5acaee1007f43fb9735c7dcd0b78c9`。上游模型卡标注为 **CC BY-NC 4.0**；本项目不重新许可该权重，也不得把该权重或其派生服务用于商业用途而未另行取得授权。模型权重由运行时从 Hugging Face 获取，仓库不打包权重。

@@ -1,9 +1,10 @@
 import QtQuick
+import "MaiGoTheme.js" as Theme
 
 Rectangle {
     id: pill
     property alias text: label.text
-    property color textColor: "#687188"
+    property color textColor: Theme.secondary
     property color fillColor: "#c9ffffff"
     implicitWidth: label.implicitWidth + 22
     implicitHeight: 30

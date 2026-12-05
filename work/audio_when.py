@@ -9,18 +9,21 @@ import numpy as np
 
 from chart_schema_v3 import parse_object
 from mct_v4_core import HOP, SR, audio_grid_supported, object_tail, render_chart
-from rhythm_evidence import grid_evidence, onset_evidence
+from rhythm_evidence import grid_evidence, onset_evidence, quiet_frames
 
 
-def _grid_choice(onset, start, seconds_per_beat, width, count, resting, division, gap_from_previous):
+def _grid_choice(onset, start, seconds_per_beat, width, count, resting, division, gap_from_previous, quiet):
     grid = [Fraction(tick, division) for tick in range(8 * division) if tick / division < width - 1e-7]
     if count <= 0 or len(grid) < count:
         return (), -math.inf
-    scores = []
+    scores, supports = [], []
     for beat in grid:
         seconds = start + float(beat) * seconds_per_beat
         evidence = grid_evidence(onset, seconds, SR / HOP, seconds_per_beat / division)
-        scores.append(evidence + (.12 if beat.denominator == 1 else .06 if beat.denominator == 2 else 0.))
+        supports.append(evidence)
+        frame = round(seconds * SR / HOP)
+        rest_penalty = 1.25 if quiet is not None and 0 <= frame < len(quiet) and quiet[frame] else 0.
+        scores.append(evidence + (.12 if beat.denominator == 1 else .06 if beat.denominator == 2 else 0.) - rest_penalty)
 
     # Consecutive points must be representable by the exporter, even when
     # both points fall individually on a valid triplet grid.
@@ -28,7 +31,8 @@ def _grid_choice(onset, start, seconds_per_beat, width, count, resting, division
     groups = [int(beat) // group_width for beat in grid]
     spread_bonus = .24
     links = [
-        [(i, spread_bonus if groups[i] != groups[j] else 0.)
+        [(i, (spread_bonus if groups[i] != groups[j] else 0.) -
+          (.5 * max(0., .30 - min(supports[i], supports[j])) if beat - grid[i] < Fraction(1, 2) else 0.))
          for i in range(j) if audio_grid_supported(beat - grid[i])]
         for j, beat in enumerate(grid)
     ]
@@ -53,11 +57,11 @@ def _grid_choice(onset, start, seconds_per_beat, width, count, resting, division
     return tuple(grid[i] for i in chosen), score / count
 
 
-def select_positions(onset, start, seconds_per_beat, width, count, resting=False, *, gap_from_previous=None):
+def select_positions(onset, start, seconds_per_beat, width, count, resting=False, *, gap_from_previous=None, quiet=None):
     """Choose one legal subdivision per phrase, including triplets when supported."""
     choices = []
     for division, complexity in ((2, 0.), (3, .035), (4, .055), (6, .09)):
-        beats, support = _grid_choice(onset, start, seconds_per_beat, width, count, resting, division, gap_from_previous)
+        beats, support = _grid_choice(onset, start, seconds_per_beat, width, count, resting, division, gap_from_previous, quiet)
         if beats:
             choices.append((support - complexity, beats))
     return max(choices, key=lambda item: item[0])[1] if choices else ()
@@ -69,6 +73,7 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
     if len(segments) != len(workload_plan['phrases']):
         raise ValueError('WHEN 与负荷规划的段数不一致')
     onset = evidence if evidence is not None else onset_evidence(audio, SR / HOP)
+    quiet = quiet_frames(audio, onset, SR / HOP)
     seconds_per_beat = 60 / bpm
     phrases = []
     absolute = []
@@ -77,7 +82,10 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
         width = max(0., (min(end, segment.get('note_end_seconds', end)) - start) / seconds_per_beat)
         marked = any(min(end,b) - max(start,a) >= (end-start)/2 - 1e-7 for a,b in recovery)
         resting = marked or quota['role'] == 'recovery' or segment.get('semantic_label') == 'break'
-        if segment.get('silence'):
+        left = max(0, math.ceil(start * SR / HOP))
+        right = min(len(quiet), math.ceil((start + width * seconds_per_beat) * SR / HOP))
+        if segment.get('silence') or (right > left and quiet[left:right].all()):
+            segment['silence'] = True
             requested = 0
         elif marked:
             requested = max(1, round(width * .625))
@@ -98,7 +106,7 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
         if requested:
             for count in sorted(counts, key=lambda n: (abs(n-requested), n)):
                 positions = select_positions(onset, start, seconds_per_beat, width, count, resting,
-                                             gap_from_previous=gap)
+                                             gap_from_previous=gap, quiet=quiet)
                 if positions:
                     break
             if not positions:
@@ -111,7 +119,7 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
     if not absolute or any(a >= b for a,b in zip(absolute,absolute[1:])):
         raise ValueError('WHEN 计划为空或采音顺序有误')
     timing = [str(Fraction(str(offset))+p*60/Fraction(str(bpm))) for p in absolute]
-    return dict(schema='mct-audio-when/1',selection='multi-band onset evidence + workload budgets',
+    return dict(schema='mct-audio-when/1',selection='multi-band onset evidence + rest-aware workload budgets',
                 phrases=phrases,recovery_hints=recovery,event_times=timing)
 
 

@@ -283,7 +283,7 @@ def audio_document(body,bpm_text,offset,difficulty,level,title):
             f'&inote_{difficulty}={body}E\n')
 
 
-def render_chart(events, bpm, offset, difficulty, level, title='Mai Go!!!!! Audio', end_beat=None,
+def render_chart(events, bpm, offset, difficulty, level, title='MaiGo!!!!! Audio', end_beat=None,
                  preferred_tail_grid=False):
     """Lossless rational event grid. No forced 16-slot rhythm quantisation."""
     grouped = {}

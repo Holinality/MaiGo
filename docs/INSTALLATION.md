@@ -1,71 +1,105 @@
 # 安装与启动
 
-[返回使用文档](README.md)
+[项目首页](../README.md) · [显卡兼容](COMPATIBILITY.md) · [常见问题](TROUBLESHOOTING.md)
 
-## 需要准备
+## 下载两个文件
 
-- Windows 64 位。
-- Python 3.11 64 位及 Python Launcher，安装后应能运行 `py -3.11`。
-- NVIDIA 显卡及对应驱动。已验证和待验证的机型见[显卡兼容](COMPATIBILITY.md)。
-- 可下载 Python 依赖、检查器和辅助模型的网络连接。
+1. 登录有仓库访问权限的 GitHub 账号，下载[当前源码 ZIP](https://github.com/Holinality/MCT/archive/refs/heads/main.zip)，解压到本机有写入权限的目录。
+2. 下载[配套配置库 ZIP](https://github.com/Holinality/MCT/releases/download/v0.4.3-baseline-preview/MCT_baseline_assets_0.4.3.zip)。保留 `MCT_baseline_assets_0.4.3.zip` 文件名及 ZIP 格式，放到项目根目录。安装程序也会在当前用户的下载目录寻找同名文件。
 
-## 下载与解压
-
-1. 下载[当前源码 ZIP](https://github.com/Holinality/MCT/archive/refs/heads/main.zip)，解压到本地。
-2. 下载[配套配置库](https://github.com/Holinality/MCT/releases/download/v0.4.3-baseline-preview/MCT_baseline_assets_0.4.3.zip)，放在与 `启动MCT.cmd` 相同的文件夹，保持 ZIP 格式。
-
-目录中应能看到：
+解压后的目录应类似下面的结构。
 
 ```text
-MCT/
+MCT-main/
+├── 一键搭建并启动.cmd
 ├── 一键配置环境.cmd
-├── 启动MCT.cmd
+├── 启动MaiGo.cmd
 ├── MCT_baseline_assets_0.4.3.zip
 ├── requirements.txt
-├── configs/
 ├── models/
 ├── tools/
 └── work/
 ```
 
-完整部署包已包含配置库，解压后即可进入下一步。私有仓库的文件下载需要使用已获授权的 GitHub 账号。安装脚本还会下载并逐文件校验 MiaView Web 播放器；完成后预览资源保存在 `work/vendor/MiaView_Web/player`，不会在每次浏览时访问外部站点。
+配置库压缩包大小为 62,432,131 字节。工具会核对压缩包和内部文件的 SHA-256，再导入到本机。摘要见 [models/baseline/library.json](../models/baseline/library.json)。
 
-## 配置环境
+## 双击搭建
 
-双击 `一键配置环境.cmd`。脚本会在项目目录创建 `.venv`，检测显卡并安装对应的 PyTorch 和其他依赖，然后导入配置库、下载检查器及音频辅助模型，最后执行运行检查。
+| 要做的事 | 双击 |
+| --- | --- |
+| 第一次安装，配置后直接进入桌面界面 | `一键搭建并启动.cmd` |
+| 第一次安装或重配环境，稍后启动 | `一键配置环境.cmd` |
+| 平时启动已配置的桌面界面 | `启动MaiGo.cmd` |
 
-出现错误时窗口会保留，详细记录在根目录的 `setup.log`。看到配置成功后，双击 `启动MCT.cmd`。
+首次安装前需要一个支持该显卡的 NVIDIA 驱动。脚本将 Python 项目依赖放在项目目录内的 `.venv`，按所选 GPU 安装 PyTorch 和 TorchAudio，并准备独立检查器和本机预览资源。没有 Python 3.11 x64 时，一键入口会尝试用 Winget 安装。没有 Winget 的机器可先安装 [Python 3.11 x64](https://www.python.org/downloads/) 再运行。显卡驱动由使用者通过 [NVIDIA 驱动下载页](https://www.nvidia.com/Download/index.aspx)安装。
 
-## 手动选项
+安装结尾会执行 CUDA 运算、基线权重加载、音频解码、Qt 和检查器诊断。安装日志在根目录的 `setup.log`，诊断输出为 `checks/doctor.local.json`。脚本能在缺少配置库时完成界面环境搭建。生成需要配置库，待 ZIP 下载完成后重新运行一键配置即可导入。
 
-以下命令在项目根目录的 PowerShell 中运行。
+## 指定显卡、Python 路径或配置库
 
-指定第二张显卡及其他位置的配置库：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\tools\setup_environment.ps1 -GpuIndex 1 -BankPackage "D:\Downloads\MCT_baseline_assets_0.4.3.zip"
-```
-
-暂缓下载音频辅助模型：
+在项目根目录打开 PowerShell。用下面的命令查看 GPU 编号，编号从 0 开始。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\tools\setup_environment.ps1 -SkipModelDownload
+nvidia-smi --query-gpu=index,name,compute_cap,driver_version --format=csv
 ```
 
-完成辅助模型下载前，相关音频分析功能仍需要联网准备模型。单独运行诊断或重新导入配置库的方法见[常见问题](TROUBLESHOOTING.md)。
+例如，使用第二张 GPU，指定配置库路径并启动桌面界面。
 
-## 日常使用
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\setup_environment.ps1 -GpuIndex 1 -BankPackage "D:\Downloads\MCT_baseline_assets_0.4.3.zip" -Launch
+```
 
-以后直接运行 `启动MCT.cmd`。换电脑后重新配置环境，保留所需的模型、配置库和用户数据即可。
+| 参数 | 用法 |
+| --- | --- |
+| `-GpuIndex` | 选择显卡，默认使用编号 0 |
+| `-BankPackage` | 指定配置库 ZIP 的实际路径 |
+| `-PythonExe` | 指定已安装的 64 位 Python 3.11 解释器 |
+| `-InstallPython` | 缺少合适的解释器时尝试通过 Winget 安装 |
+| `-SkipModelDownload` | 暂缓下载 All-In-One 和 Demucs 的辅助权重 |
+| `-PrepareTraining` | 预先准备 MERT 权重并执行一次推理检查，适合准备 V5 Transformer 训练时运行 |
+| `-Offline` | 使用已准备的本地文件，适合无法访问模型仓库或 PyPI 的机器 |
+| `-Wheelhouse` | 提供目标平台和所选 CUDA 构建对应的 `.whl` 文件目录 |
+| `-Launch` | 安装及诊断通过后打开桌面界面 |
 
-生成成功的谱面包统一输出 `track.mp3`。MP3 输入直接复制，其他格式在导出时转码并校验解码后的时间轴。
+已装好 Python 和依赖，想提前准备 MERT 时，可以这样执行。
 
-### 可选的推理加速
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\setup_environment.ps1 -PrepareTraining
+```
 
-CUDA 模式会在可用时通过 CuPy/NVRTC 将三类静态判定合并为一次双精度 CUDA 调用。常规安装使用 PyTorch，生成日志的 `harness.static_backend` 记录本次实际后端。
+在远程机上使用网页界面时，在项目目录执行下列命令。网页服务绑定本机回环地址。
 
-基线配置规划器支持 `--planner-backend tensorrt`。它使用独立的 CUDA 流和 FP32 TensorRT 引擎。首次运行会构建引擎，后续运行从本机用户缓存读取。缓存按权重、网络结构、设备和运行时版本区分。在桌面启动器的父进程设置 `MCT_PLANNER_BACKEND=tensorrt` 也可选择此后端。该路径需要兼容的 TensorRT 11 Python 运行时。TensorRT 与 PyTorch 的浮点输出可能存在细微差异。
+```powershell
+.\启动MaiGo.cmd --web
+```
 
-`--prefix-workers` 支持 1–12 个并行动态判定进程。默认取可用逻辑 CPU 数的一半，范围为 1–4。桌面运行可通过 `MCT_PREFIX_WORKERS` 设置。多首并发时，各首歌分别使用自己的快照协调器。
+## 离线搭建与换机
 
-实验性的 CUDA 动态回放需要 MaiMuriDX 所用的 Python 环境安装可用的 CuPy/NVRTC。使用 `--device cuda` 并设置 `MCT_DYNAMIC_GPU=full` 可启用它。开关与验收选项见 [Planning Harness](PLANNING_HARNESS.md#本地-cuda-动态判定实验)。
+离线安装所需的 Python、显卡驱动和 wheel 请先在联网环境准备。用 `-Wheelhouse` 指向兼容的 wheel 目录，`-BankPackage` 指向本地配置库 ZIP。独立检查器和需要的辅助权重也应提前下载到相应的项目目录。已经在同一台机器完成配置时，可以直接复用该项目的本地资源。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\setup_environment.ps1 -Offline -Wheelhouse "D:\MaiGo-Wheels" -BankPackage "D:\MaiGo-Assets\MCT_baseline_assets_0.4.3.zip"
+```
+
+换电脑时带上自己的数据、需要的检查点和配置库，并在目标机重新创建 `.venv`。CUDA wheel、Python 路径和运行时配置应匹配目标机，检查点使用时还要满足原任务所需的缓存与数据源。
+
+## 安装后检查
+
+1. 若安装失败，先查看 `setup.log` 中最后一次报错，区分驱动、依赖下载、模型下载和配置库导入。
+2. 若界面提示配置库未就绪，检查 ZIP 的文件名、存放位置和 SHA-256。登录 GitHub 后从同一个 Release 重新下载。
+3. 若需要重新验证环境，在项目目录执行语法如下的命令。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe tools\doctor.py --require-cuda --require-library --output checks\doctor.local.json
+```
+
+生成成功的谱面包统一附带 `track.mp3`。MP3 输入可直接复制，其他格式会转码并检查导出音频的时间轴。
+
+## 可选的推理加速
+
+常规安装使用 PyTorch。使用可用的 CuPy/NVRTC 时，生成器可将三类静态判定合并为一次双精度 CUDA 调用。生成日志的 `harness.static_backend` 记录实际后端。
+
+基线配置规划器支持 `--planner-backend tensorrt`。首次使用会按模型、显卡和运行时版本构建 FP32 TensorRT 引擎，后续读取本机缓存。桌面启动时也可在父进程中设置 `MCT_PLANNER_BACKEND=tensorrt`。此选项需要另外安装兼容的 TensorRT Python 运行时。
+
+`--prefix-workers` 支持 1–12 个并行动态判定进程。自动配置按可用逻辑 CPU 数计算，取值 1–4。桌面可通过 `MCT_PREFIX_WORKERS` 调整。实验动态 CUDA 回放需要 MaiMuriDX 的 Python 环境安装可用的 CuPy/NVRTC。 [增量判定与加速说明](PLANNING_HARNESS.md#本地-cuda-动态判定实验)

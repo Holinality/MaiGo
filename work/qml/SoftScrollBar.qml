@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "MaiGoTheme.js" as Theme
 
 ScrollBar {
     id: control
@@ -13,7 +14,7 @@ ScrollBar {
         implicitWidth: 5
         implicitHeight: 70
         radius: width / 2
-        color: control.pressed ? "#5595d3" : control.hovered ? "#78afe1" : "#9bc3e6"
+        color: control.pressed ? Theme.pressed : control.hovered ? "#4d889e" : "#7ca7bb"
         opacity: control.active || control.hovered ? 0.9 : 0.48
         scale: control.pressed ? 1.12 : 1
         Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }

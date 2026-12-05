@@ -1,50 +1,50 @@
 # 显卡兼容
 
-[返回使用文档](README.md)
+[安装与启动](INSTALLATION.md) · [本次更新](CHANGELOG.md)
 
-当前环境固定使用 Windows 64 位、Python 3.11 和 PyTorch 2.11.0。安装脚本按显卡计算能力选择 CUDA 版本。
+一键安装面向 Windows x64、Python 3.11 x64 和 NVIDIA GPU。PyTorch 与 TorchAudio 使用相同版本和 CUDA 构建。安装程序读取显卡的计算能力，既检查 wheel 中的内核，也在当前显卡上实际运行基线模型的前向、反向及 CUDA 同步。
 
-| 显卡架构 | PyTorch 安装包 | 数值计算方式 | 实测情况 |
+| NVIDIA 架构 | PyTorch 2.11.0 构建 | 训练路径 | 实测范围 |
 | --- | --- | --- | --- |
-| Maxwell 5.x，例如 M40 | CUDA 12.6 | FP32、数学注意力后端、普通 AdamW | 已做选择策略测试，尚无 M40 实机记录 |
-| Pascal 6.x | CUDA 12.6 | FP32 | 尚未实机测试 |
-| Volta 7.0 | CUDA 12.6 | 支持时使用 FP16 | 尚未实机测试 |
-| Turing 7.5 | CUDA 12.8 | FP16 | 尚未实机测试 |
-| Ampere / Ada 8.x | CUDA 12.8 | 支持时使用 BF16 / TF32 | 尚未实机测试 |
-| Blackwell，例如 RTX 5070 Laptop | CUDA 12.8 | 支持时使用 BF16 / TF32 | 已完成本机运行检查 |
+| Maxwell 5.x，例如 Tesla M40（5.2） | CUDA 12.6 | FP32、数学注意力后端、普通 AdamW | 已覆盖选择策略，待目标机实测 |
+| Pascal 6.x，例如 GTX 10 系 | CUDA 12.6 | FP32、数学注意力后端、普通 AdamW | 待目标机实测 |
+| Volta 7.0，例如 V100 | CUDA 12.6 | 支持时启用混合精度 | 待目标机实测 |
+| Turing 7.5，例如 RTX 20 系 | CUDA 12.8 | 支持时启用混合精度 | 待目标机实测 |
+| Ampere / Ada 8.x，例如 RTX 30 / 40 系 | CUDA 12.8 | 支持时启用 BF16 和 TF32 | 待目标机实测 |
+| Blackwell，例如 RTX 5070 Laptop | CUDA 12.8 | 支持时启用 BF16 和 TF32 | 本机已实际执行 CUDA 训练、检查点保存、Fit 导出和预览链路 |
 
-M40 不支持 BF16、TF32 和 Flash Attention。脚本会使用旧架构对应的计算方式，并在目标机器上执行实际前向、反向和同步检查。驱动由用户安装，脚本不修改系统驱动。
+CUDA 构建由官方 PyTorch wheel 提供，驱动需支持所选运行时。Tesla M40 等旧卡应沿用 CUDA 12.6 路径。CUDA 12.8 构建面向较新的架构，即便 pip 能完成安装，也要以当前机器的内核检查和真实运算结果为准。 [PyTorch 正式构建表](https://pytorch.org/get-started/previous-versions/) · [NVIDIA 旧架构计算能力](https://developer.nvidia.com/cuda/gpus/legacy) · [NVIDIA 当前架构计算能力](https://developer.nvidia.com/cuda/gpus)
 
-架构检查允许同一主版本的兼容内核，例如使用 `sm_50` 覆盖 M40 的 `sm_52`。如果安装包没有可用内核，运行检查会报错并停止配置。
+## 兼容与实测怎么区分
 
-## 已完成的检查
+- **脚本支持**表示能够识别该计算能力并选中匹配的安装包。
+- **本机 CUDA 诊断通过**表示当前驱动、wheel 和 GPU 可以完成实际的测试运算。
+- **训练和导出实测通过**表示在具体机器和样本上跑通了缓存、训练、检查点保存和导出。长训练、整库吞吐和不同显存配置还要分别看自己的数据与任务。
 
-- Windows 本机环境：依赖安装、独立检查器、339 项回归测试（338 项通过、1 项按环境条件跳过）、MERT 真实权重、官谱小节对齐与反事实约束、完整 0.6 训练步、拟人评分及 CPU/GPU 诊断通过。
-- RTX 5070 Laptop：基线 CUDA 前向与反向、权重加载、音频特征提取、Qt/QML 和中文字体检查通过。
-- 完整部署包：解压到新目录后，配置库导入和上述本机运行诊断通过；使用的是已有 Python 依赖环境。
-- 已完成单首完整生成及独立规则检查，该次使用了预先提供的段落标签。
+无 CUDA 的机器可跑 CPU 诊断和回归测试。NVIDIA 一键安装和 Transformer 训练以所选 GPU 的 CUDA 实测结果为准。M40 首次部署建议先跑小批量，并留意 FP32 的显存使用。
 
-全新 NVIDIA 环境的一键安装、辅助模型首次下载、其他显卡及 Python 3.12/3.14 尚未完成整套实机验证。机器记录见 [compatibility-summary.json](../checks/compatibility-summary.json)。
+## 手动核对
 
-## 手动检查
+在项目根目录打开 PowerShell。
 
-在项目根目录打开 PowerShell：
-
-~~~powershell
+```powershell
+nvidia-smi --query-gpu=index,name,compute_cap,driver_version --format=csv
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe tools\doctor.py --require-cuda --output checks\doctor.local.json
-~~~
+```
 
-诊断覆盖 Python、PyTorch、CUDA 内核、基线模型、音频解码、Qt、独立检查器和配置库状态。添加 `--download-models` 可以检查音频辅助模型下载。
+诊断会记录 Python、PyTorch、CUDA 运行时、当前 GPU、基线模型、音频、Qt、独立检查器和配置库状态。加上 `--require-library` 可将配置库作为必须项，并用 `--prepare-mert` 提前准备并试跑 MERT。
 
-运行回归测试：
-
-~~~powershell
+```powershell
+.\.venv\Scripts\python.exe tools\doctor.py --require-cuda --require-library --prepare-mert
 .\.venv\Scripts\python.exe -m unittest discover -s work -p "test_*.py"
-~~~
+```
 
-## 运行依赖
+| 诊断现象 | 从哪里查 |
+| --- | --- |
+| CUDA 不可用 | 用 `nvidia-smi` 确认驱动能看到设备，再核对 `setup.log` 里选择的 CUDA 构建和显卡编号 |
+| `no kernel image` | wheel 缺少目标卡可执行的内核，按显卡编号重新运行安装，核对安装结果 |
+| 找不到 Python 或 DLL | 检查 Python 3.11 x64 和本机运行库。跨机搬迁后在目标机重建项目环境 |
+| 辅助权重下载失败 | 核对网络和项目的本地模型缓存。安装日志会给出失败步骤 |
 
-PyTorch 与 torchaudio 使用相同版本及 CUDA 构建。其余依赖包括 NumPy、SciPy、librosa、SoundFile 和 PySide6。音频结构分析还使用独立的辅助权重及推理兼容代码，具体见[第三方依赖](THIRD_PARTY_NOTICES.md)。
-
-安装包依据：[PyTorch 版本表](https://pytorch.org/get-started/previous-versions/)、[CUDA 12.6 旧架构维护说明](https://dev-discuss.pytorch.org/t/notice-cuda-12-6-wheels-will-no-longer-be-published-from-pytorch-2-15-drops-maxwell-pascal-volta/3432)。
+测试覆盖见[更新记录](CHANGELOG.md)和[兼容性记录](../checks/compatibility-summary.json)。依赖来源见[第三方说明](THIRD_PARTY_NOTICES.md)。

@@ -6,6 +6,10 @@ from pathlib import Path
 from chart_schema_v2 import read_text
 
 def apply_source_quality(report,source):
+    from section_labels_v043 import snapshot
+    annotated = snapshot(report['charts'])
+    if annotated:
+        report['section_annotations'] = annotated
     annotation=Path(source)/'mct_quality.json'
     if not annotation.is_file():return report
     data=json.loads(annotation.read_text(encoding='utf-8'))

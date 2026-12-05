@@ -56,21 +56,30 @@ def validate_identity(payload: dict, root: Path) -> None:
 _local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def open_local(request: urllib.request.Request | str, timeout: float):
+    """All dashboard traffic is loopback, including when Windows has a system proxy."""
+    return _local_opener.open(request, timeout=timeout)
+
+
 def _read(port: int, path: str, timeout: float) -> dict:
-    with _local_opener.open(local_url(port)+path, timeout=timeout) as response:
+    with open_local(local_url(port)+path, timeout) as response:
         data = json.load(response)
     return data if isinstance(data, dict) else {}
 
 
 def probe(port: int) -> dict | None:
     """Return None for a free port and an empty identity for unknown listeners."""
-    try:
-        with socket.create_connection(('127.0.0.1', port), timeout=.25):
+    # Windows may retry a refused connection longer than the connect timeout.
+    # Test the same bind the server needs before identifying existing listeners.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as candidate:
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            candidate.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            candidate.bind(('127.0.0.1', port))
+        except OSError:
             pass
-    except ConnectionRefusedError:
-        return None
-    except OSError:
-        return {}
+        else:
+            return None
     try:
         try:
             return _read(port, '/api/identity', timeout=1.5)

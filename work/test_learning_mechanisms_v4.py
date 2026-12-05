@@ -112,6 +112,26 @@ class LearningTests(unittest.TestCase):
             torch.save(dict(schema=ContextChartTransformer043.architecture,alphabet=ALPHABET,learning_profile=ENHANCED_PROFILE,enhanced_updates=0),path)
             with self.assertRaisesRegex(ValueError,'有效训练'):load_model(path,'dx',5,12.,torch.device('cpu'))
 
+class GenerationListTests(unittest.TestCase):
+    def test_checkpoints_without_trained_sustain_remain_resume_only(self):
+        from unittest.mock import patch
+        import mct_v4_dashboard as dashboard
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            folder = base / 'train'
+            folder.mkdir()
+            item = dict(schema=dashboard.TRANSFORMER_SCHEMA, path=str(folder/'model.pt'),
+                        learning_profile=ENHANCED_PROFILE, enhanced_updates=1,
+                        sustain_active_windows=0, updates=1, next_epoch=2, next_batch=0)
+            with patch.object(dashboard, 'BASE', base), patch('mert_audio.validate_schema'), patch(
+                    'checkpoint_store.records', return_value=[item]), patch(
+                    'generation_permits.load_checkpoint_permit', return_value=None):
+                self.assertEqual(len(dashboard.transformer_checkpoints()), 1)
+                self.assertEqual(dashboard.transformer_checkpoints(generation_only=True), [])
+                item['sustain_active_windows'] = 1
+                self.assertEqual(len(dashboard.transformer_checkpoints(generation_only=True)), 1)
+
+
 @unittest.skipUnless(torch.cuda.is_available(),'CUDA unavailable')
 class EnhancedTrainingTests(unittest.TestCase):
     def test_cuda_migration_save_resume_and_inference(self):

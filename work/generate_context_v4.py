@@ -122,7 +122,7 @@ class InferenceTransformer060(InferenceTransformer,ContextChartTransformer060):
         return window(self.mert_local,self.mert_global,start,end)
 
 
-def references(ck,kind,difficulty,level,source=None):
+def references(ck,kind,difficulty,level,source=None,*,audio_path=None):
     """Optional verified training references; no dependency on the MLP bank."""
     audit=Path(ck.get('catalog_audit') or '')
     cache=Path(ck.get('cache') or '')/'index.jsonl'
@@ -130,13 +130,16 @@ def references(ck,kind,difficulty,level,source=None):
     if hashlib.sha256(audit.read_bytes()).hexdigest()!=ck.get('catalog_sha256'):
         raise ValueError('检查点的定数核对快照不匹配')
     rows=json.loads(audit.read_text(encoding='utf-8'))['charts']
-    from reference_context_v4 import REFERENCE_POLICY, compatible, TOUCH_IDS
+    from reference_context_v4 import COMMUNITY_POLICIES, compatible, has_touch_notes
     policy=ck.get('reference_policy','verified-only-v1')
     labels={(str(Path(r['chart']).resolve()).casefold(),r['difficulty']):r for r in rows
-            if r['status']=='verified' or (policy==REFERENCE_POLICY and r['status']=='weak')}
+            if r['status']=='verified' or (policy in COMMUNITY_POLICIES and r['status']=='weak')}
     source_key=str(Path(source).resolve()).casefold() if source else None
     result=[]
-    excluded_hashes=set()
+    from generation_permits import sha256
+    # Training splits identify the original audio bytes, including copies in
+    # other directories. The inference feature hash is only a selection seed.
+    excluded_hashes={sha256(audio_path)} if audio_path is not None else set()
     with cache.open(encoding='utf-8') as stream:
         for line in stream:
             row=json.loads(line)
@@ -145,8 +148,8 @@ def references(ck,kind,difficulty,level,source=None):
             label=labels.get((key,row['difficulty']))
             if not label or row['split']!='train':continue
             candidate=dict(row,catalog=label,level=label['constant'],chart_type=label['chart_type'],
-                           label_status=label['status'],has_touch=bool(TOUCH_IDS.intersection(row['tokens'])))
-            if policy!=REFERENCE_POLICY and candidate['chart_type']!=kind:continue
+                           label_status=label['status'],has_touch=has_touch_notes(row['tokens'], policy))
+            if policy not in COMMUNITY_POLICIES and candidate['chart_type']!=kind:continue
             if compatible(candidate,dict(chart_type=kind,difficulty=difficulty,level=level)):
                 result.append(candidate)
     result=[r for r in result if r['audio_sha256'] not in excluded_hashes]
@@ -155,7 +158,7 @@ def references(ck,kind,difficulty,level,source=None):
     return sorted(result,key=lambda r:hashlib.sha256((r['chart']+str(r['tokens'][:16])).encode()).digest())
 
 
-def load_model(path,kind,difficulty,level,device,source=None):
+def load_model(path,kind,difficulty,level,device,source=None,*,audio_path=None):
     # GUI restricts selection to our locally created/verified training snapshots.
     # Training snapshots contain NumPy RNG state and optimizer, not weights-only.
     ck=torch.load(path,map_location='cpu',weights_only=False)
@@ -169,16 +172,10 @@ def load_model(path,kind,difficulty,level,device,source=None):
             validate_mert_schema(ck)
         except ValueError as exc:
             raise ValueError('0.6 MERT 检查点身份不完整，不能用于生成') from exc
-    from learning_profile_v4 import BASE_PROFILE,ENHANCED_PROFILE,validate_profile
-    profile=validate_profile(ck.get('learning_profile') or BASE_PROFILE)
-    if profile==ENHANCED_PROFILE and (ck.get('enhanced_updates',0)<1 or ck.get('sustain_active_windows',0)<1):
-        raise ValueError('新增规划/长音模块还没有有效训练，不能作为已训练模型生成')
+    from learning_profile_v4 import require_generation_training
+    profile,plan_policy=require_generation_training(ck)
     from audio_padding_v4 import LEGACY_AUDIO,validate_audio_policy
     audio_policy=validate_audio_policy(ck.get('audio_padding_policy') or LEGACY_AUDIO)
-    from plan_context_policy import LEGACY_PLAN_CONTEXT,AUDIO_PLAN_CONTEXT,validate_plan_context
-    plan_policy=validate_plan_context(ck.get('plan_context_policy') or LEGACY_PLAN_CONTEXT)
-    if plan_policy==AUDIO_PLAN_CONTEXT and ck.get('plan_context_updates',0)<1:
-        raise ValueError('音频直达规划通路还未有效训练，不能作为已训练模型生成')
     if architecture==ContextChartTransformer060.architecture:
         model=InferenceTransformer060(MERTModelConfig(**ck['model_config']),profile,audio_policy,plan_policy)
     elif architecture==ContextChartTransformer043.architecture:
@@ -187,7 +184,7 @@ def load_model(path,kind,difficulty,level,device,source=None):
         model=InferenceTransformer(ModelConfig(**ck['model_config']),profile,audio_policy,plan_policy)
     model.load_state_dict(ck['model'],strict=True)
     if not all(torch.isfinite(t).all() for t in model.state_dict().values()):raise ValueError('模型存在非有限权重')
-    refs=references(ck,kind,difficulty,level,source)
+    refs=references(ck,kind,difficulty,level,source,audio_path=audio_path)
     model.configure(kind,refs)
     model.reference_difficulty=difficulty;model.reference_level=level
     model.reference_policy=ck.get('reference_policy','verified-only-v1')
@@ -237,7 +234,7 @@ def main():
         bar_count=max(1,int(np.ceil(max(0,len(audio)*HOP/SR-offset)*bpm/60/4)))
         from structure_analyzer_v041 import align
         roles=align(structure['segments'],[(offset+i*4*60/bpm,offset+(i+1)*4*60/bpm) for i in range(bar_count)])
-    model,provenance=load_model(a.checkpoint,a.chart_type,a.difficulty,a.level,device,a.source)
+    model,provenance=load_model(a.checkpoint,a.chart_type,a.difficulty,a.level,device,a.source,audio_path=a.audio)
     if isinstance(model,InferenceTransformer060):
         from mert_audio import MERTExtractor, SCHEMA as MERT_SCHEMA
         extractor=MERTExtractor(device=str(device))

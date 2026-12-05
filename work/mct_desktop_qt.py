@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import subprocess
 import sys
@@ -16,20 +17,22 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Property, QLockFile, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtGui import QDesktopServices, QIcon, QWindow
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from app_version import APP_NAME, RELEASE_NAME, VERSION
-from dashboard_endpoint import (DashboardIdentityError, local_url, preferred_port, probe,
+from dashboard_endpoint import (DashboardIdentityError, local_url, open_local, preferred_port, probe,
                                 select_endpoint, validate_identity)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "work"
 QML = WORK / "qml" / "MctDashboard.qml"
-ICON = WORK / "assets" / "mct-logo.ico"
+ICON = WORK / "assets" / "maigo-wordmark.ico"
 API_ROOT = local_url(preferred_port())
+INSTANCE_NAME = "maigo-" + hashlib.sha256(os.path.normcase(str(ROOT)).encode()).hexdigest()[:16]
 
 
 def ensure_api() -> str:
@@ -42,16 +45,14 @@ def ensure_api() -> str:
         return url
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     executable = Path(sys.executable).with_name("python.exe")
-    process = subprocess.Popen(
-        [str(executable), "-X", "utf8", str(WORK / "training_dashboard.py"), "--port", str(port)],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=flags,
-        env={**os.environ, "PYTHONUTF8": "1"},
-    )
-    deadline = time.monotonic() + 12
+    log = Path(tempfile.gettempdir()) / f"{INSTANCE_NAME}-{port}-startup.log"
+    with log.open("wb") as errors:
+        process = subprocess.Popen(
+            [str(executable), "-X", "utf8", str(WORK / "training_dashboard.py"), "--port", str(port)],
+            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+            creationflags=flags, env={**os.environ, "PYTHONUTF8": "1"},
+        )
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         state = probe(port)
         if state:
@@ -60,7 +61,7 @@ def ensure_api() -> str:
         if process.poll() is not None:
             break
         time.sleep(.12)
-    raise DashboardIdentityError(f'本地服务未能在端口 {port} 启动')
+    raise DashboardIdentityError(f'本地服务未能在端口 {port} 启动。启动日志位于\n{log}')
 
 
 class DashboardBackend(QObject):
@@ -128,7 +129,7 @@ class DashboardBackend(QObject):
 
     @staticmethod
     def _read_json(request: urllib.request.Request | str, timeout: float = 5.0) -> dict[str, Any]:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open_local(request, timeout) as response:
             return json.load(response)
 
     def _get(self, path: str) -> dict[str, Any]:
@@ -398,14 +399,30 @@ def main() -> int:
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(RELEASE_NAME)
     app.setOrganizationName(APP_NAME)
-    icon_path = ICON if ICON.is_file() else WORK / "assets" / "mct-logo.svg"
+    icon_path = ICON if ICON.is_file() else WORK / "assets" / "maigo-wordmark.png"
     app.setWindowIcon(QIcon(str(icon_path)))
 
-    lock_path = Path(tempfile.gettempdir()) / f"mct-baseline-{VERSION}-desktop.lock"
+    lock_path = Path(tempfile.gettempdir()) / f"{INSTANCE_NAME}-desktop.lock"
     lock = QLockFile(str(lock_path))
     lock.setStaleLockTime(30_000)
     if not lock.tryLock(100):
-        return 0
+        if sys.platform == "win32":
+            pid, *_ = lock.getLockInfo()
+            if isinstance(pid, int) and pid > 0:
+                ctypes.windll.user32.AllowSetForegroundWindow(pid)
+        client = QLocalSocket()
+        client.connectToServer(INSTANCE_NAME)
+        if client.waitForConnected(1500):
+            client.disconnectFromServer()
+            return 0
+        QMessageBox.information(None, RELEASE_NAME, "已有窗口正在启动，请稍候再双击快捷方式。")
+        return 1
+    instance = QLocalServer()
+    instance.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    QLocalServer.removeServer(INSTANCE_NAME)
+    if not instance.listen(INSTANCE_NAME):
+        QMessageBox.critical(None, RELEASE_NAME, instance.errorString())
+        return 2
     try:
         API_ROOT = ensure_api()
     except (RuntimeError, OSError, ValueError) as exc:
@@ -415,11 +432,31 @@ def main() -> int:
     backend = DashboardBackend()
     app.aboutToQuit.connect(backend.shutdown)
     engine = QQmlApplicationEngine()
-    engine.warnings.connect(lambda warnings: [print(item.toString(), file=sys.stderr) for item in warnings])
+    messages = []
+    def load_warnings(warnings):
+        messages.extend(item.toString() for item in warnings)
+        if sys.stderr:
+            print("\n".join(item.toString() for item in warnings), file=sys.stderr)
+    engine.warnings.connect(load_warnings)
     engine.rootContext().setContextProperty("backend", backend)
     engine.load(QUrl.fromLocalFile(str(QML)))
     if not engine.rootObjects():
+        QMessageBox.critical(None, RELEASE_NAME, "\n".join(messages) or f"无法加载界面文件 {QML}")
         return 2
+    engine.warnings.disconnect(load_warnings)
+    window = engine.rootObjects()[0]
+    def activate_window():
+        while instance.hasPendingConnections():
+            client = instance.nextPendingConnection()
+            client.disconnectFromServer()
+            client.deleteLater()
+        if window.visibility() == QWindow.Visibility.Minimized:
+            window.showNormal()
+        window.raise_()
+        window.requestActivate()
+    instance.newConnection.connect(activate_window)
+    if instance.hasPendingConnections():
+        activate_window()
     if os.environ.get("MCT_QA_PAGE"):
         engine.rootObjects()[0].setProperty("page", int(os.environ["MCT_QA_PAGE"]))
     screenshot_path = os.environ.get("MCT_QA_SCREENSHOT")

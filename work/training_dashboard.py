@@ -917,6 +917,8 @@ class Handler(BaseHTTPRequestHandler):
             '.json': 'application/json; charset=utf-8',
             '.css': 'text/css; charset=utf-8',
             '.html': 'text/html; charset=utf-8',
+            '.webp': 'image/webp',
+            '.ico': 'image/x-icon',
             '.wav': 'audio/wav',
             '.md': 'text/markdown; charset=utf-8',
         }.get(candidate.suffix.lower(), mimetypes.guess_type(candidate.name)[0] or 'application/octet-stream')
