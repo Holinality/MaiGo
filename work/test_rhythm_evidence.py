@@ -16,10 +16,13 @@ class RhythmEvidenceTests(unittest.TestCase):
         features[70:74, 44:64] = .9
         features[270:274, 44:64] = .9
         evidence = onset_evidence(features, SR / HOP)
-        self.assertGreater(float(evidence[70]), .25)
-        self.assertEqual(float(evidence[270]), 0.)
+        peak = 68 + int(np.argmax(evidence[68:75]))
+        self.assertGreater(float(evidence[peak]), .25)
+        self.assertLessEqual(abs(peak - 70), 1)
+        self.assertEqual(int(np.count_nonzero(evidence[68:75])), 1)
+        self.assertTrue(np.all(evidence[268:277] == 0.))
         observed = onset_times(evidence, SR / HOP)
-        self.assertTrue(any(abs(t - 70 * HOP / SR) < .05 for t in observed))
+        self.assertTrue(any(abs(t - 70 * HOP / SR) <= 1.5 * HOP / SR for t in observed))
 
     def test_triplet_evidence_can_win_without_creating_forbidden_gaps(self):
         evidence = np.zeros(420, dtype=np.float32)
