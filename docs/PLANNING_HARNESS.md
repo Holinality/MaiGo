@@ -1,6 +1,6 @@
 # 增量可行掩码
 
-`generate_mct_v4.py` 使用 snapshot → candidate mask → commit 接口选择完整配置。原模型、候选来源、D8 变换、评分、定数质量门和发布协议不变；检查范围仅为 MCT 当前的 MaiMuriDX，不引入外部 HARD/QUALITY、手序或接触预算。
+`generate_mct_v4.py` 使用 snapshot → candidate mask → commit 接口选择完整配置。原模型、候选来源、D8 变换、评分、定数质量门和发布协议不变；检查范围仅为 MaiGo!!!!! 当前的 MaiMuriDX，不引入外部 HARD/QUALITY、手序或接触预算。
 
 ## 选择与提交
 

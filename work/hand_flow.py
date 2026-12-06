@@ -16,6 +16,7 @@ from chart_schema_v3 import parse_object
 _SEAM_SECONDS = .65
 _ROUTE_WIDTH = 5
 _SEAM_CAP = 2.25
+_CHORD_GAP_SECONDS = .42
 
 
 def _coordinates():
@@ -38,6 +39,57 @@ class Contact:
     release: float
     start: str
     end: str
+    attack: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AttackPressure:
+    left: int
+    right: int
+    attacks: int
+    chords: tuple[float, ...]
+    chord_burst: float
+
+    def local_cost(self, target_each):
+        # A difficulty/section can genuinely call for chords. Prefer spreading
+        # them over the phrase instead of treating the target as a global cap.
+        excess = max(0., len(self.chords) / max(1, self.attacks) - max(.25, target_each + .07))
+        return 1.6 * self.chord_burst + 12. * excess**2
+
+    def continuation_cost(self, recent):
+        # Screen sides measure reach demand; players can cross or change hands.
+        imbalance = self.right - self.left
+        lateral = self.right + self.left
+        last_chord = None
+        for age, previous in enumerate(recent, 1):
+            if previous is None:
+                continue
+            weight = .67**age
+            imbalance += weight * (previous.right - previous.left)
+            lateral += weight * (previous.right + previous.left)
+            if last_chord is None and previous.chords:
+                last_chord = previous.chords[-1]
+        balance_cost = 4. * max(0., abs(imbalance) / max(6., lateral) - .17)**2
+        boundary_cost = (1.6 * _chord_pressure(last_chord, self.chords[0])
+                         if last_chord is not None and self.chords else 0.)
+        return balance_cost + boundary_cost
+
+
+def _chord_pressure(first, second):
+    return max(0., 1. - (second - first) / _CHORD_GAP_SECONDS)**2
+
+
+def measure_attacks(timeline):
+    when = {time: {c.start for c in group if c.attack}
+            for time, group in groupby(timeline, key=lambda c: c.begin)}
+    when = {time: pads for time, pads in when.items() if pads}
+    chords = tuple(time for time, pads in when.items() if len(pads) >= 2)
+    sides = [_POSITION[pad].real for pads in when.values() for pad in pads]
+    return AttackPressure(
+        left=sum(x < -1e-6 for x in sides), right=sum(x > 1e-6 for x in sides),
+        attacks=len(when), chords=chords,
+        chord_burst=sum(_chord_pressure(a, b) for a, b in zip(chords, chords[1:])),
+    )
 
 
 @lru_cache(maxsize=8192)
@@ -76,9 +128,9 @@ def contacts(row, segment):
             when = segment['start_seconds'] + float(Fraction(event['beat'])) * 60 / bpm
         beat_seconds = 60 / bpm
         for token in event['objects']:
-            for start, end, first, last in _object_contacts(token, float(event['bpm'])):
+            for action, (start, end, first, last) in enumerate(_object_contacts(token, float(event['bpm']))):
                 result.append(Contact(round(when + start * beat_seconds, 6),
-                                      round(when + end * beat_seconds, 6), first, last))
+                                      round(when + end * beat_seconds, 6), first, last, action == 0))
     return tuple(sorted(result, key=lambda contact: contact.begin))
 
 
@@ -136,6 +188,7 @@ class HandFlow:
     def __init__(self):
         self.profiles = {}
         self.joins = {}
+        self.pressures = {}
 
     def phrase(self, index, segment, row):
         key = (index, row['id'])
@@ -144,6 +197,12 @@ class HandFlow:
             cost = min(1.35, 2. * route_effort(timeline) / max(1, len(timeline)))
             self.profiles[key] = (timeline, cost)
         return self.profiles[key]
+
+    def pressure(self, index, segment, row):
+        key = (index, row['id'])
+        if key not in self.pressures:
+            self.pressures[key] = measure_attacks(self.phrase(index, segment, row)[0])
+        return self.pressures[key]
 
     def seam(self, previous_index, previous_segment, previous_row, index, segment, row):
         key = (previous_index, previous_row['id'], index, row['id'])
@@ -167,9 +226,21 @@ class HandFlow:
             self.seam(i, segments[i], path[i], j, segments[j], path[j])
             for i, j in zip(active, active[1:])
         ]
+        pressures = [self.pressure(index, segments[index], path[index]) for index in active]
+        chords = [chord for pressure in pressures for chord in pressure.chords]
+        left = sum(pressure.left for pressure in pressures)
+        right = sum(pressure.right for pressure in pressures)
         return {
             'policy': 'two_hand_contact_ranking_v1',
             'joins': len(costs),
             'mean_join_cost': round(sum(costs) / max(1, len(costs)), 6),
             'maximum_join_cost': round(max(costs, default=0.), 6),
+            'attack_distribution': {
+                'left_contacts': left,
+                'right_contacts': right,
+                'right_share': round(right / (left + right), 6) if left + right else None,
+                'chord_attacks': len(chords),
+                'chord_share': round(len(chords) / max(1, sum(p.attacks for p in pressures)), 6),
+                'chord_pairs_below_420ms': sum(b - a < _CHORD_GAP_SECONDS for a, b in zip(chords, chords[1:])),
+            },
         }

@@ -114,6 +114,16 @@ class ContextDataset(SyntaxDataset):
         from training_hand_flow import annotate_windows
         annotate_windows(self.records)
 
+    def prepare_score_training(self, feedback_root=None, feedback=None, *, score_cache=None, progress=None):
+        from quality_score_training import annotate_source_windows, collect_generation_feedback
+        if self.split != 'train':
+            return dict(windows=0, reason='validation remains unweighted')
+        if feedback is None and feedback_root is not None:
+            feedback = collect_generation_feedback(feedback_root)
+        self.score_training = annotate_source_windows(self.records, self.cache, feedback,
+                                                      score_cache=score_cache, progress=progress)
+        return self.score_training
+
     def prepare_fixed_clock(self):
         from chart_schema_v2 import read_text
         from chart_schema_v3 import parse_chart
@@ -174,7 +184,8 @@ class ContextDataset(SyntaxDataset):
         item.update(chart_type={'standard':0,'dx':1,'unknown':2}[r['chart_type']],
                     prior_phrase=r['prior_tokens'],
                     reference_phrase=reference['tokens'] if reference is not None else [])
-        item['quality_weight']=float(r['catalog'].get('quality_weight',1)) if self.split=='train' else 1.
+        item['quality_weight']=(min(4., float(r['catalog'].get('quality_weight',1)) *
+                                   float(r.get('score_weight',1.))) if self.split=='train' else 1.)
         if 'sustain_state' in r:
             item.update(sustain_state=r['sustain_state'],sustain_length=r['sustain_length'])
         from chart_geometry_v4 import GEOMETRY_POLICY,augment_item

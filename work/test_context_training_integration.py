@@ -9,7 +9,7 @@ import torch
 from model_v2 import ModelConfig
 from v3_worker import train, Reporter, StopJob
 from checkpoint_store import latest
-from context_objective_version import OBJECTIVE_VERSION, ROLE_OBJECTIVE_VERSION
+from context_objective_version import OBJECTIVE_VERSION, ROLE_OBJECTIVE_VERSION, TOUCH_ZONE_OBJECTIVE
 
 class TinyDataset:
     def __init__(self,cache,split,*args):self.split=split;self.records=[dict(audio_sha256='fixture-song')]
@@ -19,6 +19,10 @@ class TinyDataset:
         self.hand_flow = True
     def prepare_fixed_clock(self):
         return dict(negatives=0, skipped_charts=0)
+    def prepare_score_training(self, feedback=None, **kwargs):
+        if self.split != 'train':
+            raise AssertionError('validation must remain unweighted')
+        return dict(policy='fixture-score-feedback', feedback=feedback)
     def __getitem__(self,index):
         item = dict(tokens=[3,4,5,2],forbidden_tokens=[],audio=np.ones((16,80),np.float32),
                     global_audio=np.ones((8,80),np.float32),metadata=[.5,.5,.5,.5,.5],
@@ -116,6 +120,7 @@ class TrainTests(unittest.TestCase):
                 progress=json.loads((first/'progress.json').read_text(encoding='utf-8'))
                 self.assertEqual(progress['objective_version'],OBJECTIVE_VERSION)
                 self.assertIn('phrase_articulation',progress['loss_parts'])
+                self.assertIn('articulation_allocation',progress['loss_parts'])
                 self.assertGreater(progress['loss_parts']['hand_geometry'],0)
                 self.assertIn('validation_token_loss',progress)
                 best=json.loads((first/'best.json').read_text(encoding='utf-8'))
@@ -124,11 +129,14 @@ class TrainTests(unittest.TestCase):
                 self.assertFalse(saved['generation_validated'])
                 self.assertEqual(saved['next_epoch'],2)
                 self.assertFalse((first/'ready.json').exists())
-                train(dict(config,epochs=2,resume=str(latest(first))),root/'cache',second,Reporter(second))
+                with patch('quality_score_training.collect_generation_feedback',
+                           side_effect=AssertionError('resume must use frozen score feedback')):
+                    train(dict(config,epochs=2,resume=str(latest(first))),root/'cache',second,Reporter(second))
                 resumed=torch.load(latest(second),map_location='cpu',weights_only=False)
                 self.assertEqual(resumed['next_epoch'],3)
                 self.assertGreater(resumed['updates'],saved['updates'])
                 self.assertEqual(resumed['objective_version'],OBJECTIVE_VERSION)
+                self.assertEqual(resumed['score_training'],saved['score_training'])
 
                 old = root/'old.pt'
                 torch.save({**saved, 'objective_version': ROLE_OBJECTIVE_VERSION}, old)
@@ -142,5 +150,24 @@ class TrainTests(unittest.TestCase):
                 self.assertEqual(progress['objective_version'],ROLE_OBJECTIVE_VERSION)
                 self.assertNotIn('phrase_articulation',progress['loss_parts'])
                 self.assertNotIn('hand_geometry',progress['loss_parts'])
+
+                touch = root/'touch.pt'
+                torch.save({**saved, 'objective_version': TOUCH_ZONE_OBJECTIVE}, touch)
+                touch.with_suffix('.json').write_bytes(latest(first).with_suffix('.json').read_bytes())
+                resumed_touch=root/'touch-resume';resumed_touch.mkdir()
+                train(dict(config,epochs=2,resume=str(touch),objective_version=TOUCH_ZONE_OBJECTIVE),
+                      root/'cache',resumed_touch,Reporter(resumed_touch))
+                progress=json.loads((resumed_touch/'progress.json').read_text(encoding='utf-8'))
+                self.assertEqual(progress['objective_version'],TOUCH_ZONE_OBJECTIVE)
+                self.assertNotIn('articulation_allocation',progress['loss_parts'])
+
+                adapted=root/'touch-finetune';adapted.mkdir()
+                train(dict(config,init_checkpoint=str(touch)),
+                      root/'cache',adapted,Reporter(adapted))
+                progress=json.loads((adapted/'progress.json').read_text(encoding='utf-8'))
+                checkpoint=torch.load(latest(adapted),map_location='cpu',weights_only=False)
+                self.assertEqual(progress['objective_version'],OBJECTIVE_VERSION)
+                self.assertIn('articulation_allocation',progress['loss_parts'])
+                self.assertEqual(checkpoint['initialized_from'],str(touch))
 
 if __name__=='__main__':unittest.main()

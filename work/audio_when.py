@@ -9,30 +9,55 @@ import numpy as np
 
 from chart_schema_v3 import parse_object
 from mct_v4_core import HOP, SR, audio_grid_supported, object_tail, render_chart
-from rhythm_evidence import grid_evidence, onset_evidence, quiet_frames
+from rhythm_evidence import grid_evidence, onset_evidence, onset_peaks, quiet_frames
 
 
-def _grid_choice(onset, start, seconds_per_beat, width, count, resting, division, gap_from_previous, quiet):
-    grid = [Fraction(tick, division) for tick in range(8 * division) if tick / division < width - 1e-7]
+_GRID = tuple(sorted({Fraction(tick, division) for division in (2, 3, 4, 6)
+                      for tick in range(8 * division)}))
+# Third/sixth phases need enough acoustic evidence to distinguish them from
+# the delayed envelope of a straight rhythm. Real triplet runs remain legal.
+_SUBDIVISION_COST = {1: 0., 2: .025, 3: .22, 4: .075, 6: .27}
+
+
+def select_positions(onset, start, seconds_per_beat, width, count, resting=False, *, gap_from_previous=None, quiet=None):
+    """Choose one coherent envelope rise time for the whole phrase."""
+    candidates = [
+        _select_positions(onset, start, seconds_per_beat, width, count, resting,
+                          gap_from_previous, quiet, rise_time)
+        for rise_time in (0., .012, .024, .036)
+    ]
+    valid = [candidate for candidate in candidates if candidate is not None]
+    return max(valid, key=lambda candidate: candidate[0])[1] if valid else ()
+
+
+def _select_positions(onset, start, seconds_per_beat, width, count, resting,
+                      gap_from_previous, quiet, rise_time):
+    """Mix subdivisions only where the exporter can represent their exact gaps."""
+    grid = [beat for beat in _GRID if float(beat) < width - 1e-7
+            and start + float(beat) * seconds_per_beat >= -1e-8]
     if count <= 0 or len(grid) < count:
-        return (), -math.inf
+        return None
     scores, supports = [], []
     for beat in grid:
         seconds = start + float(beat) * seconds_per_beat
-        evidence = grid_evidence(onset, seconds, SR / HOP, seconds_per_beat / division)
+        # Adjacent closed or triplet slots share the same acoustic tolerance.
+        # Do not let a coarse subdivision win solely by using a wider window.
+        # Each hypothesis uses one delay for every slot. Giving each candidate
+        # its own delay can invent triplets around a steady but slow attack.
+        evidence = grid_evidence(onset, seconds + rise_time, SR / HOP, seconds_per_beat / 6)
         supports.append(evidence)
         frame = round(seconds * SR / HOP)
         rest_penalty = 1.25 if quiet is not None and 0 <= frame < len(quiet) and quiet[frame] else 0.
-        scores.append(evidence + (.12 if beat.denominator == 1 else .06 if beat.denominator == 2 else 0.) - rest_penalty)
+        scores.append(1.35 * evidence - _SUBDIVISION_COST[beat.denominator] - rest_penalty)
 
     # Consecutive points must be representable by the exporter, even when
     # both points fall individually on a valid triplet grid.
     group_width = 2 if resting else 1
     groups = [int(beat) // group_width for beat in grid]
-    spread_bonus = .24
+    spread_bonus = .14
     links = [
         [(i, (spread_bonus if groups[i] != groups[j] else 0.) -
-          (.5 * max(0., .30 - min(supports[i], supports[j])) if beat - grid[i] < Fraction(1, 2) else 0.))
+          (.55 * max(0., .36 - min(supports[i], supports[j])) if beat - grid[i] < Fraction(1, 2) else 0.))
          for i in range(j) if audio_grid_supported(beat - grid[i])]
         for j, beat in enumerate(grid)
     ]
@@ -50,21 +75,11 @@ def _grid_choice(onset, start, seconds_per_beat, width, count, resting, division
                 next_paths[j] = (best[0] + scores[j], best[1] + (j,))
         paths = next_paths
         if not paths:
-            return (), -math.inf
+            return None
     if not paths:
-        return (), -math.inf
+        return None
     score, chosen = max(paths.values(), key=lambda item: item[0])
-    return tuple(grid[i] for i in chosen), score / count
-
-
-def select_positions(onset, start, seconds_per_beat, width, count, resting=False, *, gap_from_previous=None, quiet=None):
-    """Choose one legal subdivision per phrase, including triplets when supported."""
-    choices = []
-    for division, complexity in ((2, 0.), (3, .035), (4, .055), (6, .09)):
-        beats, support = _grid_choice(onset, start, seconds_per_beat, width, count, resting, division, gap_from_previous, quiet)
-        if beats:
-            choices.append((support - complexity, beats))
-    return max(choices, key=lambda item: item[0])[1] if choices else ()
+    return score - .03 * count * rise_time / .036, tuple(grid[i] for i in chosen)
 
 
 def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recovery, *, evidence=None,max_attacks=18):
@@ -91,8 +106,10 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
             requested = max(1, round(width * .625))
         else:
             requested = max(1, quota['attacks'])
-            if not resting and width >= 7.99:
-                requested = max(8, requested)
+            # The workload is the upper-level intent. Resist filling it with
+            # phantom grid cells when this measure has few audible attacks.
+            supported = len(onset_peaks(onset[left:right], SR / HOP)) if right > left else 0
+            requested = min(requested, max(math.ceil(requested * .72), supported + 2))
         count = 0
         if requested:
             capacity = math.ceil(max(0., width - 1e-7) * 6)
@@ -119,7 +136,7 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
     if not absolute or any(a >= b for a,b in zip(absolute,absolute[1:])):
         raise ValueError('WHEN 计划为空或采音顺序有误')
     timing = [str(Fraction(str(offset))+p*60/Fraction(str(bpm))) for p in absolute]
-    return dict(schema='mct-audio-when/1',selection='multi-band onset evidence + rest-aware workload budgets',
+    return dict(schema='mct-audio-when/1',selection='distinct acoustic peaks + phrase-coherent rise time + compatible subdivisions + rest-aware workload budgets',
                 phrases=phrases,recovery_hints=recovery,event_times=timing)
 
 

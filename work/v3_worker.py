@@ -235,6 +235,7 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
                             mert_bar_alignment=MERT_BAR_ALIGNMENT)
             metadata['cache_audit']=cache_audit
     first_epoch=1;skip_batches=0;updates=0;restored_rng=None;resumed_totals=(0,0);restored_extra=None
+    restored_score_feedback=None
     best_score=None;best_epoch=0;bad_validation_epochs=0;resume_lr_total_updates=None
     teacher_decay_epochs=config['epochs']
     if config.get('resume'):
@@ -282,6 +283,7 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
         resumed_totals=(loss_sum,token_count)
         updates=checkpoint['updates']
         metadata['initialized_from']=checkpoint.get('initialized_from')
+        restored_score_feedback=(checkpoint.get('score_training') or {}).get('feedback')
         resume_lr_total_updates=checkpoint.get('lr_total_updates')
         teacher_decay_epochs=checkpoint.get('teacher_decay_epochs',config['epochs'])
         if first_epoch > config['epochs']:
@@ -311,13 +313,26 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
         report.update(stage='load_features', message='正在用 MaiMuriDX 标注固定采音的 Slide 撞键位置')
         metadata['fixed_clock'] = dict(train=train_data.prepare_fixed_clock(),
                                        validation=val_data.prepare_fixed_clock())
+    if contextual and effective_objective == OBJECTIVE_VERSION and hasattr(train_data,'prepare_score_training'):
+        report.update(stage='load_features', message='正在按采音、手顺和配置衔接评分调整训练片段权重')
+        from quality_score_training import collect_generation_feedback
+        feedback=(restored_score_feedback if restored_score_feedback is not None else
+                  collect_generation_feedback(Path(__file__).parents[1]/'output-mct-v4'/'generated',
+                                              architecture=checkpoint_schema))
+        def score_progress(completed,total):
+            report.update(stage='load_features',
+                          message=f'训练评分已处理 {completed}/{total} 张谱面')
+        metadata['score_training']=train_data.prepare_score_training(
+            feedback=feedback,
+            score_cache=Path(__file__).parents[1]/'output-mct-v4'/'score-cache',
+            progress=score_progress)
     atomic(output/'metadata.json',metadata)
     report.update(train_samples=len(train_data),validation_samples=len(val_data),device=hw['gpu'],
                   parameters=metadata['parameters'],architecture=checkpoint_schema,learning_profile=learning_profile,
                   objective_version=effective_objective,
                   sustain_active_windows=getattr(train_data,'sustain_active_windows',0),
                   hand_flow_windows=hand_flow_windows,hand_flow_boundaries=hand_flow_boundaries,
-                  fixed_clock=metadata.get('fixed_clock'))
+                  fixed_clock=metadata.get('fixed_clock'),score_training=metadata.get('score_training'))
     epochs=config['epochs'];accum=config['gradient_accumulation']
     warmup_fraction=float(config.get('warmup_fraction',LR_WARMUP_FRACTION))
     min_lr_ratio=float(config.get('min_lr_ratio',LR_MIN_RATIO))
@@ -349,6 +364,8 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
             if pending_validation:
                 value['pending_validation']=pending_validation
             value['objective_version']=effective_objective
+            if 'score_training' in metadata:
+                value['score_training']=metadata['score_training']
             value['sampling_policy']=sampling_policy
             value['reference_policy']=reference_policy
             value['learning_profile']=learning_profile

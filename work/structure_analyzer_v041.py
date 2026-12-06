@@ -101,11 +101,29 @@ def analyze(audio,cache,device='cuda'):
     return value
 
 
+def dominant_role(segments, start, end):
+    """Return the role covering at least half the interval, including split spans."""
+    duration = end - start
+    if not math.isfinite(duration) or duration <= 0:
+        return 'unknown'
+    overlap_by_role = {}
+    midpoint_label = 'unknown'
+    midpoint = (start + end) / 2
+    for section in segments:
+        left, right = section['start_seconds'], section['end_seconds']
+        overlap = min(end, right) - max(start, left)
+        if overlap <= 0:
+            continue
+        label = section['label'] if section['label'] in ROLE_INDEX else 'unknown'
+        overlap_by_role[label] = overlap_by_role.get(label, 0.0) + overlap
+        if left <= midpoint < right:
+            midpoint_label = label
+    if not overlap_by_role:
+        return 'unknown'
+    role, support = max(overlap_by_role.items(), key=lambda item: (item[1], item[0] == midpoint_label))
+    return role if support + 1e-9 >= duration * 0.5 else 'unknown'
+
+
 def align(segments,times):
-    result=[]
-    for start,end in times:
-        midpoint=(start+end)/2
-        match=next((s for s in segments if s['start_seconds']<=midpoint<s['end_seconds']),None)
-        result.append(ROLE_INDEX.get(match['label'],0) if match else 0)
-    return np.asarray(result,np.int64)
+    return np.asarray([ROLE_INDEX[dominant_role(segments,start,end)] for start,end in times],np.int64)
 

@@ -10,15 +10,65 @@ import numpy as np
 from accent_priority import AccentProfile
 from audio_when import freeze, select_positions
 from context_dataset_v4 import ContextDataset
-from mct_v4_core import HOP, SR
+from mct_v4_core import HOP, SR, audio_grid_supported
+from mct_v4_timing import detect_timing
 from quality_weights_v4 import apply_source_quality
-from rhythm_evidence import quiet_frames
+from rhythm_evidence import onset_evidence, onset_peaks, quiet_frames
 from section_labels_v043 import SIDECAR
 from structure_analyzer_v041 import ROLE_INDEX
 from train_syntax_v3 import build_cache
 
 
 class AudioSectionTests(unittest.TestCase):
+    def test_single_acoustic_hit_does_not_gain_neighboring_peak_frames(self):
+        rate = SR / HOP
+        frames = np.zeros((round(1.5 * rate), 80), dtype=np.float32)
+        frames[:, 77] = 1.
+        frames[60, 76] = 1.
+        evidence = onset_evidence(frames, rate)
+        self.assertEqual(onset_peaks(evidence, rate).tolist(), [60])
+        self.assertEqual(evidence[59], 0.)
+        self.assertEqual(evidence[61], 0.)
+
+    def test_mixed_subdivisions_follow_supported_attacks_and_exportable_gaps(self):
+        rate = SR / HOP
+        expected = tuple(map(Fraction, ('0', '1/4', '1/2', '2/3', '5/6', '1')))
+        evidence = np.zeros(round(2 * rate), dtype=np.float32)
+        for beat in expected:
+            evidence[round(float(beat) * .5 * rate)] = .95
+        chosen = select_positions(evidence, 0, .5, 2, len(expected))
+        self.assertEqual(chosen, expected)
+        self.assertTrue(all(audio_grid_supported(b - a) for a, b in zip(chosen, chosen[1:])))
+
+    def test_slow_attack_envelopes_keep_a_straight_rhythm_on_its_grid(self):
+        rate = SR / HOP
+        expected = tuple(Fraction(index, 2) for index in range(12))
+        for bpm in (120, 175, 240):
+            with self.subTest(bpm=bpm):
+                beat_seconds = 60 / bpm
+                evidence = np.zeros(round(8 * rate), dtype=np.float32)
+                for beat in expected:
+                    evidence[round((float(beat) * beat_seconds + .032) * rate)] = .9
+                self.assertEqual(select_positions(evidence, 0, beat_seconds, 6, len(expected)), expected)
+
+    def test_acoustically_supported_triplets_survive_the_straight_grid_prior(self):
+        rate = SR / HOP
+        for bpm in (120, 175, 240):
+            for division in (3, 6):
+                with self.subTest(bpm=bpm, division=division):
+                    expected = tuple(Fraction(index, division) for index in range(12))
+                    beat_seconds = 60 / bpm
+                    evidence = np.zeros(round(8 * rate), dtype=np.float32)
+                    for beat in expected:
+                        evidence[round((float(beat) * beat_seconds + .005) * rate)] = .9
+                    self.assertEqual(select_positions(
+                        evidence, 0, beat_seconds, 12 / division, len(expected)), expected)
+
+    def test_manual_clock_does_not_depend_on_automatic_onsets(self):
+        result = detect_timing(np.zeros((10, 80), np.float32), 188, -.143)
+        self.assertEqual((result['bpm'], result['offset'], result['source']), (188, -.143, 'manual'))
+        self.assertFalse(result['needs_beat_review'])
+
     def test_rest_evidence_does_not_mask_faint_transients(self):
         rate = SR / HOP
         frames = np.zeros((round(4 * rate), 80), dtype=np.float32)

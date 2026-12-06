@@ -2,7 +2,7 @@
 
 [返回使用文档](README.md)
 
-仓库地址：[Holinality/MCT](https://github.com/Holinality/MCT)。当前为私有仓库，协作者需要获得访问邀请。
+仓库地址为 [Holinality/MaiGo](https://github.com/Holinality/MaiGo)。当前为私有仓库，协作者需要获得访问邀请。
 
 ## 文件放在哪里
 
@@ -12,7 +12,7 @@
 | Releases | `MCT_baseline_assets_0.4.3.zip` 配置库，或已带该资源的完整部署包 |
 | 使用者本机 | Python 环境、辅助权重、检查器、训练数据、切片缓存、日志和导出文件 |
 
-目前的[基线预览版](https://github.com/Holinality/MCT/releases/tag/v0.4.3-baseline-preview)提供独立配置库。GitHub 自动生成的 Source code ZIP 只包含该标签对应的源码。
+目前的[基线预览版](https://github.com/Holinality/MaiGo/releases/tag/v0.4.3-baseline-preview)提供独立配置库。GitHub 自动生成的 Source code ZIP 包含该标签对应的源码。
 
 ## 发布前检查
 
@@ -22,7 +22,7 @@
 
 ## 更新版本
 
-源码更新提交到分支；打包完成后创建对应标签和 Release，填写变更说明，再上传资源附件。已发布标签用于记录该版源码。只改首页说明时，更新分支即可。
+源码更新提交到分支，打包完成后创建对应标签和 Release，填写变更说明，再上传资源附件。已发布标签用于记录该版源码。只改首页说明时，更新分支即可。
 
 GitHub 连接、仓库邀请和 Release 下载均使用各自的账号权限。凭据交给 GitHub 登录流程管理，避免写入脚本和仓库地址。
 

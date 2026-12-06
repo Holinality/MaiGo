@@ -4,13 +4,13 @@
 
 ## 下载两个文件
 
-1. 登录有仓库访问权限的 GitHub 账号，下载[当前源码 ZIP](https://github.com/Holinality/MCT/archive/refs/heads/main.zip)，解压到本机有写入权限的目录。
-2. 下载[配套配置库 ZIP](https://github.com/Holinality/MCT/releases/download/v0.4.3-baseline-preview/MCT_baseline_assets_0.4.3.zip)。保留 `MCT_baseline_assets_0.4.3.zip` 文件名及 ZIP 格式，放到项目根目录。安装程序也会在当前用户的下载目录寻找同名文件。
+1. 登录有仓库访问权限的 GitHub 账号，下载[当前源码 ZIP](https://github.com/Holinality/MaiGo/archive/refs/heads/main.zip)，解压到本机有写入权限的目录。
+2. 下载[配套配置库 ZIP](https://github.com/Holinality/MaiGo/releases/download/v0.4.3-baseline-preview/MCT_baseline_assets_0.4.3.zip)。保留 `MCT_baseline_assets_0.4.3.zip` 文件名及 ZIP 格式，放到项目根目录。安装程序也会在当前用户的下载目录寻找同名文件。
 
 解压后的目录应类似下面的结构。
 
 ```text
-MCT-main/
+MaiGo-main/
 ├── 一键搭建并启动.cmd
 ├── 一键配置环境.cmd
 ├── 启动MaiGo.cmd

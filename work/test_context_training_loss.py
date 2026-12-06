@@ -2,11 +2,73 @@ import unittest
 import torch
 from context_training_loss import (structure_objectives, configuration_objectives,
     audio_transition_loss,audio_counterfactual_loss,displaced_bar_audio,context_loss,
-    cross_song_plan_diversity)
-from context_objective_version import OBJECTIVE_VERSION,LEGACY_OBJECTIVE_VERSION
+    cross_song_plan_diversity, articulation_distribution_loss)
+from context_objective_version import OBJECTIVE_VERSION,LEGACY_OBJECTIVE_VERSION,TOUCH_ZONE_OBJECTIVE
 from chart_schema_v3 import VOCAB_SIZE
 
 class StructureTests(unittest.TestCase):
+    def test_chord_allocation_observes_location_and_quieter_chorus(self):
+        target = torch.zeros(1, 8, 12)
+        target[..., 0] = torch.log1p(torch.tensor(2.))
+        target[..., 1] = torch.log1p(torch.tensor([[3.] * 4 + [2.] * 4]))
+        roles = torch.tensor([[9] * 4 + [10] * 4])
+        valid = torch.ones(1, 8, dtype=torch.bool)
+        self.assertEqual(float(sum(articulation_distribution_loss(target, target, roles, valid))), 0)
+        misplaced = target.flip(1).clone().requires_grad_()
+        allocation, transition, contrast = articulation_distribution_loss(misplaced, target, roles, valid)
+        self.assertGreater(float(allocation.detach()), 0)
+        self.assertGreater(float(transition.detach()), 0)
+        self.assertGreater(float(contrast.detach()), 0)
+        (allocation + transition + contrast).backward()
+        self.assertTrue(torch.isfinite(misplaced.grad).all())
+        self.assertGreater(float(misplaced.grad.abs().sum()), 0)
+
+    def test_missing_chords_receive_gradient_below_the_attack_rate(self):
+        target = torch.zeros(1, 8, 12)
+        target[..., :2] = torch.log1p(torch.tensor([2., 3.]))
+        predicted = target.clone()
+        predicted[..., 1] = torch.log1p(torch.tensor(1.))
+        predicted.requires_grad_()
+        loss = sum(articulation_distribution_loss(
+            predicted, target, None, torch.ones(1, 8, dtype=torch.bool)))
+        loss.backward()
+        self.assertGreater(float(loss.detach()), 0)
+        self.assertLess(float(predicted.grad[..., 1].sum()), 0)
+        self.assertTrue(torch.isfinite(predicted.grad).all())
+
+    def test_articulation_distribution_masks_padding_and_authored_silence(self):
+        target = torch.zeros(2, 9, 12)
+        target[0, :3, :2] = torch.log1p(torch.tensor([1., 2.]))
+        valid = torch.zeros(2, 9, dtype=torch.bool)
+        valid[:, :3] = True
+        predicted = target.clone()
+        predicted[:, 3:] = 5
+        predicted.requires_grad_()
+        loss = sum(articulation_distribution_loss(predicted, target, None, valid))
+        loss.backward()
+        self.assertEqual(float(loss.detach()), 0)
+        self.assertTrue(torch.equal(predicted.grad[:, 3:], torch.zeros_like(predicted.grad[:, 3:])))
+        empty = sum(articulation_distribution_loss(predicted, target, None, ~torch.ones_like(valid)))
+        self.assertEqual(float(empty.detach()), 0)
+
+    def test_articulation_loss_is_versioned_for_old_checkpoint_resumes(self):
+        plan = torch.zeros(1, 8, 12)
+        plan[..., :2] = torch.log1p(torch.tensor([2., 2.]))
+        expected = plan.clone()
+        expected[:, 4:, 1] = torch.log1p(torch.tensor(3.))
+        predictions = dict(token=torch.zeros(1, 2, VOCAB_SIZE), plan=plan,
+                           rhythm=torch.zeros(1, 8, 16), mert_plan=plan,
+                           mert_rhythm=torch.zeros(1, 8, 16))
+        args = dict(target=torch.ones(1, 2, dtype=torch.long), plan_target=expected,
+                    rhythm_target=torch.zeros(1, 8, 16), plan_valid=torch.ones(1, 8, dtype=torch.bool),
+                    section_roles=torch.tensor([[9] * 4 + [10] * 4]))
+        old, old_parts = context_loss(predictions, **args, objective_version=TOUCH_ZONE_OBJECTIVE)
+        new, new_parts = context_loss(predictions, **args, objective_version=OBJECTIVE_VERSION)
+        self.assertNotIn('articulation_allocation', old_parts)
+        self.assertGreater(new_parts['articulation_allocation'], 0)
+        self.assertGreater(new_parts['mert_articulation_allocation'], 0)
+        self.assertGreater(float(new), float(old))
+
     def test_cross_song_diversity_detects_collapsed_plans(self):
         quiet=torch.zeros(12);busy=torch.zeros(12);busy[0]=1.;busy[2]=.4
         group=('dx',5,13.5)

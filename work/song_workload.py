@@ -50,6 +50,27 @@ def ranks(values, active):
     return (np.searchsorted(ref, values, 'left') + np.searchsorted(ref, values, 'right')) / (2 * len(ref))
 
 
+def allocate_extras(attacks, raw, pool, total):
+    """Allocate same-time extras using a separate, difficulty-calibrated shape."""
+    attacks = np.asarray(attacks)
+    rates = np.expm1(raw[:, :2])
+    extra_rate = np.divide(np.maximum(rates[:, 1] - rates[:, 0], 0),
+                           np.maximum(rates[:, 0], .125))
+    pool_rates = np.expm1(np.asarray(pool)[:, :2])
+    pool_extra = np.maximum(pool_rates[:, 1] - pool_rates[:, 0], 0) / np.maximum(pool_rates[:, 0], .125)
+    center, high = np.quantile(pool_extra, [.5, .95])
+    if not high:
+        # Largest-remainder budget can still contain extras if the chart-level
+        # reference includes a few rare multi-presses outside this phrase pool.
+        return allocate(attacks, total)
+    # Preserve room for single-note rhythm even when the onset track is busy.
+    # The floor is a prior from same-level phrases, so a slightly underconfident
+    # model does not put all extras into the few windows it thinks are chords.
+    floor = max(.06, .45 * center)
+    per_attack = np.clip(.7 * extra_rate + .3 * center, floor, max(high, floor))
+    return allocate(attacks * per_attack, total)
+
+
 def build(composer, audio, segments, bpm):
     db = sqlite3.connect((composer.bank/'phrases.sqlite').resolve().as_uri()+'?mode=ro', uri=True)
     try:
@@ -97,7 +118,8 @@ def build(composer, audio, segments, bpm):
     # distribution, then normalize so audio contrast cannot inflate the budget.
     shape = np.expm1(np.quantile([r['y'][0] for r in pool],.1+.8*quantile))
     attacks = allocate(widths*shape,budget(0))
-    extras = allocate(widths*shape,max(0,round(budget(1))-int(attacks.sum())))
+    extras = allocate_extras(attacks, raw, [r['y'] for r in pool],
+                             max(0,round(budget(1))-int(attacks.sum())))
     objects = attacks+extras
     targets = {}; phrases = []
     onset_gate=max(.06,float(np.quantile(audio[:,76],.8)))
@@ -105,6 +127,8 @@ def build(composer, audio, segments, bpm):
         q=float(quantile[i]);t=raw[i].copy()
         t[:2]=np.log1p([attacks[i]/8,objects[i]/8])
         t[2:9]=.5*t[2:9]+.5*center[2:9]
+        # Every simultaneous attack consumes at least one extra object.
+        t[5] = min(t[5], extras[i] / max(1, attacks[i]))
         peak,motion=np.quantile(loads,.1+.8*q,axis=0)
         role=('silence' if not active[i] else 'recovery' if q<.2 else
               'late_peak' if q>=.8 and i>=.8*len(segments) else 'peak' if q>=.8 else 'body')

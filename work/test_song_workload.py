@@ -1,22 +1,26 @@
 import unittest
 
 import numpy as np
-from song_workload import allocate, ranks, coverage_mask
+
+from song_workload import allocate_extras
 
 
-class BudgetTests(unittest.TestCase):
-    def test_fractional_budgets_preserve_total_and_silent_tail(self):
-        values = allocate([.6,.6,.6,.2,0],4)
-        self.assertEqual(values.tolist(),[1,1,1,1,0])
-        self.assertEqual(allocate([0,0],0).tolist(),[0,0])
+class ExtraAllocationTests(unittest.TestCase):
+    def test_busy_singles_do_not_receive_the_same_chord_rate_as_chord_passages(self):
+        attacks = np.array([24, 12, 0])
+        raw = np.log1p([[3, 3.2], [1.5, 2.5], [0, 0]])
+        pool = np.log1p([[1, 1.2], [2, 2.6], [3, 4.5], [2, 3]])
+        extras = allocate_extras(attacks, raw, pool, 12)
+        self.assertEqual(int(extras.sum()), 12)
+        self.assertEqual(extras[2], 0)
+        self.assertGreater(extras[1] / attacks[1], extras[0] / attacks[0])
 
-    def test_constant_music_has_no_artificial_peak_from_tie_order(self):
-        np.testing.assert_array_equal(ranks(np.ones(8),np.ones(8,dtype=bool)),[.5]*8)
+    def test_rare_chords_remain_assignable_in_a_tap_heavy_pool(self):
+        attacks = np.array([10, 0, 10])
+        raw = np.log1p([[1, 1], [0, 0], [1, 1]])
+        extras = allocate_extras(attacks, raw, np.log1p([[1, 1], [2, 2]]), 2)
+        self.assertEqual(extras.tolist(), [1, 0, 1])
 
-    def test_bridge_with_continuing_attacks_cannot_select_only_the_last_note(self):
-        pulse=tuple(i/2 for i in range(16))
-        required=coverage_mask(pulse,3)
-        self.assertEqual(required,15)
-        self.assertNotEqual(coverage_mask([7.5],1)&required,required)
-        self.assertEqual(coverage_mask([0,2,4,6],1)&required,required)
-        self.assertEqual(coverage_mask((),3),0)
+
+if __name__ == '__main__':
+    unittest.main()

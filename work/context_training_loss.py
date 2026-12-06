@@ -11,7 +11,8 @@ from torch.nn import functional as F
 from musical_model import musical_loss
 from context_objective_version import (ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
                                        HAND_FLOW_OBJECTIVES,
-                                       ROLE_OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES, uses_audio_objective)
+                                       ROLE_OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES,
+                                       TOUCH_ZONE_OBJECTIVES, uses_audio_objective)
 
 
 def phrase_articulation_loss(predicted, expected, roles, valid):
@@ -40,6 +41,69 @@ def phrase_articulation_loss(predicted, expected, roles, valid):
     weights = valid / populations
     slice_error = (errors * weights).sum(dim=-1) / weights.sum(dim=-1).clamp_min(1)
     return slice_error[valid.any(dim=-1)].mean()
+
+
+def articulation_distribution_loss(predicted, expected, roles, valid):
+    """Match where attacks and same-time extra objects appear in each song.
+
+    The chart supplies both distributions and every transition. A signed
+    predicted extra rate preserves a recovery gradient when the object head
+    currently predicts fewer objects than attacks. Masking and normalization
+    use this song's valid bars, including authored rests.
+    """
+    zero = predicted.sum() * 0
+    valid = valid.bool()
+    if not valid.any():
+        return zero, zero, zero
+
+    def masses(plan, authored=False):
+        attacks, objects = plan[..., :2].float().clamp(0, 8).expm1().unbind(-1)
+        extras = objects - attacks
+        if authored:
+            extras = extras.clamp_min(0)
+        return torch.stack((attacks, extras), dim=-1).masked_fill(~valid[..., None], 0)
+
+    actual = masses(predicted)
+    expected_mass = masses(expected, authored=True)
+    # The target scale is detached and per song/domain. Single-note passages
+    # and multi-press passages therefore retain separate musical supervision.
+    scale = (expected_mass.sum(1) / valid.sum(1).clamp_min(1)[:, None]).detach().clamp_min(.25)
+    allocations = []
+    for width in sorted({2, 4, 8, predicted.shape[1]}):
+        padding = (-predicted.shape[1]) % width
+        counts = F.pad(valid, (0, padding)).reshape(len(predicted), -1, width).sum(-1)
+        active = counts > 0
+
+        def pool(value):
+            summed = F.pad(value, (0, 0, 0, padding)).reshape(len(value), -1, width, 2).sum(2)
+            return torch.asinh(summed / (counts.clamp_min(1)[..., None] * scale[:, None]))
+
+        allocations.append(F.smooth_l1_loss(pool(actual)[active], pool(expected_mass)[active]))
+
+    actual_shape = torch.asinh(actual / scale[:, None])
+    expected_shape = torch.asinh(expected_mass / scale[:, None])
+    transitions = []
+    for lag in (1, 2, 4):
+        if predicted.shape[1] <= lag:
+            continue
+        paired = valid[:, :-lag] & valid[:, lag:]
+        if paired.any():
+            actual_delta = actual_shape[:, lag:] - actual_shape[:, :-lag]
+            expected_delta = expected_shape[:, lag:] - expected_shape[:, :-lag]
+            transitions.append(F.smooth_l1_loss(actual_delta[paired], expected_delta[paired]))
+
+    contrasts = []
+    if roles is not None:
+        for index in range(len(predicted)):
+            verse = valid[index] & roles[index].eq(9)
+            chorus = valid[index] & roles[index].eq(10)
+            if verse.any() and chorus.any():
+                actual_delta = actual_shape[index, chorus].mean(0) - actual_shape[index, verse].mean(0)
+                expected_delta = expected_shape[index, chorus].mean(0) - expected_shape[index, verse].mean(0)
+                contrasts.append(F.smooth_l1_loss(actual_delta, expected_delta))
+    return (sum(allocations) / len(allocations),
+            sum(transitions) / len(transitions) if transitions else zero,
+            sum(contrasts) / len(contrasts) if contrasts else zero)
 
 
 def hand_flow_losses(predicted_plan, expected_plan, valid, logits, target, geometry_weights):
@@ -421,7 +485,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
                              *HAND_FLOW_OBJECTIVES):
         distribution,variation=role_expression_loss(predictions['plan'],plan_target,section_roles,plan_valid)
         configuration=configuration_token_loss(predictions['token'],target,
-                                              distinguish_touch_end=objective_version==OBJECTIVE_VERSION)
+                                              distinguish_touch_end=objective_version in TOUCH_ZONE_OBJECTIVES)
         parts.update(role_distribution=float(distribution.detach()),role_variation=float(variation.detach()),
                      configuration_tokens=float(configuration.detach()))
         total=total+.2*distribution+.08*variation+.08*configuration
@@ -434,4 +498,18 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
                                           predictions['token'], target, hand_flow_weights)
         parts.update(hand_flow=float(flow.detach()), hand_geometry=float(geometry.detach()))
         total = total + .15 * flow + .10 * geometry
+    if objective_version == OBJECTIVE_VERSION:
+        allocation, transition, contrast = articulation_distribution_loss(
+            predictions['plan'], plan_target, section_roles, plan_valid)
+        parts.update(articulation_allocation=float(allocation.detach()),
+                     articulation_transition=float(transition.detach()),
+                     articulation_role_contrast=float(contrast.detach()))
+        total = total + .10 * allocation + .10 * transition + .15 * contrast
+        if 'mert_plan' in predictions:
+            allocation, transition, contrast = articulation_distribution_loss(
+                predictions['mert_plan'], plan_target, section_roles, plan_valid)
+            parts.update(mert_articulation_allocation=float(allocation.detach()),
+                         mert_articulation_transition=float(transition.detach()),
+                         mert_articulation_role_contrast=float(contrast.detach()))
+            total = total + .05 * allocation + .05 * transition + .075 * contrast
     return total,parts

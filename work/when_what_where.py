@@ -51,7 +51,8 @@ def variation(seed, start, stage, key):
     return int(fingerprint([seed, start, stage, key])[:12],16) / 2**48
 
 
-def staged_choices(ranked, target, scale, rhythm_cost, source_beats, seed, start, limit, required, select_diverse):
+def staged_choices(ranked, target, scale, rhythm_cost, source_beats, seed, start,
+                   limit, required, select_diverse, *, when_accent=None):
     """Budget the shortlist across supported grids, then intents, then donors.
 
     Fit supplies a single locked WHEN. Audio chooses amongst exact donor grids.
@@ -61,21 +62,23 @@ def staged_choices(ranked, target, scale, rhythm_cost, source_beats, seed, start
     grids = defaultdict(lambda: defaultdict(list))
     fit_grid = tuple(map(str, source_beats)) if source_beats is not None else None
     when_costs = {}
+    accent_costs = {}
     what_costs = {}
     for original_cost, row in ranked:
         grid = fit_grid or tuple(str(Fraction(e['beat'])) for e in row['events'])
         if grid not in when_costs:
             density_error = (row['y'][0] - target[0]) / scale[0]
+            accent_costs[grid] = when_accent(row['events']) if when_accent and fit_grid is None else 0.
             when_costs[grid] = (0. if fit_grid else float(density_error**2) + rhythm_cost(row)
-                                + variation(seed,start,'when',grid))
+                                + .08 * variation(seed,start,'when',grid))
         intent = intent_sequence(row['events'])
         key = grid,intent
         if key not in what_costs:
             # Existing planner fields 1..8 describe object density, families,
             # simultaneous attacks, branches, chains and BREAK share.
             error = (row['y'][1:9] - target[1:9]) / scale[1:9]
-            what_costs[key] = float(np.mean(error**2)) + variation(seed,start,'what',key)
-        geometry_cost = original_cost + variation(seed,start,'where',row['id'])
+            what_costs[key] = float(np.mean(error**2)) + .12 * variation(seed,start,'what',key)
+        geometry_cost = original_cost + .12 * variation(seed,start,'where',row['id'])
         grids[grid][intent].append((geometry_cost,row))
 
     def interleave(lists):
@@ -86,7 +89,7 @@ def staged_choices(ranked, target, scale, rhythm_cost, source_beats, seed, start
                     yield items[i]
 
     alternatives = []
-    for grid in sorted(grids,key=when_costs.get):
+    for grid in sorted(grids, key=lambda key: when_costs[key] + accent_costs[key]):
         realizations = []
         for intent in sorted(grids[grid],key=lambda intent:what_costs[grid,intent]):
             cost = when_costs[grid] + what_costs[grid,intent]
@@ -94,7 +97,13 @@ def staged_choices(ranked, target, scale, rhythm_cost, source_beats, seed, start
                                  sorted(grids[grid][intent],key=lambda item:item[0])])
         alternatives.append(list(interleave(realizations)))
     # Keep the existing reservations for sparse phrases and required families.
-    selected = select_diverse(list(interleave(alternatives)),required,limit)
+    hypotheses = list(interleave(alternatives))
+    if fit_grid is None:
+        # A strong timing grid also needs alternative articulations. Otherwise
+        # an abundance of weak grids can fill the shortlist one candidate each.
+        competitive = sorted(hypotheses, key=lambda item: item[0])[:max(1, limit // 3)]
+        hypotheses = competitive + hypotheses
+    selected = select_diverse(hypotheses,required,limit)
     return [(score, dict(row, where_geometry=geometry_key(row['events']))) for score,row in selected]
 
 

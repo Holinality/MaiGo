@@ -279,11 +279,19 @@ class TransformerProfile:
     def blend(self,base,start,end,bpm):
         if self.plan is None:return base
         if self.bar_intervals is not None:
-            indices=[i for i,(a,b) in enumerate(self.bar_intervals) if a<end and b>start]
-            p=self.plan[indices].mean(0) if indices else self.plan[-1]
+            spans=enumerate(self.bar_intervals)
         else:
-            left=max(0,int(((start-self.offset)*self.bpm/60)//4));right=max(left+1,math.ceil((end-self.offset)*self.bpm/60/4))
-            p=self.plan[left:min(len(self.plan),right)].mean(0) if left<len(self.plan) else self.plan[-1]
+            seconds_per_bar=240/self.bpm
+            left=max(0,math.floor((start-self.offset)/seconds_per_bar))
+            right=min(len(self.plan),math.ceil((end-self.offset)/seconds_per_bar))
+            spans=((i,(self.offset+i*seconds_per_bar,self.offset+(i+1)*seconds_per_bar))
+                   for i in range(left,right))
+        overlaps=[(i,min(end,b)-max(start,a)) for i,(a,b) in spans if a<end and b>start]
+        if overlaps:
+            indices,seconds=zip(*overlaps)
+            p=np.average(self.plan[list(indices)],axis=0,weights=seconds)
+        else:
+            p=self.plan[0 if end<=self.offset else -1]
         def translate(plan):
             event=max(.001,math.expm1(float(plan[0])));objects=max(.001,math.expm1(float(plan[1])));ratio=event/objects
             mapped=base.copy();mapped[:5]=plan[:5];mapped[5]=plan[11]
@@ -373,7 +381,8 @@ class TransformerProfile:
         # Fixed grids constrain each phrase's attack count. Family floors are
         # evaluated across the song, so a sparse phrase need not offer every family.
         near=tempo_compatible_candidates(self.rows,allowed,bpm,
-            required_families(self) if count is None else (),minimum=min(8,len(allowed)))
+            required_families(self) if count is None and not audio_end and note_end_seconds is None else (),
+            minimum=min(8,len(allowed)))
         if not near:
             choices=high_choices(self,target,start,bpm,locked_beats if locked_beats is not None else source_beats,
                                  source_clock,tail_limit_beats if locked_beats is None else
@@ -434,7 +443,8 @@ class TransformerProfile:
         if getattr(self,'planning_mode','joint') in ('accent-first','when-what-where','song-workload','locked-when'):
             from when_what_where import staged_choices
             shortlist=staged_choices(ranked,target,self.ys,lambda row:phrase_rhythm_cost(rhythm,row),
-                source_beats,self.planning_seed,start,limit,required,select_diverse_candidates)
+                source_beats,self.planning_seed,start,limit,required,select_diverse_candidates,
+                when_accent=accent.grid_cost if accent is not None else None)
             choices = expand_choices(shortlist,start,banned)
             if locked_beats is not None:
                 from audio_when import map_phrase
@@ -547,15 +557,20 @@ def phrase_rhythm_cost(profile,row):
 
 def phrase_repeat_cost(path,row):
     """Soft novelty: retain a donor when necessary, but avoid a whole song of copies."""
-    occurrences=sum(previous is not None and previous['id']==row['id'] for previous in path)
+    source=donor_id(row)
+    occurrences=sum(previous is not None and donor_id(previous)==source for previous in path)
     return 2.*occurrences*occurrences
+
+
+def donor_id(row):
+    return row.get('source_id',row['id'])
 
 
 def retrieval_diversity(path):
     """Expose donor repetition separately from the model's training loss."""
     rows=[row for row in path if row]
     if not rows:return dict(phrases=0,unique_donors=0,unique_motifs=0,max_donor_reuse=0)
-    donor_counts=Counter(row['id'] for row in rows)
+    donor_counts=Counter(donor_id(row) for row in rows)
     return dict(phrases=len(rows),unique_donors=len(donor_counts),
                 unique_motifs=len({row['motif'] for row in rows}),
                 max_donor_reuse=max(donor_counts.values()),
@@ -636,7 +651,23 @@ def select_diverse_candidates(ranked,required,limit):
         selected.extend([item for item in ranked if family_count(item[1],family)>0][:3])
     selected.extend(sorted((item for item in ranked if 'objects' in item[1]['stats']),
                            key=lambda item:item[1]['stats']['objects'])[:3])
-    selected.extend(ranked)
+    # Donor-level variation starts before D8 expansion. Retain alternatives
+    # within the same motif, but leave shortlist space for different gestures
+    # and author material before spending it on more copies of one family.
+    motif_counts=Counter()
+    song_counts=Counter()
+    deferred=[]
+    for item in ranked:
+        row=item[1]
+        motif=row.get('where_geometry',row.get('motif'))
+        song=row.get('song')
+        if (motif is not None and motif_counts[motif]>=2) or (song and song_counts[song]>=3):
+            deferred.append(item)
+        else:
+            selected.append(item)
+            motif_counts[motif]+=1
+            song_counts[song]+=1
+    selected.extend(deferred)
     unique=[];seen=set()
     for item in selected:
         if item[1]['id'] in seen:continue
@@ -786,9 +817,14 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                                               **frozen)
         targets.append(target.tolist());next_beam=[]
         row_costs={}
+        pressure_by_choice={}
         following=future.get(index)
         for _,row in choices:
-            cost=hand_flow.phrase(index,segment,row)[1] if hand_flow is not None else 0.
+            cost=0.
+            if hand_flow is not None:
+                pressure=hand_flow.pressure(index,segment,row)
+                pressure_by_choice[row['id']]=pressure
+                cost=hand_flow.phrase(index,segment,row)[1]+pressure.local_cost(float(target[5]))
             if following is not None:
                 next_choices,next_target=prepared[following]
                 hand_join=(partial(hand_flow.seam,index,segment,row,following,segments[following])
@@ -812,7 +848,12 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
             prefix_profile=profile_counts(path,families) if composer.band else ()
             prefix_slides=sum(slide_heads(row) for row in path) if reference_slides else 0
             mirror_count=sum(bool(row and row.get('geometry',{}).get('mirror')) for row in path)
-            donor_counts=Counter(row['id'] for row in path if row is not None)
+            donor_counts=Counter(donor_id(row) for row in path if row is not None)
+            recent_pressure=()
+            if hand_flow is not None:
+                recent_pressure=tuple(
+                    hand_flow.pressure(j,segments[j],path[j]) if path[j] is not None else None
+                    for j in range(len(path)-1,max(-1,len(path)-4),-1))
             designers={row['designer'] for row in path if row and row.get('designer')}
             previous_index=next((j for j in range(len(path)-1,-1,-1) if path[j] is not None),None)
             previous=path[previous_index] if previous_index is not None else None
@@ -829,9 +870,11 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                          -F(str(segments[previous_index]['begin_beat']))-F(previous['events'][-1]['beat']))
                     if not audio_grid_supported(gap):continue
                 cost=score+local+.5*used[row['motif']]+.1*songs[row['song']]
-                occurrences=donor_counts[row['id']]
+                occurrences=donor_counts[donor_id(row)]
                 cost+=2.*occurrences*occurrences
                 cost+=row_costs[row['id']]
+                if hand_flow is not None:
+                    cost+=pressure_by_choice[row['id']].continuation_cost(recent_pressure)
                 if score_motifs:
                     cost+=configuration_reuse_cost(choice_motifs[id(row)],recent_motifs,reference_motifs)
                 elif 'where_geometry' in row:
@@ -878,8 +921,8 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                             cost+=.12*motion
                     cost+=max(0,float(previous['y'][-2]))*.6
                     if row['motif']==previous['motif']:cost+=2
-                    if previous_index is not None and targets[previous_index] is not None:
-                        cost+=.25*configuration_transition_cost(previous,row,targets[previous_index],target,composer.ys)
+                    if previous_index==index-1 and targets[previous_index] is not None:
+                        cost+=.75*configuration_transition_cost(previous,row,targets[previous_index],target,composer.ys)
                     previous_designer=previous.get('designer')
                     current_designer=row.get('designer')
                     if previous_designer and current_designer and previous_designer!=current_designer:
@@ -1563,7 +1606,7 @@ def main():
         timing=dict(source='source_chart',bpm=bpm,offset=offset,manual_bpm_ignored=bool(a.bpm))
     else:
         from mct_v4_timing import detect_timing
-        timing=detect_timing(audio,a.bpm,a.offset)
+        timing=detect_timing(audio,a.bpm,a.offset,evidence=composer.onset_evidence)
         bpm,offset=timing['bpm'],timing['offset']
         note_end=last_active_audio_seconds(audio,bpm)
         if note_end<=offset:raise ValueError('音频中没有可确认的有效采音区间；请检查音频/BPM/偏移')
@@ -1576,10 +1619,10 @@ def main():
             seg['silence']=right<=left or seg['start_seconds']>=note_end or float(audio[left:right,77].max())<.03
             if not seg['silence'] and seg['end_seconds']>note_end:seg['note_end_seconds']=note_end
         contract=dict(audio_seconds=duration)
+    from structure_analyzer_v041 import dominant_role
     for seg in segments:
-        midpoint=(seg['start_seconds']+seg['end_seconds'])/2
-        label=next((s for s in structure_segments if s['start_seconds']<=midpoint<s['end_seconds']),None)
-        if label:seg.update(semantic_label=label['label'],evidence=structure_source)
+        label=dominant_role(structure_segments,seg['start_seconds'],seg['end_seconds'])
+        if label and label!='unknown':seg.update(semantic_label=label,evidence=structure_source)
     if composer.transformer:composer.transformer.prepare(
         audio,bpm,offset,structure_segments,cells if a.mode=='fit' else None,audio_path=a.audio)
     print(json.dumps(dict(stage='timing',timing=timing),ensure_ascii=False),flush=True)

@@ -39,6 +39,46 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(phrase_repeat_cost([donor,alternative],alternative),2.)
         self.assertEqual(phrase_repeat_cost([donor,donor],donor),8.)
         self.assertEqual(phrase_repeat_cost([donor,donor],alternative),0.)
+        mirrored=dict(id='d8:1:7:1',source_id=1)
+        self.assertEqual(phrase_repeat_cost([donor,mirrored],donor),8.)
+
+    def test_candidate_pressure_distinguishes_chord_spacing_and_rolls_handedness(self):
+        from chart_geometry_v4 import transform_row
+        from hand_flow import HandFlow
+
+        def row(identifier, times, objects):
+            return dict(id=identifier, events=[dict(beat=str(t), bpm=120, objects=objects) for t in times])
+
+        flow=HandFlow()
+        segment=dict(start_seconds=0, bpm=120)
+        clustered=flow.pressure(0,segment,row('clustered',(0,.25,.5),['2','4']))
+        spaced=flow.pressure(0,segment,row('spaced',(0,1,2),['2','4']))
+        self.assertEqual(clustered.attacks,spaced.attacks)
+        self.assertEqual(len(clustered.chords),len(spaced.chords))
+        self.assertGreater(clustered.local_cost(.35),spaced.local_cost(.35))
+        right_row=row('right',(0,1,2,3,4,5),['2'])
+        left=flow.pressure(1,dict(segment,start_seconds=4),transform_row(right_row,7,True))
+        right=flow.pressure(1,dict(segment,start_seconds=4),right_row)
+        self.assertEqual(left.left,right.right)
+        self.assertEqual(left.continuation_cost(()),right.continuation_cost(()))
+        self.assertLess(left.continuation_cost((right,)),right.continuation_cost((right,)))
+
+    def test_transformer_plan_weights_partial_bars_by_elapsed_overlap(self):
+        from types import SimpleNamespace
+        from generate_mct_v4 import TransformerProfile
+        from plan_context_policy import AUDIO_PLAN_CONTEXT
+
+        profile=object.__new__(TransformerProfile)
+        profile.model=SimpleNamespace(plan_context_policy=AUDIO_PLAN_CONTEXT)
+        profile.plan=np.array([[.2]*12,[.6]*12])
+        profile.song_mean=profile.plan.mean(0)
+        profile.offset=0.
+        profile.bpm=120.
+        profile.bar_intervals=None
+        # The phrase sees 1.5 seconds of the first bar and .5 of the second.
+        self.assertAlmostEqual(profile.blend(np.zeros(16),.5,2.5,120.)[0],.3)
+        profile.bar_intervals=[(0.,1.),(1.,3.)]
+        self.assertAlmostEqual(profile.blend(np.zeros(16),.5,2.5,120.)[0],.5)
 
     def test_audio_search_distinguishes_equal_density_configurations_at_locked_beats(self):
         from types import SimpleNamespace
@@ -161,6 +201,24 @@ class CoreTests(unittest.TestCase):
         row=dict(events=[dict(beat='0',bpm=120,objects=['1h[4:3]'])])
         self.assertFalse(mapped_tail_fits(row,[6],8))
         self.assertTrue(mapped_tail_fits(row,[4],8))
+
+    def test_short_audio_tail_does_not_require_every_whole_song_family(self):
+        from types import SimpleNamespace
+        from generate_mct_v4 import Composer
+
+        row = dict(id=1, level=13.8, bpm=150, song='fixture', motif='a',
+                   stats=dict(objects=1, slides=0),
+                   events=[dict(beat='0', bpm=150, objects=['1'])])
+        lower = [0.] * 16
+        lower[2] = .1
+        composer = SimpleNamespace(
+            rows=[row], y=np.zeros((1,16)), ys=np.ones(16), risks=np.zeros(1),
+            risk_weight=0, level=13.8, chart_type='dx', transformer=None,
+            band=dict(q05=lower), strain_limits=np.array([8,20]),
+            target=lambda *args: np.zeros(16))
+        choices, _ = Composer.shortlist(composer, np.zeros((100,80)), 0, .25, 150,
+                                        audio_end=True, note_end_seconds=.25)
+        self.assertTrue(choices)
 
     def test_fit_path_occupation_includes_final_hold_and_chart_end_limit(self):
         segment=dict(begin_beat=384,
