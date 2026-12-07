@@ -52,7 +52,7 @@ def atomic(path,value):
 
 
 def audit_training_source(source, catalog_dir):
-    """Pin exact matches and separately label usable community charts.
+    """Pin content-verified official charts and label usable community charts.
 
     Local display levels are approximate. Missing SD/DX tags remain unknown;
     they are never represented as verified constants or guessed DX charts.
@@ -80,12 +80,12 @@ def audit_training_source(source, catalog_dir):
         from chart_catalog import local_identity
         _,hint=local_identity(row['title'],Path(row['chart']).parent.name)
         if hint=='conflict':continue
-        row.update(status='weak',constant=level,chart_type=hint or 'unknown',
+        row.update(catalog_status=row['status'],status='weak',constant=level,chart_type=hint or 'unknown',
                    level_source='local_display_approximation',
                    chart_type_source='explicit_local_tag' if hint else 'unknown')
         weak+=1
     report['counts']=dict(Counter(row['status'] for row in report['charts']))
-    report['label_policy']='verified-or-local-display-with-unknown-type-v1'
+    report['label_policy']='content-verified-or-local-display-with-unknown-type-v2'
     if not report['counts'].get('verified',0) and not weak:
         raise ValueError('当前训练集没有可用谱面等级标签；未开始切片和训练')
     from quality_weights_v4 import apply_source_quality

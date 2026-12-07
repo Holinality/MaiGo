@@ -73,6 +73,16 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_environment.ps1 -PrepareT
 .\启动MaiGo.cmd --web
 ```
 
+## 准备训练定数目录
+
+官谱定数要求两家目录一致，同时核对本地目标难度的谱面内容和初始时间参数。`--official-source` 应指向已确认来源的官谱导出目录，含自制谱的训练目录填在 `--source`。输出应使用新的 `output-mct-v4\catalog-*` 目录。
+
+```powershell
+.\.venv\Scripts\python.exe .\work\chart_catalog.py --source "D:\训练谱面" --official-source "D:\可信官谱" --output ".\output-mct-v4\catalog-verified"
+```
+
+缺少匹配指纹时，有有效本地等级的谱面仍可作为 Transformer 训练的弱标签。旧目录快照也可用于这一流程。重建配置库需要新版核对报告。既有检查点续训使用原任务的核对快照。
+
 ## 离线搭建与换机
 
 离线安装所需的 Python、显卡驱动和 wheel 请先在联网环境准备。用 `-Wheelhouse` 指向兼容的 wheel 目录，`-BankPackage` 指向本地配置库 ZIP。独立检查器和需要的辅助权重也应提前下载到相应的项目目录。已经在同一台机器完成配置时，可以直接复用该项目的本地资源。
