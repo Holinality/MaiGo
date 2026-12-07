@@ -14,6 +14,7 @@ import sqlite3
 import time
 
 import numpy as np
+from chart_catalog import AUDIT_SCHEMA, chart_fingerprint
 from chart_schema_v2 import discover_difficulties, field, level_value, read_text
 from chart_schema_v3 import parse_chart
 from mct_v4_core import (SCHEMA, FIELDS, SR, HOP, atomic_json, audio_context,
@@ -41,19 +42,21 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
         raise ValueError('所选旧音频缓存未完成；不会静默重新采音')
     if output.exists():
         raise FileExistsError('配置库已存在；训练直接复用，重建请选新目录')
-    output.mkdir(parents=True)
-    profiles = json.loads((cache/'official_profiles.json').read_text(encoding='utf-8'))
-    splits = {p['audio_sha256']: p['split'] for p in profiles}
     if not catalog_audit or not Path(catalog_audit).is_file():
         raise ValueError('配置库 V2 必须提供标准/DX 与真实定数核对快照')
     catalog_path=Path(catalog_audit)
     catalog=json.loads(catalog_path.read_text(encoding='utf-8'))
+    if catalog.get('schema') != AUDIT_SCHEMA:
+        raise ValueError('配置库需要含官谱指纹的核对报告，请使用 chart_catalog.py --official-source 重新核对')
     verified={(str(Path(r['chart']).resolve()).casefold(),r['difficulty']):r
-              for r in catalog.get('charts',[]) if r.get('status')=='verified'}
-    if not verified:raise ValueError('定数核对快照没有 verified 谱面')
+              for r in catalog.get('charts',[]) if r.get('status')=='verified' and r.get('chart_sha256')}
+    if not verified:raise ValueError('定数核对报告没有通过内容核对的官谱，请检查 --official-source')
+    profiles = json.loads((cache/'official_profiles.json').read_text(encoding='utf-8'))
+    splits = {p['audio_sha256']: p['split'] for p in profiles}
     paths = sorted(source.rglob('maidata.txt'))
     if limit:
         paths = paths[:limit]
+    output.mkdir(parents=True)
     db = connect(output/'phrases.sqlite')
     db.executescript('''
         CREATE TABLE phrases(id INTEGER PRIMARY KEY, song TEXT NOT NULL, split TEXT NOT NULL, chart_type TEXT NOT NULL,
@@ -89,11 +92,14 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
                     control()
                     try:
                         identity=(str(path.resolve()).casefold(),difficulty)
-                        if identity not in verified:
+                        label = verified.get(identity)
+                        if label is None:
                             raise ValueError('未通过标准/DX 与真实定数核对')
-                        chart_type=verified[identity]['chart_type']
+                        if chart_fingerprint(text, difficulty) != label['chart_sha256']:
+                            raise ValueError('谱面内容在定数核对后已改变，请重新核对')
+                        chart_type=label['chart_type']
                         cells = parse_chart(text, difficulty)
-                        level = float(verified[identity]['constant'])
+                        level = float(label['constant'])
                         designer = field(text, f'des_{difficulty}') or field(text, 'des')
                         if not 1 <= level <= 15.9:
                             raise ValueError('缺少有效定数/等级标签')
