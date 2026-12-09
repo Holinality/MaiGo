@@ -4,7 +4,11 @@
 
 ## 选择与提交
 
-首先保留原算法的初始方案：若原有质量门和 MaiMuriDX 检查通过，直接复用同一方案。拒绝时复用已经计算的 shortlist 和音频目标，将初始方案的 `reference_slides` 传回原有重选评分，在可行空间中维持原来的组成约束。
+初始方案通过配置质量、MaiMuriDX 和拟人质量检查后直接复用。拒绝时复用已经计算的 shortlist 和音频目标，将已有初始方案的 `reference_slides` 传回重选评分。首轮在衔接处走入死路时，有界搜索会重新考虑前面的乐句。一个候选无法渲染时，其余候选仍可继续判定。第一批结尾均未通过时，可在当前前缀的候选中再检查最多 32 个结尾，保留末尾休止。所有结尾共用本次检查预算。默认最多对 16 个通过物理检查的完整候选做拟人质量评审，包含初始方案。
+
+失败时可以从 `planning-harness.json` 查看 `original_rejection`（首次方案）、`local_backtracks`（回溯片段）、`render_errors`（无法渲染的原因样例）、`reserve_endings`（进入备用评审的结尾数）和 `finalist_rejected`（拟人评审结果）。最终仍由独立发布流程检查谱面和音频。
+
+普通 Audio 模式在选第一句前统计各段候选的采音数、物件数上下限，并留出后续段落能承接的数量。静音段的容量为零。后续可用范围很窄时，规划器会提前从可变化的片段补足全曲密度。末段再按全曲文档的计拍长度，以及 Slide、Hold、Touch、Break、EACH 的实际分母比较目标。Fit 和锁定 WHEN 保留输入指定的采音时刻。`composition.json` 的 `audio_count_budget` 记录各段候选独立可提供的总数范围和目标范围，实际可衔接的组合还须通过物理检查。
 
 `mct_harness/static_masks.py` 将 MaiMuriDX 的 `Overlap / TapOnSlide / SlideHeadTap` 原谓词编译为 float64 分块张量掩码，包括 Hold、连续轨道和 WiFi 三尾；阈值和几何由当前 MaiMuriDX 提供。批量传输直接复用 `tensor_pack.py`，掩码在与规划器相同的 CPU/CUDA 设备上计算，再交给原评分选择。
 
