@@ -100,6 +100,8 @@ ApplicationWindow {
         if (JSON.stringify(choices)!==JSON.stringify(gameVersionOptions)) gameVersionOptions=choices
     }
     readonly property string generationEngine: checkpointBox.currentValue || ""
+    readonly property bool generationNeedsMertDir: generationEngine==="v5-transformer" && genWeights.currentIndex>=0
+                                                   && !!genWeights.model[genWeights.currentIndex].mert_local_model_sha256
     function syncGenerationOptions() {
         const engines = (v5.generation_engines || []).filter(entry =>
             entry && (entry.kind === "v5" || entry.kind === "v5-transformer"))
@@ -109,6 +111,7 @@ ApplicationWindow {
     function generationValues() {
         const engine=generationEngine
         const values={engine:engine,mode:modeBox.currentIndex===0?"audio":"fit",audio:audioField.text,source:chartField.text,output:outputField.text,sections:sectionsField.text,difficulty:difficultyBox.currentIndex+2,level:Number(levelField.text),bpm:bpmField.text,offset:offsetField.text,chart_type:chartTypeBox.currentIndex===0?"dx":"standard",checkpoint:engine==="v5-transformer"?root.generationCheckpoint:null}
+        if (generationNeedsMertDir) values.mert_model=genMertModel.text.trim()
         if (engine==="v5" || engine==="v5-transformer") {
             values.planning_mode=["accent-first","joint","when-what-where","song-workload","locked-when"][Math.max(0,planningBox.currentIndex)]
             values.seed=seedField.text.trim() || null
@@ -550,7 +553,7 @@ ApplicationWindow {
                                 }
                                 Rectangle{Layout.fillWidth:true;implicitHeight:62;radius:16;color:"#b8f0f2ff";border.width:1;border.color:"#dce1f5";Text{anchors.fill:parent;anchors.margins:13;text:"本发布版只自带配置规划器基线。需先导入配置数据库；Audio 自动采音，Fit 保留原谱采音。导出经过独立规则检查，通过不等于人工手感已达标。";wrapMode:Text.Wrap;color:Theme.secondary;font.family:"Microsoft YaHei UI";font.pixelSize:11;verticalAlignment:Text.AlignVCenter}}
                                 RowLayout{Layout.fillWidth:true;spacing:14
-                                    GlassCard{Layout.fillWidth:true;Layout.preferredWidth:1.55;implicitHeight:root.generationEngine==="v5-transformer"?682:612
+                                    GlassCard{Layout.fillWidth:true;Layout.preferredWidth:1.55;implicitHeight:root.generationEngine==="v5-transformer"?(root.generationNeedsMertDir?734:682):612
                                         ColumnLayout{anchors.fill:parent;anchors.margins:20;spacing:10
                                             RowLayout{Layout.fillWidth:true;Text{text:"输入与生成参数";color:Theme.ink;font.family:"Microsoft YaHei UI";font.pixelSize:15;font.weight:Font.DemiBold} Item{Layout.fillWidth:true} Pill{text:"Audio / Fit"}}
                                             RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:audioField;objectName:"generationAudio";Layout.fillWidth:true;enabled:!generation.active;placeholderText:"音频文件 · MP3 / WAV / FLAC"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换音频";onClicked:root.pick("audio",audioField)}}
@@ -593,6 +596,10 @@ ApplicationWindow {
                                                 SoftCombo {id:genWeights;objectName:"generationCheckpointPicker";Layout.fillWidth:true;Layout.minimumWidth:0;model:[];textRole:"label";valueRole:"path";enabled:!generation.active
                                                     displayText:currentIndex>=0?currentText:"请选择刚训练的检查点"
                                                 }
+                                            }
+                                            RowLayout {Layout.fillWidth:true;visible:root.generationNeedsMertDir
+                                                SoftField {id:genMertModel;objectName:"generationMertModel";Layout.fillWidth:true;enabled:!generation.active;placeholderText:"该检查点训练时使用的本地 MERT 模型目录"}
+                                                FancyButton {text:"浏览";enabled:!generation.active;onClicked:root.pick("source_dir",genMertModel)}
                                             }
                                             Flow{Layout.fillWidth:true;spacing:9
                                                 FancyButton{objectName:"generationStart";text:v5.active&&root.generationEngine==="v5"?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v5.active||root.generationEngine==="v5")&&!root.legacyBusy&&audioField.text.trim().length>0&&(modeBox.currentIndex===0||chartField.text.trim().length>0)&&(root.generationEngine==="v5-transformer"?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:root.generationEngine==="v5"?!!v5.checkpoint:false);disabledReason:!audioField.text.trim().length?"请选择音频":modeBox.currentIndex===1&&!chartField.text.trim().length?"Fit 模式请选择原谱":v3.active?"请先暂停 V3 任务":v5.active&&root.generationEngine!=="v5"?"训练期间请选择配置规划器基线，或先暂停/停止训练":root.generationEngine==="v5-transformer"?"请选择支持当前组合的训练检查点":"没有可用模型";onClicked:backend.startGenerate(root.generationValues())}

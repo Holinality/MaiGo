@@ -43,6 +43,7 @@ GlassCard {
         savedSource=nextSource
         savedCache=nextCache
         if(configLoaded&&!active)return
+        mertModel.text=String(c.mert_model||"")
         epochs.text=String(c.epochs)
         batch.text=String(c.batch_size||4)
         accum.text=String(c.gradient_accumulation||8)
@@ -74,6 +75,7 @@ GlassCard {
             early_stopping_patience:numberValue(patience),warmup_fraction:numberValue(warmup),min_lr_ratio:numberValue(minlr),
             window_seconds:numberValue(windowSeconds),max_tokens:numberValue(maxTokens),weight_decay:numberValue(decay),grad_clip:numberValue(clip)}
         if(["build","train","both","save"].indexOf(action)>=0)data.audit_samples=numberValue(audit)
+        if(action==="save"||action==="transformer-both")data.mert_model=mertModel.text.trim()
         if(status.learning_profiles)data.learning_profile=learningValue()
         return data
     }
@@ -101,6 +103,10 @@ GlassCard {
         RowLayout {Layout.fillWidth:true
             SoftField {id:cache;objectName:"transformerCache";Layout.fillWidth:true;enabled:!panel.active;text:panel.defaultCache;placeholderText:"已有完整音频缓存目录"}
             FancyButton {text:"音频缓存";enabled:!panel.active;onClicked:{const path=panel.controller.pickPath("source_dir");if(path)cache.text=path}}
+        }
+        RowLayout {Layout.fillWidth:true
+            SoftField {id:mertModel;objectName:"transformerMertModel";Layout.fillWidth:true;enabled:!panel.active;placeholderText:"重切片用本地 MERT 模型目录（留空使用官方模型）"}
+            FancyButton {text:"本地 MERT";enabled:!panel.active;onClicked:{const path=panel.controller.pickPath("source_dir");if(path)mertModel.text=path}}
         }
         RowLayout {Layout.fillWidth:true;spacing:10
             ParamField {id:epochs;Layout.fillWidth:true;enabled:!panel.active;text:"15";label:"训练轮数";integerOnly:true;minimum:1;maximum:100;helpText:"完整遍历配置训练集的次数。";largeEffect:"耗时增加，可能过拟合。";smallEffect:"速度快，可能欠拟合。"}
