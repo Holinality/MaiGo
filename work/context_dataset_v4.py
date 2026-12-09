@@ -114,14 +114,23 @@ class ContextDataset(SyntaxDataset):
         from training_hand_flow import annotate_windows
         annotate_windows(self.records)
 
-    def prepare_score_training(self, feedback_root=None, feedback=None, *, score_cache=None, progress=None):
+    def prepare_hand_reach(self):
+        from training_hand_flow import annotate_reach_pairs
+        annotate_reach_pairs(self.records,check_source_gaps=True)
+        pairs=[record['hand_reach_pairs'] for record in self.records]
+        return dict(windows=sum(bool(row) for row in pairs),pairs=sum(map(len,pairs)),
+                    cross_window_pairs=sum(pair.prior_tokens>0 for row in pairs for pair in row))
+
+    def prepare_score_training(self, feedback_root=None, feedback=None, *, score_cache=None,
+                               progress=None, legacy_hand_flow=False):
         from quality_score_training import annotate_source_windows, collect_generation_feedback
         if self.split != 'train':
             return dict(windows=0, reason='validation remains unweighted')
         if feedback is None and feedback_root is not None:
             feedback = collect_generation_feedback(feedback_root)
         self.score_training = annotate_source_windows(self.records, self.cache, feedback,
-                                                      score_cache=score_cache, progress=progress)
+                                                      score_cache=score_cache, progress=progress,
+                                                      legacy_hand_flow=legacy_hand_flow)
         return self.score_training
 
     def prepare_fixed_clock(self):
@@ -188,6 +197,8 @@ class ContextDataset(SyntaxDataset):
                                    float(r.get('score_weight',1.))) if self.split=='train' else 1.)
         if 'sustain_state' in r:
             item.update(sustain_state=r['sustain_state'],sustain_length=r['sustain_length'])
+        if 'hand_reach_pairs' in r:
+            item['hand_reach_pairs']=r['hand_reach_pairs']
         from chart_geometry_v4 import GEOMETRY_POLICY,augment_item
         digest=hashlib.sha256(f"{r['audio_sha256']}:{r['difficulty']}:{r['start']}:{self.epoch}".encode()).digest()
         if self.split=='train' and self.geometry_policy==GEOMETRY_POLICY:
@@ -218,6 +229,9 @@ class ContextDataset(SyntaxDataset):
         if 'hand_flow_positions' in r:
             item['hand_flow_positions']=r['hand_flow_positions']
             item['hand_flow_boundary']=r['hand_flow_boundary'] if item['prior_phrase'] else ()
+        if 'hand_reach_pairs' in item:
+            item['hand_reach_pairs']=[pair for pair in item['hand_reach_pairs']
+                                     if pair.prior_tokens<=len(item['prior_phrase'])]
         return item
 
 
@@ -280,15 +294,39 @@ def collate(batch):
             result['target'][index,:prefix]=0
             if 'forbidden_tokens' in result:
                 result['forbidden_tokens'][index,:prefix]=False
-            if 'hand_flow_weights' in result:
-                result['hand_flow_weights'][index,:prefix]=0
         result['target_prefix']=prefixes
     if any('hand_flow_positions' in item for item in batch):
         flow_weights=torch.zeros_like(result['target'],dtype=torch.float32)
         for i,item in enumerate(batch):
             flow_weights[i,item.get('hand_flow_positions',())]=1.
             flow_weights[i,item.get('hand_flow_boundary',())]=2.
+        flow_weights.masked_fill_(result['target'].eq(0), 0.)
         result['hand_flow_weights']=flow_weights
+    if any(item.get('hand_reach_pairs') for item in batch):
+        from chart_schema_v3 import ALPHABET
+        first_key=ALPHABET.index('1')+3
+        reach_rows=[]
+        for item in batch:
+            # Use only directly supervised anchors, and leave proven invalid
+            # keys to the existing clock constraint loss.
+            prefix=item.get('target_prefix',0)
+            forbidden={tuple(mark) for mark in item.get('forbidden_tokens',())}
+            pairs=[]
+            for pair in item.get('hand_reach_pairs',()):
+                authored=first_key+pair.authored-1
+                negative=first_key+pair.alternative-1
+                if pair.position<prefix or (pair.position,negative) in forbidden:
+                    continue
+                if pair.position>=len(item['tokens']) or item['tokens'][pair.position]!=authored:
+                    raise ValueError('手顺替代位置与原谱按键不一致')
+                pairs.append((pair.position,negative,pair.extra_sectors))
+            reach_rows.append(pairs)
+        reach_count=max(map(len,reach_rows))
+        if reach_count:
+            reach=torch.zeros(len(batch),reach_count,3,dtype=torch.long)
+            for index,pairs in enumerate(reach_rows):
+                if pairs:reach[index,:len(pairs)]=torch.tensor(pairs,dtype=torch.long)
+            result['hand_reach_pairs']=reach
     result['chart_type']=torch.tensor([r['chart_type'] for r in batch],dtype=torch.long)
     weights=[r.get('quality_weight',1.) for r in batch]
     if any(weight!=1. for weight in weights):result['quality_weights']=torch.tensor(weights,dtype=torch.float32)
@@ -310,26 +348,22 @@ def collate(batch):
 
 def mert_collate(batch):
     result = collate(batch)
-    local_size = max(len(item['mert_audio']) for item in batch)
-    global_size = max(len(item['global_mert']) for item in batch)
-    bar_size = max(len(item['mert_bar_audio']) for item in batch)
-    local = torch.zeros(len(batch), local_size, 1024, dtype=torch.float32)
-    global_features = torch.zeros(len(batch), global_size, 1024, dtype=torch.float32)
-    mert_bars = torch.zeros(len(batch), bar_size, 1024, dtype=torch.float16)
-    local_lengths = torch.zeros(len(batch), dtype=torch.long)
-    global_lengths = torch.zeros(len(batch), dtype=torch.long)
-    mert_bar_lengths = torch.zeros(len(batch), dtype=torch.long)
-    for index, item in enumerate(batch):
-        values = torch.as_tensor(np.asarray(item['mert_audio'], np.float32))
-        globals_values = torch.as_tensor(np.asarray(item['global_mert'], np.float32))
-        bar_values = torch.as_tensor(np.asarray(item['mert_bar_audio'], np.float16))
-        local[index, :len(values)] = values
-        global_features[index, :len(globals_values)] = globals_values
-        mert_bars[index, :len(bar_values)] = bar_values
-        local_lengths[index] = len(values)
-        global_lengths[index] = len(globals_values)
-        mert_bar_lengths[index] = len(bar_values)
-    result.update(mert_audio=local, mert_lengths=local_lengths,
-                  global_mert=global_features, global_mert_lengths=global_lengths,
-                  mert_bar=mert_bars, mert_bar_lengths=mert_bar_lengths)
+    if any(len(item['mert_bar_audio']) != len(item['bar_audio']) for item in batch):
+        raise ValueError('MERT 小节数必须与该谱面的原生小节数一致')
+    from mert_audio import HIDDEN_SIZE
+    for source, name, length_key in (('mert_audio', 'mert_audio', 'mert_lengths'),
+                                     ('global_mert', 'global_mert', 'global_mert_lengths'),
+                                     ('mert_bar_audio', 'mert_bar', 'mert_bar_lengths')):
+        arrays = [np.asarray(item[source]) for item in batch]
+        if any(a.ndim != 2 or a.shape[1] != HIDDEN_SIZE or not len(a) for a in arrays):
+            raise ValueError(f'{source} must contain one or more {HIDDEN_SIZE}-dimensional frames')
+        lengths = [len(a) for a in arrays]
+        # The encoder converts to float32 on device. Keep cached half frames
+        # compact during collation, pinning and host-to-device transfer.
+        half = name == 'mert_bar' or all(a.dtype == np.float16 for a in arrays)
+        packed = np.zeros((len(batch), max(lengths), HIDDEN_SIZE), np.float16 if half else np.float32)
+        for i, values in enumerate(arrays):
+            packed[i, :lengths[i]] = values
+        result[name] = torch.from_numpy(packed)
+        result[length_key] = torch.tensor(lengths, dtype=torch.long)
     return result

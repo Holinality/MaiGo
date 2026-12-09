@@ -12,6 +12,7 @@ import numpy as np
 
 
 POLICY = 'maigo-score-feedback-source-weighting-v1'
+HAND_ROUTE_SCORE_POLICY = 'maigo-source-score-hand-carry-v2'
 DIMENSIONS = ('onset_alignment', 'hand_ergonomics', 'phrase_flow', 'motif_grammar')
 
 
@@ -112,7 +113,7 @@ def collect_generation_feedback(root, *, architecture=None, limit=32):
 
 class SourceScoreIndex:
     """Precompute score blocks once; query all cached windows without rescans."""
-    def __init__(self, cells, onset_times):
+    def __init__(self, cells, onset_times, *, legacy_hand_flow=False):
         from hand_flow import HandFlow
         from human_likeness import _motif_signature
         from mct_v4_core import phrase_events
@@ -129,12 +130,13 @@ class SourceScoreIndex:
             self.onset_prefix = np.r_[0, np.cumsum(distance <= .07)]
         self.blocks = []
         self.motifs = []
-        flow = HandFlow()
+        flow = HandFlow(legacy=legacy_hand_flow)
+        route_segments = []
+        route_rows = []
         for width in (8, 4):
             groups = defaultdict(list)
             for cell in active:
                 groups[int(Fraction(cell['beat']) // width) * width].append(cell)
-            previous = None
             for number, (begin, group) in enumerate(sorted(groups.items())):
                 row = dict(id=f'phrase-{begin}', begin=Fraction(begin),
                            events=phrase_events(group, begin, begin + width))
@@ -152,12 +154,13 @@ class SourceScoreIndex:
                     counts[min(3, int((Fraction(cell['beat']) - begin) // 2))] += 1
                 rough = float(abs(np.diff(counts)).mean() / (counts.mean() + .25))
                 cost = float(flow.phrase(number, segment, row)[1])
-                seam = 0. if previous is None else float(flow.seam(
-                    number - 1, previous[0], previous[1], number, segment, row))
+                route_segments.append(segment)
+                route_rows.append(row)
                 self.blocks.append((segment['start_seconds'], segment['end_seconds'],
-                                    cost, seam, rough, float(counts[0] == 0), float(counts.mean())))
-                previous = segment, row
+                                    cost, 0., rough, float(counts[0] == 0), float(counts.mean())))
         self.blocks = np.asarray(self.blocks, dtype=float).reshape(-1, 7)
+        for index, seam in flow.path_joins(route_segments, route_rows):
+            self.blocks[index, 3] = seam
         self.block_starts = self.blocks[:, 0]
         self.block_ends = self.blocks[:, 1]
         self.motif_starts = np.asarray([m[0] for m in self.motifs])
@@ -261,7 +264,8 @@ def apply_window_weights(records, feedback=None):
                                                 if name in r.get('source_scores', {})])})
 
 
-def annotate_source_windows(records, cache, feedback=None, *, score_cache=None, progress=None):
+def annotate_source_windows(records, cache, feedback=None, *, score_cache=None, progress=None,
+                            legacy_hand_flow=False):
     """Score each immutable chart once, with audio evidence shared by song."""
     from chart_schema_v2 import read_text
     from chart_schema_v3 import parse_chart
@@ -273,6 +277,7 @@ def annotate_source_windows(records, cache, feedback=None, *, score_cache=None, 
     for row in records:
         grouped[row['chart'], row['difficulty']].append(row)
     audio_onsets = {}
+    score_policy = POLICY if legacy_hand_flow else HAND_ROUTE_SCORE_POLICY
     score_cache = Path(score_cache) if score_cache is not None else None
     if score_cache is not None:
         score_cache.mkdir(parents=True, exist_ok=True)
@@ -284,7 +289,7 @@ def annotate_source_windows(records, cache, feedback=None, *, score_cache=None, 
         if any(Path(row['plan_file']).name.split('.', 1)[0] != signature for row in rows):
             raise ValueError('原谱已改变，无法核对训练评分：' + chart)
         identity = rows[0]['audio_sha256']
-        fingerprint = hashlib.sha256((POLICY + signature + identity).encode()).hexdigest()
+        fingerprint = hashlib.sha256((score_policy + signature + identity).encode()).hexdigest()
         cached = score_cache / (fingerprint + '.json') if score_cache is not None else None
         scores = {}
         if cached is not None and cached.is_file():
@@ -295,7 +300,7 @@ def annotate_source_windows(records, cache, feedback=None, *, score_cache=None, 
                     isinstance(value, dict) and set(value) <= set(DIMENSIONS)
                     and all(_score(score) is not None for score in value.values())
                     for value in candidate.values())
-                if (valid and saved.get('policy') == POLICY and
+                if (valid and saved.get('policy') == score_policy and
                         saved.get('source_sha256') == signature):
                     scores = candidate
             except (OSError, ValueError):
@@ -312,16 +317,17 @@ def annotate_source_windows(records, cache, feedback=None, *, score_cache=None, 
         if identity not in audio_onsets:
             audio = np.load(cache / rows[0]['audio_file'], mmap_mode='r', allow_pickle=False)
             audio_onsets[identity] = onset_times(onset_evidence(audio, SR / HOP), SR / HOP)
-        index = SourceScoreIndex(cells, audio_onsets[identity])
+        index = SourceScoreIndex(cells, audio_onsets[identity], legacy_hand_flow=legacy_hand_flow)
         for row, key in zip(rows, keys):
             row['source_scores'] = index.window(float(Fraction(row['start'])), float(Fraction(row['end'])))
             scores[key] = row['source_scores']
         if cached is not None:
             from mct_v4_core import atomic_json
-            atomic_json(cached, dict(policy=POLICY, source_sha256=signature, scores=scores))
+            atomic_json(cached, dict(policy=score_policy, source_sha256=signature, scores=scores))
         if progress:
             progress(number, len(grouped))
     result = apply_window_weights(records, feedback)
+    result['source_score_policy'] = score_policy
     result['charts'] = len(grouped)
     result['cache_hits'] = hits
     return result

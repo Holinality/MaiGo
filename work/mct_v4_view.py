@@ -26,6 +26,9 @@ def view(progress,evaluation):
         ('MERT 反事实',number(p.get('loss_parts',{}).get('mert_counterfactual'),digits=5)),
         ('跨曲多样性比',number(p.get('cross_song_diversity_ratio',last.get('cross_song_diversity_ratio')),digits=3)),
         ('手顺监督窗口',number(p.get('hand_flow_windows'),digits=0)),
+        ('手顺落点对照数',number((p.get('hand_reach') or {}).get('train',{}).get('pairs'),digits=0)),
+        ('验证手顺排序损失',number(p.get('validation_hand_reach_loss',
+                                    last.get('validation_hand_reach_loss')),digits=5)),
         ('风险验证准确率',number(last.get('risk_validation_accuracy')*100 if last.get('risk_validation_accuracy') is not None else None,' %',1)),
         ('设备',p.get('device','—'))]
     return dict(stage={'train':'训练','validation':'验证','cache_verify':'核验切片缓存','early_stopping':'早停','muri_labels':'无理标签检查','bank':'构建配置库','load_features':'读取训练数据'}.get(stage,stage),

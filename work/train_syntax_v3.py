@@ -54,18 +54,22 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
     began=time.time()
     from structure_analyzer_v041 import ANALYZER
     from musical_structure import MULTISCALE_AUDIO_SCHEMA
-    from mert_audio import (MODEL_ID, MODEL_REVISION, MERT_BAR_ALIGNMENT,
+    from mert_audio import (FEATURE_RATE, HIDDEN_SIZE, MODEL_ID, MODEL_REVISION, MERT_BAR_ALIGNMENT,
                             SCHEMA as MERT_SCHEMA)
-    dump(cache/'schema.json', dict(schema=SCHEMA, alphabet=ALPHABET, complete=False,
-         max_tokens=max_tokens,semantic_structure=ANALYZER if semantic_structure else None,
-         bar_audio_schema=MULTISCALE_AUDIO_SCHEMA if multiscale_audio else 'bar-mean80-v1',
-         mert_audio_schema=MERT_SCHEMA if mert_audio else None,mert_model=MODEL_ID,
-         mert_revision=MODEL_REVISION,mert_features=1024,mert_rate=75 if mert_audio else None,
-         mert_bar_alignment=MERT_BAR_ALIGNMENT if mert_audio else None))
+    mert_contract = dict(mert_audio_schema=MERT_SCHEMA if mert_audio else None,
+                         mert_model=MODEL_ID, mert_revision=MODEL_REVISION,
+                         mert_features=HIDDEN_SIZE, mert_rate=int(FEATURE_RATE) if mert_audio else None,
+                         mert_bar_alignment=MERT_BAR_ALIGNMENT if mert_audio else None)
     mert_extractor=None
     if mert_audio:
         from mert_audio import MERTExtractor
         mert_extractor=MERTExtractor(mert_device,mert_model)
+        if mert_model:
+            mert_contract['mert_local_model_sha256'] = mert_extractor.local_model_sha256
+    dump(cache/'schema.json', dict(schema=SCHEMA, alphabet=ALPHABET, complete=False,
+         max_tokens=max_tokens,semantic_structure=ANALYZER if semantic_structure else None,
+         bar_audio_schema=MULTISCALE_AUDIO_SCHEMA if multiscale_audio else 'bar-mean80-v1',
+         **mert_contract))
     for number, chart in enumerate(paths):
         if control: control()
         if progress:
@@ -213,14 +217,12 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
                  constraint_exemptions=sum(p['constraint_exemptions'] for p in profiles),
                  semantic_structure=ANALYZER if semantic_structure else None,
                  bar_audio_schema=MULTISCALE_AUDIO_SCHEMA if multiscale_audio else 'bar-mean80-v1',
-                 mert_audio_schema=MERT_SCHEMA if mert_audio else None,mert_model=MODEL_ID,
-                 mert_revision=MODEL_REVISION,mert_features=1024,mert_rate=75 if mert_audio else None,
-                 mert_bar_alignment=MERT_BAR_ALIGNMENT if mert_audio else None,
                  source=str(source),window_seconds=window_seconds,sample_rate=SR,hop_length=HOP,
                  feature='64 mel + 12 chroma + onset/rms/centroid/zcr',
                  bpm_coverage=dict(min=min((p['bpm'] if 'bpm' in p else 0 for p in profiles),default=0),
                                    max=max((p['bpm'] if 'bpm' in p else 0 for p in profiles),default=0)),
-                 splits={s:sum(r['split']==s for r in records) for s in ('train','validation','test')})
+                 splits={s:sum(r['split']==s for r in records) for s in ('train','validation','test')},
+                 **mert_contract)
     dump(cache/'schema.json',summary)
     if mert_extractor is not None:
         mert_extractor.close()

@@ -10,15 +10,16 @@ from torch.nn.utils.rnn import pad_sequence
 
 LEGACY_AUDIO='batch-padded-v1'
 LENGTH_AWARE_AUDIO='valid-length-v2'
+DUAL_LENGTH_AWARE_AUDIO='native-mert-valid-length-v3'
 
 
 def validate_audio_policy(policy):
-    if policy not in (LEGACY_AUDIO,LENGTH_AWARE_AUDIO):
+    if policy not in (LEGACY_AUDIO,LENGTH_AWARE_AUDIO,DUAL_LENGTH_AWARE_AUDIO):
         raise ValueError('未知音频有效长度策略：'+str(policy))
     return policy
 
 
-def local_features(frontend,audio,lengths):
+def local_features(frontend,audio,lengths,*,uniform_fast_path=False):
     if audio.ndim!=3 or not audio.shape[0] or not audio.shape[1]:
         raise ValueError('音频必须是非空 [batch, frames, features]')
     if lengths.shape!=(len(audio),) or lengths.dtype not in (torch.int32,torch.int64):
@@ -26,6 +27,9 @@ def local_features(frontend,audio,lengths):
     sizes=lengths.detach().cpu().tolist()
     if any(size<1 or size>audio.shape[1] for size in sizes):
         raise ValueError('音频有效长度超出输入范围')
+    if uniform_fast_path and min(sizes) == max(sizes):
+        memory = frontend(audio[:, :sizes[0]].transpose(1, 2)).transpose(1, 2)
+        return memory, torch.zeros(memory.shape[:2], dtype=torch.bool, device=memory.device)
     groups={}
     for index,size in enumerate(sizes):groups.setdefault(size,[]).append(index)
     rows=[None]*len(audio)

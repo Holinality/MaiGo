@@ -151,20 +151,13 @@ def _phrase_flow_score(cells):
 def _hand_score(cells, supplied=None):
     rows = _phrase_rows(cells)
     flow = HandFlow()
-    phrase_costs = []
-    seams = []
-    for index, row in enumerate(rows):
-        _, cost = flow.phrase(index, row['segment'], row)
-        phrase_costs.append(float(cost))
-        if index:
-            previous = rows[index - 1]
-            seams.append(float(flow.seam(
-                index - 1, previous['segment'], previous,
-                index, row['segment'], row,
-            )))
+    segments = [row['segment'] for row in rows]
+    phrase_costs = [flow.phrase(index, segment, row)[1]
+                    for index, (segment, row) in enumerate(zip(segments, rows))]
+    route = flow.report(segments, rows)
     phrase = float(np.mean(phrase_costs)) if phrase_costs else 1.35
     peak = float(np.quantile(phrase_costs, .9)) if phrase_costs else 1.35
-    seam = float(np.mean(seams)) if seams else 0.
+    seam = route['mean_join_cost']
     supplied_join = None
     if isinstance(supplied, dict) and supplied.get('mean_join_cost') is not None:
         supplied_join = float(supplied['mean_join_cost'])
@@ -179,6 +172,8 @@ def _hand_score(cells, supplied=None):
         mean_phrase_cost=round(phrase, 6),
         p90_phrase_cost=round(peak, 6),
         mean_seam_cost=round(seam, 6),
+        highest_cost_joins=route['highest_cost_joins'],
+        maximum_join_cost=route['maximum_join_cost'],
         supplied_mean_join_cost=supplied_join,
     )
 

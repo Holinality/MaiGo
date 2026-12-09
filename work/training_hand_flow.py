@@ -1,6 +1,8 @@
 """Derive geometry targets from the exact clock of cached Simai phrases."""
 from collections import defaultdict
+from dataclasses import dataclass
 from fractions import Fraction
+from functools import lru_cache
 import re
 
 _CONTROL_PREFIX = re.compile(r'^(?:\([^)]+\)|\{[^}]+\})*')
@@ -8,6 +10,164 @@ _CONTROL = re.compile(r'\(([^)]+)\)|\{([^}]+)\}')
 _NOTE_COMPONENT = re.compile(r'\[[^\]]*\]|[1-8]')
 _FOLLOW_SECONDS = Fraction(9, 20)
 _BRIDGE_ATTACKS = 4
+_REACH_SECONDS = Fraction(9, 40)
+_OUTER_TAP = re.compile(r'^[1-8][bx]*$')
+
+
+@dataclass(frozen=True)
+class ReachPair:
+    position: int
+    authored: int
+    alternative: int
+    extra_sectors: int
+    prior_tokens: int
+    free_keys: tuple[int, ...]
+    held_key: int | None
+
+
+@lru_cache(maxsize=8192)
+def _contact_kind(text, bpm):
+    if _OUTER_TAP.fullmatch(text):
+        return 'tap', int(text[0]), Fraction(0)
+    from chart_schema_v3 import parse_object
+    from mct_v4_core import object_tail
+    obj = parse_object(text, float(bpm))
+    lifetime = object_tail(obj, float(bpm)) * 60 / bpm
+    if obj['kind'] == 'hold' and lifetime:
+        return 'hold', int(text[0]), lifetime
+    return 'unknown', None, lifetime
+
+
+def _timed_contacts(text, start):
+    now = Fraction(start)
+    bpm = Fraction(120)
+    division = '4'
+    cursor = 0
+    for cell in text.split(','):
+        prefix = _CONTROL_PREFIX.match(cell).end()
+        for tempo, grid in _CONTROL.findall(cell[:prefix]):
+            if tempo:
+                bpm = Fraction(tempo)
+            else:
+                division = grid
+        body = cell[prefix:]
+        if body == 'E':
+            break
+        if body:
+            offset = cursor + prefix
+            notes = []
+            for part in body.split('/'):
+                kind, key, length = _contact_kind(part, bpm)
+                notes.append((kind, key, length, offset))
+                offset += len(part) + 1
+            yield now, notes
+        now += Fraction(division[1:]) if division.startswith('#') else Fraction(240) / bpm / Fraction(division)
+        cursor += len(cell) + 1
+
+
+def _reach_pairs(note, previous, held, number, previous_tokens):
+    _, key, _, position = note
+    _, previous_window, notes = previous
+    held_key = None
+    evidence = [(previous_window, item[3]) for item in notes]
+    if len(held) == 1:
+        _, held_key, held_window, held_position = held[0]
+        evidence.append((held_window, held_position))
+        free = tuple(item[1] for item in notes if item[0] == 'tap')
+        # A held key established earlier does not identify which of two taps
+        # before that Hold used the free hand. Use only the same active Hold
+        # and a single recent free-hand contact.
+        if (len(free) != 1 or free[0] == held_key or key == held_key
+                or any(item[0] != 'tap' and (previous_window,item[3]) != (held_window,held_position)
+                       for item in notes)):
+            return []
+    elif not held and len(notes) == 2 and all(item[0] == 'tap' for item in notes):
+        free = (notes[0][1], notes[1][1])
+        # Adjacent buttons can share a single hand. Two distinct contacts
+        # alone are insufficient to infer both hands' locations.
+        if min((free[0]-free[1])%8,(free[1]-free[0])%8) < 2:
+            return []
+    else:
+        return []
+    if any(window < number - 1 for window, _ in evidence):
+        return []
+    needed = max((previous_tokens - pos for window,pos in evidence if window < number), default=0)
+
+    def reach(target):
+        return min(min((target-other)%8,(other-target)%8) for other in free)
+
+    authored = reach(key)
+    if authored > 2:
+        return []
+    return [ReachPair(position,key,other,distance-authored,needed,free,held_key)
+            for other in range(1,9) if other not in (key,held_key)
+            for distance in [reach(other)] if distance >= 3 and distance-authored >= 2]
+
+
+def _source_gap_occupations(chart, difficulty, starts):
+    from pathlib import Path
+    from chart_schema_v2 import field, read_text
+    from chart_schema_v3 import parse_chart
+    from sustain_context_v4 import build_actions
+    text = read_text(Path(chart))
+    first = Fraction(field(text,f'first_{difficulty}') or field(text,'first') or '0')
+    later = [start for start in starts if start > first]
+    if not later:
+        return {}
+    actions = build_actions(parse_chart(text,difficulty))
+    return {start:max((release for onset,release,_,_ in actions if onset<start<release),default=start)
+            for start in later}
+
+
+def annotate_reach_pairs(records, *, check_source_gaps=False):
+    """Conservative, D8-invariant negatives on the authored attack clock.
+
+    The evidence is local and optional. Ambiguous ownership, unmatched prior
+    windows and sustained Slide/Touch intervals contribute no supervision.
+    """
+    groups = defaultdict(list)
+    for record in records:
+        groups[record['chart'],record['difficulty']].append(record)
+    for (chart,difficulty),group in groups.items():
+        ordered=sorted(group,key=lambda item:Fraction(item['start']))
+        starts=[Fraction(record['start']) for record in ordered]
+        ends=[Fraction(record['end']) for record in ordered]
+        gaps=[start for index,start in enumerate(starts) if index==0 or start!=ends[index-1]]
+        gap_occupations=_source_gap_occupations(chart,difficulty,gaps) if check_source_gaps else {}
+        previous = previous_end = uncertain_until = None
+        holds = []
+        previous_tokens = 0
+        for number,(record,start,window_end) in enumerate(zip(ordered,starts,ends)):
+            if start != previous_end:
+                # A dropped slice can contain an active action absent from
+                # the decoder's visible prefix. Do not label through its tail.
+                occupied_through=max([gap_occupations.get(start,start),
+                                      uncertain_until if uncertain_until is not None else start]
+                                     + [release for release,_,_,_ in holds])
+                uncertain_until=occupied_through if occupied_through>start else None
+                previous = None
+                holds = []
+                previous_tokens = 0
+            pairs = []
+            for now,notes in _timed_contacts(record['text'],start):
+                holds = [entry for entry in holds if entry[0] > now]
+                complex_lengths = [length for kind,_,length,_ in notes if kind == 'unknown']
+                if complex_lengths:
+                    complex_end = now + max(_REACH_SECONDS,*complex_lengths)
+                    uncertain_until = max(uncertain_until,complex_end) if uncertain_until is not None else complex_end
+                if (len(notes) == 1 and notes[0][0] == 'tap' and previous is not None
+                        and 0 < now-previous[0] <= _REACH_SECONDS
+                        and (uncertain_until is None or now >= uncertain_until)):
+                    pairs.extend(_reach_pairs(notes[0],previous,holds,number,previous_tokens))
+                # Do not use an attack that already needs more contacts than
+                # the two-hand evidence can explain, even if a Hold releases
+                # before the next attack.
+                enough_hands = len({entry[1] for entry in holds} | {note[1] for note in notes}) <= 2
+                holds.extend((now+length,key,number,pos) for kind,key,length,pos in notes if kind=='hold')
+                previous = (now,number,notes) if enough_hands and not complex_lengths else None
+            record['hand_reach_pairs'] = pairs
+            previous_end = window_end
+            previous_tokens = len(record['text'])+1  # Encoded chart characters plus EOS.
 
 
 def window_geometry(text, start, previous_attack=None):

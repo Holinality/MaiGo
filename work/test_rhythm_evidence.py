@@ -6,6 +6,7 @@ import numpy as np
 from audio_when import freeze, select_positions
 from chart_schema_v3 import parse_chart
 from mct_v4_core import HOP, SR, audio_grid_supported, render_chart
+from mct_v4_timing import detect_timing
 from rhythm_evidence import onset_evidence, onset_times
 
 
@@ -45,6 +46,34 @@ class RhythmEvidenceTests(unittest.TestCase):
         events = [dict(beat=beat, bpm=bpm, objects=['1']) for beat in parts[0]['when_beats']]
         chart = render_chart(events, bpm, offset, 5, 12)
         self.assertEqual([cell['start'] for cell in parse_chart(chart, 5) if cell['objects']], plan['event_times'])
+
+    def test_automatic_bpm_does_not_snap_away_measurable_drift(self):
+        bpm = 120.02
+        first = .07
+        period = 60 / bpm
+        times = np.arange(round(180 * SR / HOP)) * HOP / SR
+        distance = (times - first + period / 2) % period - period / 2
+        evidence = np.exp(-.5 * (distance / .013) ** 2)
+        clock = detect_timing(None, evidence=evidence)
+
+        self.assertAlmostEqual(clock['bpm'], bpm, delta=.001)
+        for beat in (0, 359):
+            actual = clock['offset'] + beat * 60 / clock['bpm']
+            self.assertAlmostEqual(actual, first + beat * period, delta=HOP / SR / 2)
+
+    def test_quantized_zero_phase_keeps_opening_attack(self):
+        bpm = 188
+        evidence = np.zeros(round(13 * SR / HOP), dtype=np.float32)
+        positions = np.rint(np.arange(0, 12.99, 60 / bpm) * SR / HOP).astype(int)
+        evidence[positions] = 1.
+        inferred = detect_timing(None, requested_bpm=bpm, evidence=evidence)
+        self.assertEqual(inferred['offset'], 0.)
+
+        # With the opening impulse removed, the equivalent phase near a full
+        # beat represents the first supported attack.
+        evidence[0] = 0.
+        delayed = detect_timing(None, requested_bpm=bpm, evidence=evidence)
+        self.assertAlmostEqual(delayed['offset'], 60 / bpm, delta=.005)
 
 
 if __name__ == '__main__':

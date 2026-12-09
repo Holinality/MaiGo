@@ -11,8 +11,8 @@ from train_syntax_v3 import build_cache
 
 
 class FakeMERT:
-    def __init__(self, *args, **kwargs):
-        pass
+    def __init__(self, device, model_path):
+        self.local_model_sha256 = ('e' * 64) if model_path else None
 
     def extract_file(self, path):
         return (np.ones((12, HIDDEN_SIZE), np.float16),
@@ -52,6 +52,15 @@ class MERTCacheTests(unittest.TestCase):
                 self.assertIn('mert_bar_audio', plan.files)
                 self.assertIn('bar_times', plan.files)
                 self.assertEqual(plan['mert_bar_audio'].shape[1], HIDDEN_SIZE)
+            self.assertNotIn('mert_local_model_sha256', schema)
+
+            with patch('train_syntax_v3.extract_audio',
+                       return_value=np.ones((2000, 80), np.float32)), \
+                 patch('mert_audio.MERTExtractor', FakeMERT):
+                local = build_cache(song, root / 'local-cache', semantic_structure=False,
+                                    multiscale_audio=True, mert_audio=True, mert_device='cpu',
+                                    mert_model=root / 'local-model')
+            self.assertEqual(local['mert_local_model_sha256'], 'e' * 64)
 
 
 if __name__ == '__main__':

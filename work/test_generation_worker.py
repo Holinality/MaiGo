@@ -21,6 +21,8 @@ class OutcomeTests(unittest.TestCase):
             launched={}
             def popen(command,**kwargs):launched['command']=command;return SimpleNamespace(pid=123)
             fake_process=SimpleNamespace(create_time=lambda:456.)
+            launch=SimpleNamespace(Popen=popen,STDOUT=dashboard.subprocess.STDOUT,
+                                   DEVNULL=dashboard.subprocess.DEVNULL)
             with patch.object(dashboard,'ROOT',root),patch.object(dashboard,'OUTPUT',root/'out'),\
                  patch.object(dashboard,'GEN_PROCESS_PATH',root/'generation.json'),\
                  patch.object(dashboard.mct_v4_dashboard,'status',side_effect=lambda:next(states)),\
@@ -28,7 +30,7 @@ class OutcomeTests(unittest.TestCase):
                  patch.object(dashboard.v3_dashboard,'status',return_value={'active':False}),\
                  patch.object(dashboard,'generation_process',return_value=None),\
                  patch.object(dashboard,'process_state',return_value=('stopped',None)),\
-                 patch.object(dashboard.subprocess,'Popen',side_effect=popen),\
+                 patch.object(dashboard,'subprocess',launch),\
                  patch.object(dashboard.psutil,'Process',return_value=fake_process):
                 result=dashboard.start_generation(dict(engine='v4',audio=str(audio),mode='audio',
                     difficulty=5,level=12,bpm='',offset='',checkpoint='latest',chart_type='standard'))

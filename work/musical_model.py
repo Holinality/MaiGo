@@ -21,7 +21,7 @@ class MusicalChartTransformer(SyntaxTransformer):
         self.plan_fusion=nn.Sequential(nn.Linear(d*2,d),nn.GELU(),nn.LayerNorm(d))
         self.plan_head=nn.Linear(d,len(PLAN_FIELDS));self.rhythm_head=nn.Linear(d,16)
 
-    def encode_context(self,audio,audio_lengths,global_audio,metadata,bar_audio,bar_lengths):
+    def encode_multiscale_memory(self,audio,audio_lengths,global_audio,metadata,bar_audio,bar_lengths):
         memory,memory_padding=self.encode_audio(audio,audio_lengths,global_audio,metadata)
         size=bar_audio.shape[1]
         mask=torch.arange(size,device=bar_audio.device)[None,:]>=bar_lengths[:,None]
@@ -35,6 +35,11 @@ class MusicalChartTransformer(SyntaxTransformer):
         broad=sections.repeat_interleave(8,dim=1)[:,:size]
         plan=self.plan_fusion(torch.cat((bars,broad),-1))
         memory=torch.cat((memory,plan),1);memory_padding=torch.cat((memory_padding,mask),1)
+        return memory,memory_padding,plan
+
+    def encode_context(self,audio,audio_lengths,global_audio,metadata,bar_audio,bar_lengths):
+        memory,memory_padding,plan=self.encode_multiscale_memory(
+            audio,audio_lengths,global_audio,metadata,bar_audio,bar_lengths)
         return memory,memory_padding,self.plan_head(plan),self.rhythm_head(plan)
 
     def forward(self,audio,audio_lengths,global_audio,metadata,previous,bar_audio,bar_lengths,previous_padding=None):

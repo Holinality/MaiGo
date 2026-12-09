@@ -91,6 +91,36 @@ def finish_validation(checkpoint, epoch, state):
     atomic(sidecar, info)
 
 
+def hand_reach_validation(path, checkpoint):
+    """Expose only measurements made on these exact epoch-end weights."""
+    import math
+    from context_objective_version import HAND_REACH_MARGIN, HAND_REACH_OBJECTIVE
+    if checkpoint.get('objective_version') != HAND_REACH_OBJECTIVE:
+        return {}
+    epoch = (checkpoint.get('pending_validation') or {}).get('epoch')
+    if epoch is None:
+        return {}
+    path = Path(path)
+    info = read(path.with_suffix('.json'))
+    if (not isinstance(info, dict) or info.get('complete') is not True or
+            info.get('file') != path.name or info.get('size') != path.stat().st_size or
+            info.get('updates') != checkpoint.get('updates') or info.get('validated_epoch') != epoch or
+            info.get('objective_version') != HAND_REACH_OBJECTIVE):
+        return {}
+    state = info.get('validation_state')
+    reach = state.get('hand_reach') if isinstance(state, dict) else None
+    if not isinstance(reach, dict):
+        return {}
+    wins, pairs, windows = (reach.get(key) for key in ('wins', 'pairs', 'windows'))
+    loss = reach.get('loss')
+    if (any(type(n) is not int for n in (wins, pairs, windows)) or not 0 <= wins <= pairs
+            or not 1 <= windows <= pairs or type(loss) not in (float, int)
+            or not math.isfinite(loss) or loss < 0):
+        return {}
+    enabled = wins * 2 > pairs and loss < math.log1p(math.exp(HAND_REACH_MARGIN))
+    return dict(wins=wins, pairs=pairs, windows=windows, loss=loss, enabled=enabled)
+
+
 def mark_best(folder, checkpoint, score, epoch, basis='validation_token_cross_entropy'):
     """Mark a retained snapshot without duplicating its model tensors."""
     from v3_worker import atomic
@@ -152,6 +182,8 @@ def save(value, folder):
                                           'early_stopping_patience','lr_total_updates',
                                           'mert_audio_schema','mert_model','mert_revision','mert_features','mert_rate',
                                           'mert_bar_alignment')}
+    if 'mert_local_model_sha256' in value:
+        info['mert_local_model_sha256'] = value['mert_local_model_sha256']
     info.update(file=target.name, complete=True, size=target.stat().st_size,
                 saved_at=time.time(), managed=True)
     if value.get('pending_validation'):

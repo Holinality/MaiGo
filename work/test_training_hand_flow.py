@@ -2,11 +2,128 @@
 from fractions import Fraction
 import unittest
 
+import numpy as np
 import torch
-from chart_schema_v3 import ALPHABET, VOCAB_SIZE
-from context_objective_version import ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION
-from context_training_loss import context_loss, hand_flow_losses
-from training_hand_flow import annotate_windows, window_geometry
+from chart_geometry_v4 import augment_item, transform_text
+from chart_schema_v3 import ALPHABET, VOCAB_SIZE, encode
+from context_objective_version import (ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
+                                       SAMPLE_QUALITY_OBJECTIVE)
+from context_training_loss import context_loss, hand_flow_losses, hand_reach_loss
+from training_hand_flow import annotate_reach_pairs, annotate_windows, window_geometry
+
+
+class ReachPairTests(unittest.TestCase):
+    def setUp(self):
+        self.records=[dict(chart='song',difficulty=5,start='0',end='1/4',text='(120){16}1h[4:2],2,E'),
+                      dict(chart='song',difficulty=5,start='1/4',end='3/8',text='(120){16}3,E')]
+        annotate_reach_pairs(self.records)
+
+    def test_only_visible_short_reaches_are_labelled_across_contiguous_windows(self):
+        pairs=self.records[1]['hand_reach_pairs']
+        self.assertEqual({pair.alternative for pair in pairs},{5,6,7})
+        self.assertTrue(all((pair.authored,pair.free_keys,pair.held_key)==(3,(2,),1) for pair in pairs))
+        self.assertTrue(all(pair.prior_tokens>0 and pair.extra_sectors>=2 for pair in pairs))
+        gap=dict(self.records[1],start='7/8',end='1')
+        annotate_reach_pairs([self.records[0],gap])
+        self.assertEqual(gap['hand_reach_pairs'],[])
+        complex_record=dict(chart='song',difficulty=5,start='0',end='1/2',
+                            text='(120){16}1h[4:2],2-6[4:1],2,3,E')
+        annotate_reach_pairs([complex_record])
+        self.assertEqual(complex_record['hand_reach_pairs'],[])
+        occupied_chord=dict(chart='song',difficulty=5,start='0',end='3/8',
+                            text='(120){16}8h[8:1],1/2,3,E')
+        annotate_reach_pairs([occupied_chord])
+        self.assertEqual(occupied_chord['hand_reach_pairs'],[])
+
+    def test_geometry_transform_preserves_the_same_pair_evidence_in_all_d8_views(self):
+        row=self.records[1]
+        item=dict(tokens=encode(row['text']),prior_phrase=encode(self.records[0]['text']),
+                  reference_phrase=[],forbidden_tokens=[],hand_reach_pairs=row['hand_reach_pairs'])
+        for rotation in range(8):
+            for mirror in (False,True):
+                with self.subTest(rotation=rotation,mirror=mirror):
+                    transformed=[dict(record,text=transform_text(record['text'],rotation,mirror))
+                                 for record in self.records]
+                    annotate_reach_pairs(transformed)
+                    augmented=augment_item(item,rotation,mirror)
+                    self.assertEqual(set(augmented['hand_reach_pairs']),set(transformed[1]['hand_reach_pairs']))
+
+    def test_collation_masks_causal_prefixes_and_keeps_ranking_gradients_local(self):
+        from context_dataset_v4 import collate
+        text='(120){16}1/3,2,6,E'
+        row=dict(chart='chord',difficulty=5,start='0',end='3/8',text=text)
+        annotate_reach_pairs([row])
+        pairs=row['hand_reach_pairs']
+        self.assertTrue(pairs)
+        target=encode(text)
+        position=pairs[0].position
+        item=dict(tokens=target,forbidden_tokens=[],audio=np.ones((8,80),np.float32),
+                  global_audio=np.ones((8,80),np.float32),metadata=[.5]*5,chart_type=1,
+                  prior_phrase=[],reference_phrase=[],section_roles=[],hand_reach_pairs=pairs)
+        batch=collate([item,dict(item,target_prefix=position+1),dict(item,tokens=[3,2],hand_reach_pairs=[])])
+        self.assertFalse(batch['hand_reach_pairs'][1:,...,2].any())
+        logits=torch.zeros(3,len(target),VOCAB_SIZE,requires_grad=True)
+        rank=hand_reach_loss(logits,batch['target'],batch['hand_reach_pairs'])
+        rank.backward()
+        self.assertGreater(rank.item(),0.)
+        self.assertLess(logits.grad[0,position,target[position]].item(),0.)
+        self.assertGreater(logits.grad[0,position,ALPHABET.index(str(pairs[0].alternative))+3].item(),0.)
+        self.assertEqual(torch.count_nonzero(logits.grad[1:]).item(),0)
+
+    def test_gap_and_first_retained_slice_respect_active_source_slides(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            chart=Path(directory)/'maidata.txt'
+            chart.write_text('&first=0\n&inote_5=(120){4}1-5[1.1##2],,{16}5/7,6,E\n',encoding='utf-8')
+            earlier=dict(chart=str(chart),difficulty=5,start='0',end='1/2',text='(120){4}1-5[1.1##2],E')
+            retained=dict(chart=str(chart),difficulty=5,start='1',end='5/4',text='(120){16}5/7,6,E')
+            annotate_reach_pairs([retained])
+            self.assertTrue(retained['hand_reach_pairs'])
+            for records in ([retained],[earlier,retained]):
+                annotate_reach_pairs(records,check_source_gaps=True)
+                self.assertEqual(retained['hand_reach_pairs'],[])
+
+    def test_adjacent_doubles_do_not_reliably_locate_both_hands(self):
+        row=dict(chart='adjacent',difficulty=5,start='0',end='1/4',text='(120){16}1/2,1,E')
+        annotate_reach_pairs([row])
+        self.assertEqual(row['hand_reach_pairs'],[])
+
+    def test_prior_dropout_removes_cross_window_pairs_in_dataset(self):
+        from unittest.mock import patch
+        from context_dataset_v4 import ContextDataset
+        from train_syntax_v3 import SyntaxDataset
+
+        row=dict(self.records[1],audio_sha256='fixture',prior_tokens=encode(self.records[0]['text']),
+                 chart_type='dx',catalog={},hand_flow_positions=[],hand_flow_boundary=[])
+        dataset=object.__new__(ContextDataset)
+        dataset.records=[row];dataset.split='train';dataset.epoch=1
+        dataset.geometry_policy='unaugmented-v1';dataset.causal_prefix_policy='off'
+        base=dict(tokens=encode(row['text']),forbidden_tokens=[])
+        with patch.object(SyntaxDataset,'__getitem__',return_value=base),patch.object(
+                dataset,'reference',return_value=None),patch('training_schedule.context_input_dropout',return_value=(False,False)):
+            self.assertTrue(dataset[0]['hand_reach_pairs'])
+        with patch.object(SyntaxDataset,'__getitem__',return_value=base),patch.object(
+                dataset,'reference',return_value=None),patch('training_schedule.context_input_dropout',return_value=(False,True)):
+            self.assertEqual(dataset[0]['hand_reach_pairs'],[])
+
+    def test_new_objective_adds_weighted_rank_and_old_sample_quality_ignores_it(self):
+        pair=self.records[1]['hand_reach_pairs'][0]
+        gt=encode(self.records[1]['text'])
+        alternatives=torch.tensor([[[pair.position,ALPHABET.index(str(pair.alternative))+3,pair.extra_sectors]]])
+        logits=torch.zeros(1,len(gt),VOCAB_SIZE)
+        plan=torch.zeros(1,1,12)
+        inputs=dict(predictions=dict(token=logits,plan=plan,rhythm=torch.zeros(1,1,16)),
+                    target=torch.tensor([gt]),plan_target=plan,rhythm_target=torch.zeros(1,1,16),
+                    plan_valid=torch.tensor([[True]]),hand_reach_pairs=alternatives)
+        old,parts=context_loss(**inputs,objective_version=SAMPLE_QUALITY_OBJECTIVE)
+        new,new_parts=context_loss(**inputs)
+        self.assertNotIn('hand_reach',parts)
+        self.assertGreater(new_parts['hand_reach'],0.)
+        self.assertAlmostEqual((new-old).item(),.12*new_parts['hand_reach'],places=5)
+        half,_=context_loss(**inputs,quality_weights=torch.tensor([.5]))
+        torch.testing.assert_close(half,.5*new)
 
 
 class GeometryFlowTests(unittest.TestCase):

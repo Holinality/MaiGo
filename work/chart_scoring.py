@@ -155,15 +155,37 @@ def _onset_alignment(cells, onset_times, tolerance_seconds):
     times = sorted(set(times))
     if not times:
         return None
+    attacks = sorted(float(Fraction(cell['start'])) for cell in cells if cell['objects'])
+    if not attacks:
+        return None
     errors = []
-    for cell in cells:
-        if not cell['objects']:
-            continue
-        when = float(Fraction(cell['start']))
+    for when in attacks:
         insertion = bisect_left(times, when)
         nearby = times[max(0, insertion - 1):insertion + 1]
         errors.append(min(abs(when - other) for other in nearby))
     matched = sum(error <= tolerance_seconds for error in errors)
+    one_to_one = {}
+    for milliseconds in (25, 50):
+        tolerance = milliseconds / 1000
+        attack = peak = paired = 0
+        # Matching the earliest compatible pair maximizes the number of pairs
+        # for sorted time series with a constant tolerance.
+        while attack < len(attacks) and peak < len(times):
+            delta = attacks[attack] - times[peak]
+            if delta < -tolerance:
+                attack += 1
+            elif delta > tolerance:
+                peak += 1
+            else:
+                paired += 1
+                attack += 1
+                peak += 1
+        one_to_one[str(milliseconds)] = {
+            'pairs': paired,
+            'precision': round(paired / len(attacks), 6),
+            'recall': round(paired / len(times), 6),
+            'f1': round(2 * paired / (len(attacks) + len(times)), 6),
+        }
     return {
         'score': round(100 * matched / len(errors), 2),
         'matched_attacks': matched,
@@ -171,6 +193,7 @@ def _onset_alignment(cells, onset_times, tolerance_seconds):
         'detected_onsets': len(times),
         'tolerance_ms': tolerance_seconds * 1000,
         'median_nearest_onset_ms': round(1000 * sorted(errors)[len(errors) // 2], 2),
+        'one_to_one_acoustic_by_tolerance_ms': one_to_one,
     }
 
 

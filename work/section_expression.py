@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
 
 
 _MIN_SECTION_SECONDS = 0.75
+_ACOUSTIC_WINDOW_SECONDS = 8.0
 _ATTACKS, _OBJECTS = 0, 1
 _SLIDES, _HOLDS, _BREAKS, _REPEATS, _MOTION = 2, 3, 8, 9, 10
-_MUSIC_LABELS = {'verse', 'chorus', 'bridge', 'inst', 'solo'}
+_MUSIC_LABELS = {'intro', 'verse', 'chorus', 'bridge', 'inst', 'solo', 'break', 'outro'}
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class _Section:
     bias: float = 0.0
     texture: float = 0.0
     sustain: float = 0.0
+    evidence: str = 'labelled'
 
     @property
     def midpoint(self) -> float:
@@ -54,6 +57,17 @@ class SectionExpression:
     def bias_for(self, start: float, end: float) -> float:
         return self._profile(start, end)[0]
 
+    def section_key(self, start: float, end: float) -> int | None:
+        """Identify a consistent local phrase group for cumulative balancing."""
+        duration = end - start
+        if duration <= 0:
+            return None
+        for index, section in enumerate(self.sections):
+            overlap = min(end, section.end) - max(start, section.start)
+            if overlap >= .65 * duration and (section.bias or section.texture or section.sustain):
+                return index
+        return None
+
     def apply(self, target: np.ndarray, start: float, end: float) -> np.ndarray:
         density, texture, sustain = self._profile(start, end)
         if not (density or texture or sustain):
@@ -77,12 +91,13 @@ class SectionExpression:
 
     def report(self) -> dict:
         return {
-            'policy': 'audio_evidence_section_expression_v2',
+            'policy': 'audio_evidence_section_expression_v3',
             'active': any(section.bias or section.texture or section.sustain for section in self.sections),
             'fixed_attacks': self.fixed_attacks,
             'sections': [
                 {'start_seconds': section.start, 'end_seconds': section.end,
                  'label': section.label, 'onset': section.onset, 'energy': section.energy,
+                 'evidence': section.evidence,
                  'accent': section.accent, 'band_tilt': section.band_tilt,
                  'bias': section.bias, 'texture': section.texture, 'sustain': section.sustain}
                 for section in self.sections
@@ -127,31 +142,110 @@ def _contrast(value: float, deadband: float) -> float:
     return float(np.copysign(magnitude, value)) if magnitude else 0.0
 
 
+def _acoustic_sections(audio, spans, rate):
+    """Use stable windows in missing roles without assigning semantic labels."""
+    for start, end, label in spans:
+        if end - start < 2:
+            continue
+        count = math.ceil((end - start) / _ACOUSTIC_WINDOW_SECONDS)
+        edges = np.linspace(start, end, count + 1).tolist()
+        for left, right in zip(edges, edges[1:]):
+            summary = _summarize(audio, left, right, rate)
+            if summary is not None:
+                yield _Section(left, right, label, *summary, evidence='acoustic_only')
+
+
+def anchor_section_repeats(audio, segments, sections, *, rate):
+    """Prefer the matching position of an acoustically supported verse/chorus reprise."""
+    anchors = {'verse': [], 'chorus': []}
+    occurrences = {}
+    for index, segment in enumerate(segments):
+        label = segment.get('semantic_label')
+        if label not in anchors or segment.get('silence'):
+            continue
+        start, end = segment['start_seconds'], segment['end_seconds']
+        width = end - start
+        intervals = [item for item in sections if item['label'] == label
+                     and min(end, item['end_seconds']) - max(start, item['start_seconds']) >= .65 * width]
+        if width <= 0 or not intervals:
+            continue
+        occurrence = intervals[0]['start_seconds']
+        span = intervals[0]['end_seconds'] - occurrence
+        phase = ((start + end) / 2 - occurrence) / span
+        occurrences[index] = label, occurrence
+        frames = audio[max(0, round(start * rate)):max(0, round(end * rate)), 64:78]
+        if len(frames) < 8:
+            continue
+        energy = float(np.median(frames[:, 13]))
+        profile = np.asarray([part.mean(axis=0) for part in np.array_split(frames, 8)])
+        chroma = profile[:, :12].ravel()
+        attacks = np.maximum(profile[:, 12], 0)
+        chroma_norm = np.linalg.norm(chroma)
+        attack_norm = np.linalg.norm(attacks)
+        if energy < .03 or chroma_norm < 1e-6:
+            continue
+        chroma = chroma / chroma_norm
+        attacks = attacks / attack_norm if attack_norm >= .02 else None
+        matches = []
+        for j, other_occurrence, other_phase, other_span, other_width, other_energy, other_chroma, other_attacks in anchors[label]:
+            gap = abs(phase - other_phase) * min(span, other_span)
+            if other_occurrence == occurrence or gap > .25 * min(width, other_width):
+                continue
+            similarity = float(chroma @ other_chroma)
+            if similarity < .96 or abs(energy - other_energy) >= .25:
+                continue
+            if (attacks is None) != (other_attacks is None):
+                continue
+            if attacks is not None and float(attacks @ other_attacks) < .80:
+                continue
+            matches.append((gap, -similarity, -j))
+        if matches:
+            segment['repeated_from'] = -min(matches)[2]
+            segment['repeat_evidence'] = 'label_phase_acoustics'
+        elif segment.get('repeated_from') in occurrences:
+            other_label, other_occurrence = occurrences[segment['repeated_from']]
+            if other_label != label or other_occurrence != occurrence:
+                segment['repeated_from'] = None
+        anchors[label].append((index, occurrence, phase, span, width, energy, chroma, attacks))
+
+
 def build_section_expression(audio: np.ndarray, sections: list[dict], *, fit: bool = False,
                              sample_rate: int = 22050, hop_length: int = 256) -> SectionExpression:
     """Compare real labels and separate transient density from arrangement color."""
     neutral = SectionExpression(fixed_attacks=fit)
-    if not sections:
-        return neutral
     audio = np.asarray(audio)
     if audio.ndim != 2 or audio.shape[1] < 78 or not len(audio):
         return neutral
     rate = sample_rate / hop_length
     duration = len(audio) / rate
-    observed = []
-    for item in sections:
+    labelled, spans, missing = [], [], []
+    cursor = 0.
+    for item in sorted(sections or (), key=lambda item: item['start_seconds']):
         label = item['label']
-        if label not in _MUSIC_LABELS:
-            continue
-        start = max(0.0, float(item['start_seconds']))
+        start = max(cursor, float(item['start_seconds']))
         end = min(duration, float(item['end_seconds']))
-        if not np.isfinite(start + end) or end - start < _MIN_SECTION_SECONDS:
+        if not np.isfinite(start + end) or end <= start:
             continue
-        summary = _summarize(audio, start, end, rate)
-        if summary is None:
-            continue
-        observed.append(_Section(start, end, label, *summary))
-    if len({section.label for section in observed}) < 2:
+        if start > cursor:
+            spans.append((cursor, start, 'unknown'))
+            missing.append((cursor, start, 'unknown'))
+        spans.append((start, end, label if label in _MUSIC_LABELS else 'unknown'))
+        if label not in _MUSIC_LABELS:
+            missing.append((start, end, 'unknown'))
+        elif end - start >= _MIN_SECTION_SECONDS:
+            summary = _summarize(audio, start, end, rate)
+            if summary is not None:
+                labelled.append(_Section(start, end, label, *summary))
+        cursor = end
+    if cursor < duration:
+        spans.append((cursor, duration, 'unknown'))
+        missing.append((cursor, duration, 'unknown'))
+    if len({section.label for section in labelled}) < 2:
+        labelled = []
+        missing = spans
+    observed = sorted([*labelled, *_acoustic_sections(audio, missing, rate)],
+                      key=lambda section: section.start)
+    if len(observed) < 2:
         return neutral
 
     # Compare sections from this song. A minimum scale prevents small
@@ -164,19 +258,23 @@ def build_section_expression(audio: np.ndarray, sections: list[dict], *, fit: bo
     energy_scale = max(0.35, float(np.ptp(energies)))
     accent_scale = max(0.14, float(np.ptp(accents)))
     tilt_scale = max(0.10, float(np.ptp(tilts)))
+    fallback_center = tuple(float(np.median(values)) for values in (onsets, energies, accents, tilts))
     result = []
     for section in observed:
-        opposite = {'verse': 'chorus', 'chorus': 'verse'}.get(section.label)
-        others = [item for item in observed if item.label == opposite]
-        if not others:
-            # A labelled instrumental or bridge supplies acoustic context
-            # for an isolated chorus. It keeps its actual label.
-            others = [item for item in observed if item.label != section.label]
-        other = min(others, key=lambda item: abs(section.midpoint - item.midpoint))
-        onset = (section.onset - other.onset) / onset_scale
-        energy = (section.energy - other.energy) / energy_scale
-        accent = (section.accent - other.accent) / accent_scale
-        tilt = (section.band_tilt - other.band_tilt) / tilt_scale
+        gain = .55
+        center = fallback_center
+        if section.evidence == 'labelled':
+            opposite = {'verse': 'chorus', 'chorus': 'verse'}.get(section.label)
+            others = [item for item in labelled if item.label == opposite]
+            if not others:
+                others = [item for item in labelled if item.label != section.label]
+            other = min(others, key=lambda item: abs(section.midpoint - item.midpoint))
+            center = other.onset, other.energy, other.accent, other.band_tilt
+            gain = 1.
+        onset = (section.onset - center[0]) / onset_scale
+        energy = (section.energy - center[1]) / energy_scale
+        accent = (section.accent - center[2]) / accent_scale
+        tilt = (section.band_tilt - center[3]) / tilt_scale
         # A loud sustain can change the arrangement without speeding up the
         # chart. Contrast in the accents or band balance can distinguish two
         # otherwise equally dense sections.
@@ -187,5 +285,6 @@ def build_section_expression(audio: np.ndarray, sections: list[dict], *, fit: bo
         sustain = _contrast(0.55 * energy - 0.24 * onset - 0.21 * accent, 0.17)
         result.append(_Section(section.start, section.end, section.label,
                                section.onset, section.energy, section.accent,
-                               section.band_tilt, bias, texture, sustain))
+                               section.band_tilt, gain * bias, gain * texture, gain * sustain,
+                               section.evidence))
     return SectionExpression(tuple(result), fixed_attacks=fit)

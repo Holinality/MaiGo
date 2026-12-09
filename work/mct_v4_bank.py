@@ -63,10 +63,14 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
           difficulty INTEGER, level REAL, bpm REAL, beats REAL, start REAL, entry_clear INTEGER,
           motif TEXT, events TEXT, x BLOB, y BLOB, designer TEXT, source_chart TEXT);
         CREATE INDEX phrase_split ON phrases(split, chart_type, level, beats);
+        CREATE TABLE offset_phrases(id INTEGER PRIMARY KEY, song TEXT NOT NULL, chart_type TEXT NOT NULL,
+          difficulty INTEGER, level REAL, bpm REAL, start REAL, motif TEXT, events TEXT, y BLOB,
+          designer TEXT, source_chart TEXT);
+        CREATE INDEX phrase_offset_selection ON offset_phrases(chart_type, difficulty, level);
         CREATE TABLE charts(song TEXT, chart_type TEXT, difficulty INTEGER, level REAL, split TEXT, metrics TEXT);
         CREATE TABLE risks(id INTEGER PRIMARY KEY, features BLOB, label REAL, kind TEXT, report TEXT);
     ''')
-    counts = Counter(); errors = []; charts = []; start_time = time.monotonic()
+    counts = Counter(offset_phrases=0); errors = []; charts = []; start_time = time.monotonic()
     from dataset_v2 import find_track
     try:
         for index, path in enumerate(paths):
@@ -115,29 +119,30 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
                         for c in cells:
                             active_until.append(end)
                             end = max([end]+[F(c['start']) + object_tail(o,c['bpm'])*60/F(str(c['bpm'])) for o in c['objects']])
-                        for length in (8, 16):
-                            for begin in range(0, int(total), length):
+                        # Offset windows augment only the retrieval pool. The
+                        # aligned training/validation rows and IDs stay intact.
+                        layouts=[(8,0),(16,0)]
+                        if split=='train':layouts.append((8,4))
+                        seen_eight_beat_motifs=set()
+                        for length, offset in layouts:
+                            prefix='offset_' if offset else ''
+                            for begin in range(offset, int(total), length):
                                 finish = min(total, F(begin+length))
                                 if finish-begin != length:
-                                    counts['partial_phrase'] += 1; continue
+                                    counts[prefix+'partial_phrase'] += 1; continue
                                 a = max(0, bisect_right(beats, F(begin))-1)
                                 b = min(len(cells), bisect_right(beats, finish-F(1,10**9)))
                                 c = cells[a]
                                 left = float(F(c['start'])+(F(begin)-F(c['beat']))*60/F(str(c['bpm'])))
                                 segment = cells[a:b]
                                 if any(abs(item['bpm']-c['bpm'])>1e-6 for item in segment):
-                                    counts['tempo_boundary_phrase'] += 1; continue
+                                    counts[prefix+'tempo_boundary_phrase'] += 1; continue
                                 right = left+length*60/c['bpm']
                                 if left < 0 or right > duration+.05:
-                                    counts['outside_audio_phrase'] += 1; continue
+                                    counts[prefix+'outside_audio_phrase'] += 1; continue
                                 events = phrase_events(cells[a:b], begin, finish)
                                 if not events:
-                                    counts['silence_phrase'] += 1; continue
-                                stats = metrics(events, length)
-                                x = audio_context(audio,left,right,duration,level,difficulty,c['bpm'],chart_type)
-                                y = np.array(stats['vector'], dtype=np.float32)
-                                if not np.isfinite(x).all() or not np.isfinite(y).all():
-                                    raise ValueError('片段音频或目标特征含 NaN/Inf')
+                                    counts[prefix+'silence_phrase'] += 1; continue
                                 # Remove absolute timing from identity, keep the
                                 # entire rhythm/geometry; not a single-note ID.
                                 motif = fingerprint([(e['beat'],e['objects']) for e in events])
@@ -145,6 +150,25 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
                                 if F(c['beat']) < begin:
                                     incoming=max([incoming]+[F(c['start'])+object_tail(o,c['bpm'])*60/F(str(c['bpm'])) for o in c['objects']])
                                 clear = float(incoming) <= left+.001
+                                if offset and not clear:
+                                    counts['offset_occupied_entry']+=1;continue
+                                if offset and motif in seen_eight_beat_motifs:
+                                    counts['offset_repeated_motif']+=1;continue
+                                y=np.asarray(metrics(events,length)['vector'],dtype=np.float32)
+                                if not np.isfinite(y).all():
+                                    raise ValueError('片段目标特征含 NaN/Inf')
+                                if length==8 and clear:
+                                    seen_eight_beat_motifs.add(motif)
+                                if offset:
+                                    db.execute('INSERT INTO offset_phrases(song,chart_type,difficulty,level,bpm,start,motif,events,y,designer,source_chart) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                               (digest,chart_type,difficulty,level,c['bpm'],left,motif,
+                                                json.dumps(events,ensure_ascii=False),y.tobytes(),
+                                                designer,str(path.resolve())))
+                                    counts['offset_phrases']+=1
+                                    continue
+                                x=audio_context(audio,left,right,duration,level,difficulty,c['bpm'],chart_type)
+                                if not np.isfinite(x).all():
+                                    raise ValueError('片段音频特征含 NaN/Inf')
                                 db.execute('INSERT INTO phrases(song,split,chart_type,difficulty,level,bpm,beats,start,entry_clear,motif,events,x,y,designer,source_chart) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                                            (digest,split,chart_type,difficulty,level,c['bpm'],length,left,int(clear),motif,
                                             json.dumps(events,ensure_ascii=False),x.tobytes(),y.tobytes(),
@@ -179,6 +203,7 @@ def build(source, cache, output, *, catalog_audit=None, limit=0, progress=lambda
         manifest = dict(schema=SCHEMA, complete=True, source=str(source.resolve()), cache=str(cache.resolve()),
                         counts=dict(counts), fields=FIELDS, audio_features=246, exclusions=len(errors),
                         bank_schema=2,catalog_audit=str(catalog_path.resolve()),catalog_sha256=hash_file(catalog_path),
+                        retrieval_window_offsets=[0,4],
                         bands_by_type=bands_by_type, limited_build=bool(limit), elapsed_seconds=time.monotonic()-start_time)
         atomic_json(output/'manifest.json', manifest)
         return manifest

@@ -9,7 +9,8 @@ import torch
 from model_v2 import ModelConfig
 from v3_worker import train, Reporter, StopJob
 from checkpoint_store import latest
-from context_objective_version import OBJECTIVE_VERSION, ROLE_OBJECTIVE_VERSION, TOUCH_ZONE_OBJECTIVE
+from context_objective_version import (ARTICULATION_DISTRIBUTION_OBJECTIVE, OBJECTIVE_VERSION,
+                                       ROLE_OBJECTIVE_VERSION, SAMPLE_QUALITY_OBJECTIVE, TOUCH_ZONE_OBJECTIVE)
 
 class TinyDataset:
     def __init__(self,cache,split,*args):self.split=split;self.records=[dict(audio_sha256='fixture-song')]
@@ -17,6 +18,8 @@ class TinyDataset:
     def sample_weights(self):return [1.]
     def prepare_hand_flow(self):
         self.hand_flow = True
+    def prepare_hand_reach(self):
+        return dict(windows=0,pairs=0,cross_window_pairs=0)
     def prepare_fixed_clock(self):
         return dict(negatives=0, skipped_charts=0)
     def prepare_score_training(self, feedback=None, **kwargs):
@@ -37,6 +40,39 @@ class TinyDataset:
 
 @unittest.skipUnless(torch.cuda.is_available(),'CUDA unavailable')
 class TrainTests(unittest.TestCase):
+    def test_single_window_training_preserves_quality_in_optimizer_gradient(self):
+        class WeightedDataset(TinyDataset):
+            weight=.5
+            def __getitem__(self,index):
+                item=super().__getitem__(index)
+                if self.split=='train':item['quality_weight']=self.weight
+                return item
+
+        norms=[]
+        clip_grad_norm=torch.nn.utils.clip_grad_norm_
+        def record_norm(*args,**kwargs):
+            norm=clip_grad_norm(*args,**kwargs)
+            norms.append(norm.item())
+            return norm
+
+        small=ModelConfig(d_model=32,nhead=4,encoder_layers=1,decoder_layers=1,dim_ff=64,dropout=0)
+        with tempfile.TemporaryDirectory(prefix='mct-context-quality-') as directory:
+            root=Path(directory)
+            audit=root/'audit.json';audit.write_text('{}',encoding='utf-8')
+            config=dict(architecture='mct-context-event-transformer-0.4.1-semantic',catalog_audit=str(audit),
+                        batch_size=1,gradient_accumulation=1,epochs=1,learning_rate=.0002,weight_decay=.01,
+                        num_workers=0,clip_grad_norm=1.,hours=0,compile=False)
+            with patch('context_dataset_v4.ContextDataset',WeightedDataset),patch(
+                    'train_syntax_v3.ModelConfig',return_value=small),patch(
+                    'torch.nn.utils.clip_grad_norm_',side_effect=record_norm):
+                for weight in (.5,2.):
+                    WeightedDataset.weight=weight
+                    output=root/str(weight);output.mkdir()
+                    train(config,root/'cache',output,Reporter(output))
+        self.assertEqual(len(norms),2)
+        self.assertGreater(norms[0],0)
+        self.assertAlmostEqual(norms[1]/norms[0],4.,places=4)
+
     def test_resume_pending_validation_without_retraining_or_losing_patience(self):
         from checkpoint_store import read, records
         class StopBeforeValidation(Reporter):
@@ -86,7 +122,7 @@ class TrainTests(unittest.TestCase):
             def update(self, **data):
                 super().update(**data)
                 if data.get('stage') == 'train' and data.get('updates') == 1:
-                    self.last['elapsed_seconds'] = 3601
+                    self.started -= 3601
 
         config = dict(architecture='mct-context-event-transformer-0.4.1-semantic',
                       batch_size=1, gradient_accumulation=1, epochs=2, learning_rate=.0002,
@@ -137,6 +173,34 @@ class TrainTests(unittest.TestCase):
                 self.assertGreater(resumed['updates'],saved['updates'])
                 self.assertEqual(resumed['objective_version'],OBJECTIVE_VERSION)
                 self.assertEqual(resumed['score_training'],saved['score_training'])
+
+                prior=root/'distribution-prior.pt'
+                torch.save({**saved,'objective_version':ARTICULATION_DISTRIBUTION_OBJECTIVE},prior)
+                prior.with_suffix('.json').write_bytes(latest(first).with_suffix('.json').read_bytes())
+                resumed_prior=root/'distribution-resume';resumed_prior.mkdir()
+                with patch('quality_score_training.collect_generation_feedback',
+                           side_effect=AssertionError('prior objective must use frozen score feedback')):
+                    train(dict(config,epochs=2,resume=str(prior),objective_version=ARTICULATION_DISTRIBUTION_OBJECTIVE),
+                          root/'cache',resumed_prior,Reporter(resumed_prior))
+                prior_saved=torch.load(latest(resumed_prior),map_location='cpu',weights_only=False)
+                self.assertEqual(prior_saved['objective_version'],ARTICULATION_DISTRIBUTION_OBJECTIVE)
+                self.assertEqual(prior_saved['score_training'],saved['score_training'])
+                prior_progress=json.loads((resumed_prior/'progress.json').read_text(encoding='utf-8'))
+                self.assertEqual(prior_progress['loss_basis'],'tokens')
+                self.assertIn('articulation_allocation',prior_progress['loss_parts'])
+
+                sample_prior=root/'sample-prior.pt'
+                torch.save({**saved,'objective_version':SAMPLE_QUALITY_OBJECTIVE},sample_prior)
+                sample_prior.with_suffix('.json').write_bytes(latest(first).with_suffix('.json').read_bytes())
+                resumed_sample=root/'sample-resume';resumed_sample.mkdir()
+                with patch('quality_score_training.collect_generation_feedback',
+                           side_effect=AssertionError('sample-quality objective must use frozen score feedback')):
+                    train(dict(config,epochs=2,resume=str(sample_prior),objective_version=SAMPLE_QUALITY_OBJECTIVE),
+                          root/'cache',resumed_sample,Reporter(resumed_sample))
+                sample_progress=json.loads((resumed_sample/'progress.json').read_text(encoding='utf-8'))
+                self.assertEqual(sample_progress['loss_basis'],'chart_windows')
+                self.assertEqual(sample_progress['objective_version'],SAMPLE_QUALITY_OBJECTIVE)
+                self.assertNotIn('hand_reach',sample_progress['loss_parts'])
 
                 old = root/'old.pt'
                 torch.save({**saved, 'objective_version': ROLE_OBJECTIVE_VERSION}, old)

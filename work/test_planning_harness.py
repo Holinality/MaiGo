@@ -14,6 +14,78 @@ CLEAN='&inote_5=(120){4}1,3,5,7,E\n'
 MULTI='&inote_5=(120){4}1/3/5,,,,E\n'
 
 
+class FinalistReviewTests(unittest.TestCase):
+    def test_one_unrenderable_path_does_not_cancel_other_candidates(self):
+        from unittest.mock import Mock
+
+        states=[(i,[dict(id=i,events=[])],None,None) for i in range(2)]
+        def render(path):
+            if path[0]['id']==0:
+                raise ValueError('unsupported phrase seam')
+            return CLEAN
+        checker=Mock()
+        checker.check_many.return_value=[dict(passed=True)]
+        checker.check.return_value=dict(passed=True)
+        harness=PlanningHarness(checker,render,lambda *args:dict(passed=True))
+        selected=harness.prune(states,lambda rows,width:rows[:width],width=2)
+        self.assertEqual(selected,[states[1]])
+        self.assertIs(harness.finish(states,[]),states[1][1])
+        self.assertEqual(harness.render_rejections,2)
+        checker.check.assert_called_once_with(CLEAN,'full')
+
+    def test_rejected_original_falls_back_to_clean_alternative_in_same_plan(self):
+        from unittest.mock import Mock,patch
+
+        original=[dict(id=1,events=[])]
+        physical_failure=[dict(id=2,events=[])]
+        alternate=[dict(id=3,events=[])]
+        targets=[None]
+        checker=Mock()
+        checker.check.side_effect=lambda text,mode:dict(passed=text!='2')
+        reviewer=Mock(side_effect=[
+            dict(human_gate=dict(passed=False,reasons=['awkward join'])),
+            dict(human_gate=dict(passed=True,reasons=[])),
+        ])
+        harness=PlanningHarness(checker,lambda path:str(path[0]['id']),
+                                lambda *args:dict(passed=True),review_finalist=reviewer)
+        composer=SimpleNamespace(shortlist=lambda *args,**kwargs:None,planning_harness=harness)
+
+        def plan(composer,*args):
+            if not hasattr(composer,'planning_harness'):
+                return original,targets
+            states=[(index,path,None,None) for index,path in
+                    enumerate((original,physical_failure,alternate))]
+            return harness.finish(states,targets),targets
+
+        with patch('generate_mct_v4.sequence_plan',side_effect=plan):
+            selected,_=constrained_plan(composer,None,[],{},1)
+
+        self.assertIs(selected,alternate)
+        self.assertEqual(harness.original_rejection['type'],'HumanLikeness')
+        self.assertEqual([c.args[0] for c in checker.check.call_args_list],['1','2','3'])
+        self.assertEqual([c.args[0] for c in reviewer.call_args_list],['1','3'])
+        self.assertTrue(harness.selected_review['human_gate']['passed'])
+
+    def test_review_budget_stops_additional_full_checks(self):
+        from unittest.mock import Mock
+
+        checker=Mock()
+        checker.check.return_value=dict(passed=True)
+        reviewer=Mock(return_value=dict(human_gate=dict(passed=False,reasons=['awkward join'])))
+        harness=PlanningHarness(checker,lambda path:str(path[0]['id']),
+                                lambda *args:dict(passed=True),review_finalist=reviewer,
+                                finalist_limit=1)
+        states=[(i,[dict(id=i,events=[])],None,None) for i in range(3)]
+
+        with self.assertRaises(PlanningExhausted):
+            harness.finish(states,[])
+
+        self.assertEqual(checker.check.call_count,1)
+        self.assertEqual(reviewer.call_count,1)
+        self.assertEqual(harness.terminal_rejected[-1]['type'],'FinalistBudgetExhausted')
+        self.assertIsNone(harness.selected_review)
+
+
 class HarnessTests(unittest.TestCase):
     def setUp(self):
         self.checker=CheckerSession(CONFIG,5,limit=64)

@@ -139,6 +139,12 @@ class ScoreTrainingTests(unittest.TestCase):
             broken['scores'][first_key]['hand_ergonomics'] = float('nan')
             first.write_text(json.dumps(broken))
             self.assertEqual(dataset.prepare_score_training(score_cache=score_cache)['cache_hits'], 3)
+            legacy = dataset.prepare_score_training(score_cache=score_cache, legacy_hand_flow=True)
+            self.assertEqual(legacy['cache_hits'], 0)
+            self.assertNotEqual(legacy['source_score_policy'], summary['source_score_policy'])
+            self.assertEqual(dataset.prepare_score_training(score_cache=score_cache,
+                                                       legacy_hand_flow=True)['cache_hits'], 4)
+            self.assertEqual(dataset.prepare_score_training(score_cache=score_cache)['cache_hits'], 4)
             item = dataset[0]
             self.assertAlmostEqual(item['quality_weight'], 2 * records[0]['score_weight'])
             batch = collate([dataset[index] for index in range(4)])

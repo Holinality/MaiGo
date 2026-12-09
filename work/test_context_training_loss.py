@@ -3,8 +3,73 @@ import torch
 from context_training_loss import (structure_objectives, configuration_objectives,
     audio_transition_loss,audio_counterfactual_loss,displaced_bar_audio,context_loss,
     cross_song_plan_diversity, articulation_distribution_loss)
-from context_objective_version import OBJECTIVE_VERSION,LEGACY_OBJECTIVE_VERSION,TOUCH_ZONE_OBJECTIVE
+from context_objective_version import (ARTICULATION_DISTRIBUTION_OBJECTIVE, OBJECTIVE_VERSION,
+                                       LEGACY_OBJECTIVE_VERSION, TOUCH_ZONE_OBJECTIVE)
 from chart_schema_v3 import VOCAB_SIZE
+from v3_worker import accumulation_window_count
+
+
+class QualityReductionTests(unittest.TestCase):
+    def setUp(self):
+        generator=torch.Generator().manual_seed(12)
+        self.logits=torch.randn(3,4,VOCAB_SIZE,generator=generator,requires_grad=True)
+        self.plan=torch.rand(3,9,12,generator=generator,requires_grad=True)
+        self.expected=torch.rand(3,9,12,generator=generator)
+        self.events=torch.tensor([[3,2,0,0],[4,5,2,0],[6,7,8,2]])
+        self.bar_lengths=[4,6,9]
+
+    def evaluate(self,start,end,weights=None,version=OBJECTIVE_VERSION):
+        lengths=self.bar_lengths[start:end]
+        width=max(lengths)
+        plan=self.plan[start:end,:width]
+        logits=self.logits[start:end]
+        rhythm=torch.zeros(end-start,width,16)
+        valid=torch.arange(width)[None,:]<torch.tensor(lengths)[:,None]
+        return context_loss(dict(token=logits,plan=plan,rhythm=rhythm),self.events[start:end],
+            self.expected[start:end,:width],rhythm,valid,quality_weights=weights,
+            objective_version=version,bar_lengths=lengths)
+
+    def test_single_window_weight_survives_and_old_snapshot_preserves_cancellation(self):
+        baseline,_=self.evaluate(0,1)
+        weighted,_=self.evaluate(0,1,torch.tensor([.5]))
+        torch.testing.assert_close(weighted,.5*baseline)
+        baseline_grad,=torch.autograd.grad(baseline,self.logits)
+        weighted_grad,=torch.autograd.grad(weighted,self.logits)
+        torch.testing.assert_close(weighted_grad,.5*baseline_grad)
+        old,_=self.evaluate(0,1,version=ARTICULATION_DISTRIBUTION_OBJECTIVE)
+        old_weighted,parts=self.evaluate(0,1,torch.tensor([.5]),ARTICULATION_DISTRIBUTION_OBJECTIVE)
+        torch.testing.assert_close(old_weighted,old)
+        self.assertIn('articulation_allocation',parts)
+
+    def test_padding_units_and_short_last_microbatch_keep_loss_and_gradients(self):
+        unweighted,parts=self.evaluate(0,3)
+        all_one,all_one_parts=self.evaluate(0,3,torch.ones(3))
+        torch.testing.assert_close(all_one,unweighted)
+        self.assertEqual(all_one_parts,parts)
+
+        weights=torch.tensor([.6,0.,1.4])
+        together,_=self.evaluate(0,3,weights)
+        first,_=self.evaluate(0,2,weights[:2])
+        last,_=self.evaluate(2,3,weights[2:])
+        first_group_count=accumulation_window_count(0,2,2,3)
+        last_group_count=accumulation_window_count(1,2,2,3)
+        split=first*(2/first_group_count)+last/last_group_count
+        torch.testing.assert_close(together,split)
+        together_grads=torch.autograd.grad(together,(self.logits,self.plan))
+        split_grads=torch.autograd.grad(split,(self.logits,self.plan))
+        for expected,actual in zip(together_grads,split_grads):
+            torch.testing.assert_close(actual,expected)
+            self.assertEqual(torch.count_nonzero(actual[1]),0)
+        self.assertEqual(accumulation_window_count(3,2,2,7),3)
+
+    def test_quality_bounds_are_validated_and_a_zero_weight_has_no_gradient(self):
+        for weight in (-.1,4.1,float('nan'),float('inf')):
+            with self.assertRaisesRegex(ValueError,'训练质量权重无效'):
+                self.evaluate(0,1,torch.tensor([weight]))
+        zero,_=self.evaluate(0,1,torch.zeros(1))
+        grad,=torch.autograd.grad(zero,self.logits)
+        self.assertEqual(zero.item(),0.)
+        self.assertEqual(torch.count_nonzero(grad),0)
 
 class StructureTests(unittest.TestCase):
     def test_chord_allocation_observes_location_and_quieter_chorus(self):

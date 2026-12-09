@@ -5,7 +5,7 @@ All candidate notes are checked; a checkpoint behind the boundary is retained
 so future slide/Touch ownership can be recomputed without replaying history.
 The publication gate remains independent and always rechecks the final bytes.
 """
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import hashlib
 import json
@@ -246,9 +246,27 @@ class CheckerPool:
 
 
 class PlanningHarness:
-    def __init__(self,checker,render,quality,frontier=None):
+    def __init__(self,checker,render,quality,frontier=None,*,review_finalist=None,finalist_limit=16):
         self.checker=checker;self.render=render;self.quality=quality
         self.frontier=frontier;self.prefix_rejected=0;self.terminal_rejected=[];self.initial_slide_budget=None;self.original_path_reused=False;self.original_rejection=None;self.verified_paths=set()
+        self.review_finalist=review_finalist
+        self.finalist_limit=finalist_limit
+        self.finalist_checks=0
+        self.finalist_rejections={}
+        self.selected_review=None
+        self.render_rejections=0
+        self.render_errors=[]
+        self.reserve_endings=0
+        self.terminal_issue_examples=[]
+
+    def _render_candidate(self,path):
+        try:
+            return self.render(path)
+        except ValueError as exc:
+            self.render_rejections+=1
+            if len(self.render_errors)<8:
+                self.render_errors.append(dict(segments=len(path),detail=str(exc)))
+            return None
 
     @staticmethod
     def path_key(path):
@@ -269,40 +287,86 @@ class PlanningHarness:
             if not chosen:break
             remaining=[s for s in remaining if id(s) not in chosen]
             rejected_before=self.prefix_rejected
-            active=[state for state in selected if any(state[1])]
-            requests=[(self.render(state[1]),'prefix' if self.frontier else 'static',
-                self.frontier(state[1])-2. if self.frontier else None) for state in active]
+            active=[]
+            requests=[]
+            for state in selected:
+                if not any(state[1]):continue
+                text=self._render_candidate(state[1])
+                if text is None:continue
+                active.append(state)
+                requests.append((text,'prefix' if self.frontier else 'static',
+                                 self.frontier(state[1])-2. if self.frontier else None))
             reports=(self.checker.check_many(requests) if hasattr(self.checker,'check_many') else [self.checker.check(*r) for r in requests])
             passed={id(s):r['passed'] for s,r in zip(active,reports)}
             for state,report in zip(active,reports):
                 if report['passed'] and report.get('dynamic_evaluated') is True:self.verified_paths.add(self.path_key(state[1]))
             for state in selected:
-                if not any(state[1]) or passed[id(state)]:
+                if not any(state[1]) or passed.get(id(state),False):
                     accepted.append(state)
                 else:self.prefix_rejected+=1
             if self.prefix_rejected==rejected_before:break
         if not accepted:raise PlanningExhausted('No compatible complete phrase remains in this beam; no chart published')
         return prune(accepted,width)
 
+    def check_finalist(self,text,path,*,reuse_verified=True):
+        if self.review_finalist is not None:
+            # Identical notes from different donors can carry different style evidence.
+            key=(text,tuple(None if row is None else row.get('id') for row in path))
+            if key in self.finalist_rejections:
+                return self.finalist_rejections[key]
+            if self.finalist_checks>=self.finalist_limit:
+                return dict(passed=False,type='FinalistBudgetExhausted')
+
+        if not (reuse_verified and self.path_key(path) in self.verified_paths):
+            report=self.checker.check(text,'full')
+            if not report['passed'] or self.review_finalist is None:
+                return report
+        if self.review_finalist is None:
+            return dict(passed=True)
+
+        self.finalist_checks+=1
+        review=self.review_finalist(text,path)
+        verdict=review['human_gate']
+        if verdict['passed']:
+            self.selected_review=review
+            return dict(passed=True)
+        rejection=dict(passed=False,type='HumanLikeness',reasons=verdict['reasons'])
+        self.finalist_rejections[key]=rejection
+        return rejection
+
     def finish(self,states,targets):
         import math
         from generate_mct_v4 import slide_heads
+        failures=Counter()
         if self.initial_slide_budget is None:self.initial_slide_budget=sum(slide_heads(r) for r in states[0][1])
         for state in states:
-            path=state[1];text=self.render(path);review=self.quality(text,path,targets)
+            path=state[1];text=self._render_candidate(path)
+            if text is None:
+                failures['无法渲染']+=1
+                continue
+            review=self.quality(text,path,targets)
             if sum(slide_heads(r) for r in path)<math.ceil(self.initial_slide_budget*.75):
+                failures['滑轨保留不足']+=1
                 self.terminal_rejected.append('RepairCompositionDrift');continue
             if not review['passed']:
+                for issue in review['issues']:
+                    failures[issue.get('detail') or issue['type']]+=1
+                    if len(self.terminal_issue_examples)<8 and issue not in self.terminal_issue_examples:
+                        self.terminal_issue_examples.append(issue)
                 self.terminal_rejected.append([i['type'] for i in review['issues']]);continue
-            if self.path_key(path) in self.verified_paths:return path
-            report=self.checker.check(text,'full')
+            report=self.check_finalist(text,path)
             if report['passed']:return path
             self.terminal_rejected.append(report)
-        raise PlanningExhausted('No terminal path passed the unchanged quality and full dynamic rules; no chart published')
+            failures[report.get('type') or 'MaiMuriDX 判定失败']+=1
+            if report.get('type')=='FinalistBudgetExhausted':break
+        detail='，'.join(f'{reason} ×{count}' for reason,count in failures.most_common(4))
+        raise PlanningExhausted('整谱候选未通过本轮检查'+('：'+detail if detail else ''))
 
     def receipt(self):
         return dict(policy='incremental-native-feasible-mask-v2',checks=self.checker.calls,cache_hits=self.checker.hits,
             checker_seconds=self.checker.seconds,check_budget=self.checker.limit,prefix_rejected=self.prefix_rejected,
+            render_rejected=self.render_rejections,render_errors=self.render_errors,
+            reserve_endings=self.reserve_endings,terminal_issue_examples=self.terminal_issue_examples,
             terminal_rejected=self.terminal_rejected,initial_slide_budget=self.initial_slide_budget,
             cpu_workers=getattr(self.checker,'prefix_workers',1)*len(getattr(self.checker,'workers',[self.checker])),
             dynamic_backend=getattr(self.checker,'dynamic_backend','cpu'),
@@ -310,6 +374,8 @@ class PlanningHarness:
             incremental_state=getattr(self.checker,'state_stats',{}),
             original_path_reused=self.original_path_reused,
             original_rejection=self.original_rejection,
+            finalist_checks=self.finalist_checks,finalist_limit=self.finalist_limit if self.review_finalist is not None else 0,
+            finalist_rejected=list(self.finalist_rejections.values()),
             local_backtracks=getattr(self,'backtracks',[]),
             static_mask_device=getattr(getattr(self.checker,'workers',[self.checker])[0],'device','cpu'),
             static_backend=getattr(getattr(getattr(self.checker,'workers',[None])[0],'mask_kernel',None),'backend',None),

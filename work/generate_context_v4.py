@@ -1,5 +1,6 @@
 """Actual trained V4 event Transformer inference; never a planner fallback."""
 import argparse
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from context_transformer_v4 import (ContextChartTransformer,ContextChartTransfor
                                     ContextChartTransformer060,MERTModelConfig)
 from train_syntax_v3 import ModelConfig
 from chart_schema_v3 import ALPHABET,encode,parse_chart
-from chart_schema_v2 import read_text,field
+from chart_schema_v2 import read_text
 from dataset_v2 import extract_audio,SR,HOP
 from generate_syntax_v3 import (apply_fit_metadata,detect_audio_timing,plan_audio_events,
     audio_skeleton,fit_candidate,conflict_starts)
@@ -28,9 +29,11 @@ class InferenceTransformer(ContextChartTransformer):
         self.reference_policy='verified-only-v1'
         from sustain_context_v4 import STATE_WIDTH
         self.sustain_state=np.zeros((1,STATE_WIDTH),np.float32);self.sustain_length=0
-        self.sustain_offset=0.;self.sustain_bpm=120.
+        self.sustain_offset=Fraction(0);self.sustain_bpm=120.
     def set_sustain_timing(self,offset,bpm):
-        self.sustain_offset=float(offset);self.sustain_bpm=float(bpm)
+        # Parsed chart boundaries can be strings like "1/8". Keep exact time
+        # when rebuilding earlier notes so equal boundaries remain equal.
+        self.sustain_offset=Fraction(str(offset));self.sustain_bpm=float(bpm)
     def set_section_roles(self,roles):
         self.section_roles=[int(v) for v in roles]
     def reset_guidance(self,cells):
@@ -65,7 +68,7 @@ class InferenceTransformer(ContextChartTransformer):
             self.last_reference={key:chosen.get(key) for key in ('chart','bpm','chart_type','level','label_status')} if chosen else None
         else:self.reference=[]
 
-    def encode_context(self,**inputs):
+    def _context_inputs(self, inputs):
         device=inputs['audio'].device
         bars=inputs['bar_audio'].shape[1]
         roles=(self.section_roles+[0]*bars)[:bars]
@@ -73,11 +76,14 @@ class InferenceTransformer(ContextChartTransformer):
         if self.learning_profile==ENHANCED_PROFILE:
             inputs.update(sustain_state=torch.as_tensor(self.sustain_state[None],device=device),
                           sustain_lengths=torch.tensor([self.sustain_length],device=device,dtype=torch.long))
-        return super().encode_context(**inputs,
+        return dict(inputs,
             chart_type=torch.tensor([self.kind],device=device,dtype=torch.long),
             prior_phrase=torch.tensor([self.prior],device=device,dtype=torch.long),
             reference_phrase=torch.tensor([self.reference],device=device,dtype=torch.long),
             section_roles=torch.tensor([roles],device=device,dtype=torch.long))
+
+    def encode_context(self, **inputs):
+        return super().encode_context(**self._context_inputs(inputs))
 
     def decode_events(self,*args,**kwargs):
         values=super().decode_events(*args,**kwargs)
@@ -120,6 +126,17 @@ class InferenceTransformer060(InferenceTransformer,ContextChartTransformer060):
         if not hasattr(self,'mert_local'):
             raise ValueError('MERT features were not configured for this song')
         return window(self.mert_local,self.mert_global,start,end)
+
+    def prepare_song_plan(self, bar_count):
+        inputs = self.mert_bar_inputs(bar_count)
+        device = inputs['mert_bar'].device
+        return self.prepare_mert_plan(
+            torch.as_tensor(self.mert_global[None], device=device),
+            torch.tensor([len(self.mert_global)], device=device, dtype=torch.long),
+            **inputs)
+
+    def predict_plan(self, mert_plan, **inputs):
+        return super().predict_plan(mert_plan, **self._context_inputs(inputs))
 
 
 def references(ck,kind,difficulty,level,source=None,*,audio_path=None):
@@ -166,10 +183,11 @@ def load_model(path,kind,difficulty,level,device,source=None,*,audio_path=None):
     if architecture not in (ContextChartTransformer.architecture,ContextChartTransformer043.architecture,
                             ContextChartTransformer060.architecture) or ck.get('alphabet')!=ALPHABET:
         raise ValueError('所选文件不是受支持的上下文 Transformer，禁止换用旧模型')
+    mert_contract={}
     if architecture==ContextChartTransformer060.architecture:
         from mert_audio import validate_schema as validate_mert_schema
         try:
-            validate_mert_schema(ck)
+            mert_contract=validate_mert_schema(ck)
         except ValueError as exc:
             raise ValueError('0.6 MERT 检查点身份不完整，不能用于生成') from exc
     from learning_profile_v4 import require_generation_training
@@ -202,6 +220,9 @@ def load_model(path,kind,difficulty,level,device,source=None,*,audio_path=None):
                     reference_windows=len(refs),
                     weak_reference_windows=sum(r.get('label_status')=='weak' for r in refs),
                     generation_quality='experimental; per-chart strict validation required')
+    provenance.update(mert_contract)
+    from checkpoint_store import hand_reach_validation
+    provenance['hand_reach_validation']=hand_reach_validation(path,ck)
     del ck
     return model.to(device).eval(),provenance
 
@@ -213,6 +234,7 @@ def main():
     p.add_argument('--chart-type',choices=['standard','dx'],required=True)
     p.add_argument('--difficulty',type=int,default=5);p.add_argument('--level',type=float,default=12.)
     p.add_argument('--bpm',type=float,default=0);p.add_argument('--offset',type=float)
+    p.add_argument('--mert-model',type=Path,help='使用本地 MERT 训练的检查点所需模型目录')
     p.add_argument('--seed',type=int,default=20260908);p.add_argument('--attempts',type=int,default=3)
     p.add_argument('--device',choices=['cpu','cuda'],default='cuda' if torch.cuda.is_available() else 'cpu')
     a=p.parse_args()
@@ -236,15 +258,12 @@ def main():
         roles=align(structure['segments'],[(offset+i*4*60/bpm,offset+(i+1)*4*60/bpm) for i in range(bar_count)])
     model,provenance=load_model(a.checkpoint,a.chart_type,a.difficulty,a.level,device,a.source,audio_path=a.audio)
     if isinstance(model,InferenceTransformer060):
-        from mert_audio import MERTExtractor, SCHEMA as MERT_SCHEMA
-        extractor=MERTExtractor(device=str(device))
-        try:
-            mert_local,mert_global=extractor.extract_file(a.audio)
-        finally:
-            extractor.close()
+        from mert_audio import extract_checkpoint_features
+        mert_local,mert_global=extract_checkpoint_features(a.audio,str(device),provenance,a.mert_model)
         model.set_mert_features(mert_local,mert_global)
-        provenance['mert_audio_schema']=MERT_SCHEMA
         provenance['mert_frames']=len(mert_local)
+    elif a.mert_model is not None:
+        p.error('--mert-model 需要 0.6 MERT 检查点')
     model.set_section_roles(roles)
     model.reference_identity=hashlib.sha256(np.ascontiguousarray(audio).tobytes()).hexdigest()
     provenance['semantic_structure']=structure['analyzer']
@@ -255,7 +274,7 @@ def main():
         events,_=plan_audio_events(model,audio,bpm,offset,a.level,a.difficulty,device)
         source=audio_skeleton(a.audio.stem,bpm,offset,a.level,a.difficulty,len(audio)*HOP/SR,set(events))
     cells=parse_chart(source,a.difficulty)
-    timing=dict(bpm=cells[0]['bpm'],offset_seconds=float(field(source,f'first_{a.difficulty}') or field(source,'first') or 0))
+    timing=dict(bpm=cells[0]['bpm'],offset_seconds=float(Fraction(cells[0]['start'])))
     last=None
     fit_transform={}
     def generate(attempt,feedback):

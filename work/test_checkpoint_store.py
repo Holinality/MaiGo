@@ -8,6 +8,25 @@ import checkpoint_store as store
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_decoder_ranking_requires_matching_validated_checkpoint_and_positive_evidence(self):
+        from context_objective_version import HAND_REACH_OBJECTIVE
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'epoch.pt'
+            path.write_bytes(b'fixture')
+            ck=dict(updates=12,objective_version=HAND_REACH_OBJECTIVE,pending_validation=dict(epoch=4))
+            base=dict(file=path.name,complete=True,size=7,updates=12,validated_epoch=4,
+                      objective_version=HAND_REACH_OBJECTIVE)
+            def measured(wins=33,loss=.81,**overrides):
+                state=dict(hand_reach=dict(wins=wins,pairs=60,windows=6,loss=loss))
+                path.with_suffix('.json').write_text(json.dumps(dict(base,validation_state=state,**overrides)))
+                return store.hand_reach_validation(path,ck)
+            self.assertEqual(store.hand_reach_validation(path,ck),{})
+            self.assertTrue(measured()['enabled'])
+            self.assertFalse(measured(wins=30)['enabled'])
+            self.assertFalse(measured(loss=.9)['enabled'])
+            self.assertEqual(measured(validated_epoch=3),{})
+            self.assertEqual(measured(loss=float('nan')),{})
+
     def test_legacy_resume_cannot_see_future_scores(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)

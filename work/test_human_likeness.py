@@ -11,6 +11,15 @@ def chart(events):
 
 
 class HumanLikenessTests(unittest.TestCase):
+    def test_standalone_scoring_locates_an_occupied_hand_after_a_quiet_phrase(self):
+        # One hand is still holding button 1 when two new keys arrive on beat 16.
+        events = ['1h[1:5]'] + [''] * 7 + ['4'] + [''] * 7
+        blocked = analyze(chart(events + ['2/6']), 5)['dimensions']['hand_ergonomics']
+        free = analyze(chart(['1'] + events[1:] + ['2/6']), 5)['dimensions']['hand_ergonomics']
+        self.assertGreater(blocked['maximum_join_cost'], free['maximum_join_cost'])
+        worst = blocked['highest_cost_joins'][0]
+        self.assertEqual((worst['segment_index'], worst['start_seconds']), (2, 8.0))
+
     def test_style_coherence_prefers_one_charter_and_close_tempo(self):
         cells = None
         text = chart(['1', '2', '3', '4', '5', '6', '7', '8'])

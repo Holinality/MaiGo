@@ -208,6 +208,7 @@ def restore_slide_budget(states, choices, segments, composer, required, slide_co
     total = sum(map(slide_count,path))
     if total >= required:
         return None
+    hand_flow=getattr(composer,'hand_flow',None)
     alternatives = {}
     for index,items in choices.items():
         current = slide_count(path[index])
@@ -235,10 +236,13 @@ def restore_slide_budget(states, choices, segments, composer, required, slide_co
                 text = render_chart(events,bpm,start,composer.difficulty,composer.level,'Locked WHEN',
                                     end_beat=end_beat,preferred_tail_grid=True)
                 requests.append((text,'prefix',start+end_beat*60/bpm-2))
-            match=next(((delta,row) for (delta,_,row),report in zip(batch,checker.check_many(requests))
-                        if report['passed']),None)
-            if match:
-                delta,row=match
+            passed=[(delta,row) for (delta,_,row),report in zip(batch,checker.check_many(requests))
+                    if report['passed']]
+            if passed:
+                delta,row=passed[0]
+                peers=[candidate for gain,candidate in passed if gain==delta]
+                if hand_flow is not None and len(peers)>1:
+                    row=min(peers,key=lambda candidate:hand_flow.replacement_cost(segments,path,index,candidate))
                 path[index]=row
                 total+=delta
                 break

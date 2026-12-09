@@ -9,6 +9,9 @@ from __future__ import annotations
 from pathlib import Path
 import hashlib
 import math
+import tempfile
+import time
+import zipfile
 
 import numpy as np
 
@@ -34,6 +37,72 @@ class MERTLayerReady(Exception):
     pass
 
 
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _local_model_sha256(folder):
+    if not folder.is_dir():
+        raise ValueError(f'MERT local model directory does not exist: {folder}')
+    digest = hashlib.sha256(b'maigo-mert-local-model-v1\0')
+    files = 0
+    for path in sorted(folder.rglob('*'), key=lambda path: path.as_posix()):
+        relative = path.relative_to(folder)
+        if any(part.startswith('.') or part == '__pycache__' for part in relative.parts):
+            continue
+        if path.is_file():
+            digest.update(relative.as_posix().encode('utf-8') + b'\0')
+            digest.update(bytes.fromhex(_file_sha256(path)))
+            files += 1
+    if not files:
+        raise ValueError(f'MERT local model directory is empty: {folder}')
+    return digest.hexdigest()
+
+
+def _load_cached_features(path):
+    try:
+        with path.open('rb') as stream, np.load(stream, allow_pickle=False) as value:
+            local, global_features = value['local'], value['global_features']
+    except (FileNotFoundError, KeyError, TypeError, ValueError, EOFError, zipfile.BadZipFile):
+        return None
+    if (local.ndim != 2 or not len(local) or local.shape[1] != HIDDEN_SIZE
+            or global_features.shape != (GLOBAL_FRAMES, HIDDEN_SIZE)
+            or local.dtype != np.float16 or global_features.dtype != np.float16
+            or not np.isfinite(local).all() or not np.isfinite(global_features).all()):
+        return None
+    return local, global_features
+
+
+def _publish_features(path, local, global_features):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                dir=path.parent, prefix=path.name + '.', suffix='.tmp', delete=False) as stream:
+            temporary = Path(stream.name)
+            np.savez(stream, local=local, global_features=global_features)
+        for attempt in range(7):
+            # Prefer a complete result from another process that already won.
+            cached = _load_cached_features(path)
+            if cached is not None:
+                return cached
+            try:
+                temporary.replace(path)
+                return local, global_features
+            except PermissionError:
+                # Windows may temporarily deny replacement while a reader has
+                # the destination open. Never remove another writer's file.
+                if attempt == 6:
+                    raise
+                time.sleep(min(.025 * 2 ** attempt, .2))
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def validate_schema(schema):
     """Reject partial or stale MERT cache contracts before training resumes."""
     expected = {
@@ -49,6 +118,12 @@ def validate_schema(schema):
     wrong = [name for name, value in expected.items() if schema.get(name) != value]
     if wrong:
         raise ValueError('MERT cache contract mismatch: ' + ', '.join(wrong))
+    if 'mert_local_model_sha256' in schema:
+        digest = schema['mert_local_model_sha256']
+        if (not isinstance(digest, str) or len(digest) != 64
+                or any(char not in '0123456789abcdef' for char in digest)):
+            raise ValueError('MERT cache contract mismatch: mert_local_model_sha256')
+        expected['mert_local_model_sha256'] = digest
     return expected
 
 
@@ -134,6 +209,7 @@ class MERTExtractor:
         self.torch = torch
         self.device = _resolve_device(torch, str(device))
         self.model_path = Path(model_path).resolve() if model_path else None
+        self.local_model_sha256 = _local_model_sha256(self.model_path) if self.model_path else None
         self.model = None
         self.processor = None
 
@@ -276,29 +352,22 @@ class MERTExtractor:
 
     def extract_file(self, path):
         path = Path(path).resolve()
-        audio_digest = hashlib.sha256()
-        with path.open('rb') as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b''):
-                audio_digest.update(block)
-        # A content hash alone would silently reuse features after changing
-        # the pinned layer, revision, sampling rate, or pooling contract.
-        identity = hashlib.sha256(
-            '\0'.join((SCHEMA, MODEL_ID, MODEL_REVISION,
-                       audio_digest.hexdigest())).encode('utf-8')
-        ).hexdigest()
+        audio_digest = _file_sha256(path)
+        if self.local_model_sha256 is None:
+            # Keep the original key for official pinned model features.
+            source = SCHEMA, MODEL_ID, MODEL_REVISION, audio_digest
+        else:
+            source = SCHEMA, 'local-model-v1', self.local_model_sha256, audio_digest
+        identity = hashlib.sha256('\0'.join(source).encode('utf-8')).hexdigest()
         FEATURE_CACHE.mkdir(parents=True, exist_ok=True)
         cache = FEATURE_CACHE / (identity + '.npz')
-        if cache.is_file():
-            with np.load(cache, allow_pickle=False) as value:
-                return value['local'], value['global_features']
+        cached = _load_cached_features(cache)
+        if cached is not None:
+            return cached
         import librosa
         signal, rate = librosa.load(str(path), sr=SAMPLE_RATE, mono=True)
         local, global_features = self.extract_signal(signal, rate)
-        temporary = cache.with_name(cache.name + '.tmp')
-        with temporary.open('wb') as stream:
-            np.savez(stream, local=local, global_features=global_features)
-        temporary.replace(cache)
-        return local, global_features
+        return _publish_features(cache, local, global_features)
 
     def close(self):
         self.model = None
@@ -307,3 +376,20 @@ class MERTExtractor:
         gc.collect()
         if self.device == 'cuda' and self.torch.cuda.is_available():
             self.torch.cuda.empty_cache()
+
+
+def extract_checkpoint_features(audio_path, device, checkpoint, model_path=None):
+    """Extract with the encoder that produced the checkpoint's training cache."""
+    expected = validate_schema(checkpoint).get('mert_local_model_sha256')
+    if expected is not None and not model_path:
+        raise ValueError('此检查点使用本地 MERT，请指定训练时使用的模型目录（--mert-model）')
+    if expected is None and model_path:
+        raise ValueError('此检查点使用官方固定版本的 MERT，请留空本地模型目录')
+    path = Path(model_path).expanduser() if model_path else None
+    extractor = MERTExtractor(device=device, model_path=path)
+    if path is not None and extractor.local_model_sha256 != expected:
+        raise ValueError('本地 MERT 模型目录的内容摘要与检查点不一致')
+    try:
+        return extractor.extract_file(audio_path)
+    finally:
+        extractor.close()

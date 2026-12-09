@@ -72,6 +72,15 @@ class ChartScoringTests(unittest.TestCase):
         short_reference = score_chart(chart('1,2,3,4'), 5, references={'short': text})
         self.assertIsNone(short_reference['configuration']['references']['short']['timed']['overlap_score'])
 
+    def test_one_acoustic_peak_cannot_match_multiple_attacks_in_diagnostic(self):
+        text = chart('1,2,3', prefix='(240){32}')
+        result = score_chart(text, 5, onset_times=[.03125])
+        alignment = result['dimensions']['onset_alignment']
+        self.assertEqual(alignment['score'], 100)
+        for tolerance in ('25', '50'):
+            report = alignment['one_to_one_acoustic_by_tolerance_ms'][tolerance]
+            self.assertEqual(report, dict(pairs=1, precision=.333333, recall=1., f1=.5))
+
 
 if __name__ == '__main__':
     unittest.main()

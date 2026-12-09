@@ -266,6 +266,132 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(result),4)
         self.assertIn(7,{row['id'] for _,row in result})
 
+    def test_shortlist_reaches_gestures_outside_donor_dominated_nearest_prefix(self):
+        from chart_geometry_v4 import transform_text
+        from generate_mct_v4 import Composer
+        from mct_v4_core import fingerprint
+        from when_what_where import geometry_key
+
+        def phrase(identifier,song,objects,rotation=0):
+            events=[dict(beat=str(beat),bpm=120,objects=[transform_text(note,rotation)])
+                    for beat,note in enumerate(objects)]
+            stats=metrics(events,8)
+            return dict(id=identifier,song=song,motif=fingerprint([(e['beat'],e['objects']) for e in events]),
+                        bpm=120,level=12.,beats=8,events=events,stats=stats,y=np.asarray(stats['vector']))
+
+        duplicates=[phrase(i,'repeated-source','1234',i%8) for i in range(140)]
+        alternatives=[phrase(140+i,f'other-source-{i}',notes) for i,notes in enumerate(
+            ('1357','1113','1843','1372','1717','1463'))]
+        composer=object.__new__(Composer)
+        composer.ys=np.ones(16);composer.risk_weight=0.
+        composer.level=12.;composer.band=None;composer.transformer=None
+        composer.strain_limits=np.full(2,np.inf)
+        composer.planning_mode='locked-when';composer.planning_seed=99
+        composer.target=lambda *args: duplicates[0]['y']
+        clock=('0','1/2','2','7/2')
+        # Enough duplicates to crowd the 256-row preselection for locked WHEN.
+        composer.rows=duplicates+[dict(row,id=500+i) for i,row in enumerate(duplicates)]+alternatives
+        composer.y=np.stack([row['y'] for row in composer.rows]);composer.risks=np.zeros(len(composer.rows))
+        choices,_=composer.shortlist(np.zeros((400,80)),0,4,120,locked_beats=clock)
+        self.assertTrue(all(tuple(e['beat'] for e in row['events'])==clock for _,row in choices))
+        original_rows=[row for _,row in choices if 'source_id' not in row]
+        self.assertEqual(len({row['song'] for row in original_rows}),7)
+        self.assertEqual(len({geometry_key(row['events']) for row in original_rows}),7)
+        banned=next(row['id'] for _,row in choices if row.get('source_id') is not None)
+        remaining,_=composer.shortlist(np.zeros((400,80)),0,4,120,locked_beats=clock,banned={banned})
+        self.assertNotIn(banned,{row['id'] for _,row in remaining})
+
+    def test_bank_adds_novel_four_beat_offset_windows_for_retrieval(self):
+        from contextlib import closing
+        import sqlite3
+        from chart_catalog import AUDIT_SCHEMA, chart_fingerprint
+        from mct_v4_bank import build, hash_file
+
+        head='&first=0\n&wholebpm=120\n&lv_5=12\n&des_5=fixture\n&inote_5=(120){4}'
+        notes='1,2,3h[4:3],4,2,5,6,7,8,4,1,4,7,1,8,3,2,7,6,2,6,2,5,8,'
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);source=root/'source';cache=root/'cache';cache.mkdir()
+            (cache/'schema.json').write_text('{"complete":true}',encoding='utf-8')
+            verified=[];profiles=[];digests={}
+            for split in ('train','validation'):
+                directory=source/split;directory.mkdir(parents=True)
+                audio=directory/'track.wav';audio.write_bytes(split.encode('ascii'))
+                chart=directory/'maidata.txt';text=head+notes+'E\n';chart.write_text(text,encoding='utf-8')
+                digest=digests[split]=hash_file(audio)
+                np.save(cache/(digest+'.npy'),np.ones((1500,80),np.float32))
+                verified.append(dict(chart=str(chart),difficulty=5,status='verified',chart_type='dx',constant=12,
+                                     chart_sha256=chart_fingerprint(text,5)))
+                profiles.append(dict(audio_sha256=digest,split=split))
+            (cache/'official_profiles.json').write_text(json.dumps(profiles),encoding='utf-8')
+            audit=root/'audit.json';audit.write_text(json.dumps(dict(schema=AUDIT_SCHEMA,charts=verified)),encoding='utf-8')
+            bank=root/'bank'
+            report=build(source,cache,bank,catalog_audit=audit)
+            with closing(sqlite3.connect(bank/'phrases.sqlite')) as conn:
+                aligned=conn.execute('SELECT split,start,motif FROM phrases WHERE beats=8 ORDER BY split,start').fetchall()
+                added=conn.execute('SELECT song,start,motif,events,source_chart FROM offset_phrases').fetchall()
+            self.assertEqual([(split,start) for split,start,_ in aligned],
+                             [(split,start) for split in ('train','validation') for start in (0.,4.,8.)])
+            self.assertEqual(report['counts']['offset_occupied_entry'],1)
+            self.assertEqual(report['counts']['offset_phrases'],1)
+            [(donor,start,motif,events,source_chart)]=added
+            self.assertEqual((donor,start),(digests['train'],6.))
+            self.assertNotIn(motif,{row[2] for row in aligned})
+            self.assertEqual([e['objects'][0] for e in json.loads(events)],notes.split(',')[12:20])
+            self.assertEqual(Path(source_chart),source/'train'/'maidata.txt')
+
+    def test_old_untyped_bank_preserves_whole_phrase_only_fallback(self):
+        from contextlib import closing
+        from types import SimpleNamespace
+        import sqlite3
+        from high_phrase_bank import HighPhraseBank
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with closing(sqlite3.connect(root/'phrases.sqlite')) as db:
+                db.execute('CREATE TABLE phrases(id INTEGER PRIMARY KEY, events TEXT)')
+                db.commit()
+            composer=SimpleNamespace(level=12.,difficulty=5,chart_type='dx',bank=root)
+            self.assertEqual(HighPhraseBank(composer).alternatives(composer,None,0,120,[0,1,2]),[])
+
+    def test_ordinary_fit_recombines_verified_blocks_for_nine_exact_attacks(self):
+        from contextlib import closing
+        import sqlite3
+        from types import SimpleNamespace
+        from generate_mct_v4 import high_choices
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with closing(sqlite3.connect(root/'phrases.sqlite')) as conn:
+                conn.execute('''CREATE TABLE phrases(id INTEGER PRIMARY KEY,song TEXT,chart_type TEXT,
+                    split TEXT,difficulty INTEGER,level REAL,bpm REAL,beats REAL,entry_clear INTEGER,
+                    start REAL,events TEXT,source_chart TEXT)''')
+                # No whole phrase has the nine required attack groups. The two
+                # simultaneous objects in the middle group travel together.
+                block=[dict(beat=str(i),bpm=120,objects=objects)
+                       for i,objects in enumerate((['1'],['3','A4'],['7']))]
+                for song,kind,split,difficulty,level in (
+                    ('eligible','dx','train',5,12.),('holdout','dx','validation',5,12.),
+                    ('other-slot','dx','train',4,12.),('other-format','standard','train',5,12.),
+                    ('other-level','dx','train',5,13.),
+                ):
+                    conn.execute('INSERT INTO phrases VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)',
+                                 (song,kind,split,difficulty,level,120,8,1,0,json.dumps(block),song+'/maidata.txt'))
+                conn.commit()
+            composer=SimpleNamespace(bank=root,level=12.1,chart_type='dx',difficulty=5,
+                                     planning_seed=42,strain_limits=np.array([12.,100.]),ys=np.ones(16))
+            beats=tuple(F(i,3) for i in range(9));target=np.zeros(16)
+            candidates=high_choices(composer,target,0.,120,beats,tail_limit=8)
+            self.assertTrue(candidates)
+            for _,row in candidates:
+                self.assertEqual(tuple(F(event['beat']) for event in row['events']),beats)
+                donors=row['donor_blocks']
+                self.assertEqual(sum(source['count'] for source in donors),9)
+                self.assertEqual({source['song'] for source in donors},{'eligible'})
+                self.assertEqual([len(event['objects']) for event in row['events']],[1,2,1]*3)
+            self.assertFalse(high_choices(composer,target,0.,120,beats,tail_limit=2))
+            composer.strain_limits=np.zeros(2)
+            self.assertFalse(high_choices(composer,target,0.,120,beats,tail_limit=8))
+
     def test_profile_floor_uses_same_one_object_slack_as_quality(self):
         from types import SimpleNamespace
         row=dict(stats=dict(objects=100,attacks=80,slides=4,holds=0,touches=0,each=0),events=[])

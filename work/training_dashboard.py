@@ -622,10 +622,18 @@ def start_generation(options: dict) -> dict:
             (offset is not None and (not math.isfinite(offset) or abs(offset) > 3600)):
         raise ValueError("难度、定数、BPM 或乐曲偏移超出允许范围")
     checkpoint_key = str(options.get("checkpoint", ""))
+    mert_model_raw = str(options.get('mert_model') or '').strip()
+    mert_model = None
     if engine==TRANSFORMER_ENGINE:
         choices=v4_state.get('generation_checkpoints',[])
         selected=next((item for item in choices if item['path']==checkpoint_key),None)
         if selected is None:raise ValueError(f'请明确选择 {CORE_VERSION} Transformer 检查点；不会换用规划器或旧模型')
+        if selected.get('mert_local_model_sha256'):
+            if not mert_model_raw:raise ValueError('请选择此检查点训练时使用的本地 MERT 模型目录')
+            mert_model=Path(mert_model_raw).expanduser().resolve()
+            if not mert_model.is_dir():raise ValueError('本地 MERT 模型目录不存在')
+        elif mert_model_raw:
+            raise ValueError('此检查点使用官方 MERT，请留空本地模型目录')
         checkpoint=Path(selected['path'])
         planner_checkpoint=v4_state.get('checkpoint')
         if not planner_checkpoint or not Path(planner_checkpoint).is_file():
@@ -635,6 +643,7 @@ def start_generation(options: dict) -> dict:
             if not supports(checkpoint,planner_checkpoint,mode,options.get('chart_type','dx'),int(options.get('difficulty',5))):
                 raise ValueError('该预认证检查点不包含所选 Audio/Fit、标准/DX、难度槽组合')
     if engine==BASELINE_ENGINE:
+        if mert_model_raw:raise ValueError('配置规划器基线不使用 MERT，请留空本地模型目录')
         latest=v4_state.get('checkpoint')
         checkpoint=Path(latest) if latest else None
         if checkpoint is None:raise ValueError(f'尚无完整 {CORE_VERSION} 配置规划器：请构建配置库并训练')
@@ -681,6 +690,7 @@ def start_generation(options: dict) -> dict:
     if sections_path is not None:
         command.extend(['--sections',str(sections_path)])
     if engine==TRANSFORMER_ENGINE:command.extend(['--transformer-checkpoint',str(checkpoint)])
+    if mert_model is not None:command.extend(['--mert-model',str(mert_model)])
     if is_v4 and seed is not None:
         command.extend(['--seed',str(seed)])
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)

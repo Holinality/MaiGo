@@ -5,6 +5,7 @@ A/B are key-centred, D/E are offset half a key (MaiMuriDX core.Pad).
 """
 import hashlib
 import re
+from dataclasses import replace
 import numpy as np
 from chart_schema_v3 import ALPHABET
 
@@ -51,6 +52,12 @@ def augment_item(item,rotation,mirror):
         if result['tokens'][pos]==mapped:raise ValueError('D8 constraint contradicts label')
         marks.append([pos,mapped])
     result['forbidden_tokens']=marks
+    if 'hand_reach_pairs' in item:
+        result['hand_reach_pairs']=[replace(pair,authored=map_key(pair.authored,rotation,mirror),
+            alternative=map_key(pair.alternative,rotation,mirror),
+            free_keys=tuple(map_key(key,rotation,mirror) for key in pair.free_keys),
+            held_key=map_key(pair.held_key,rotation,mirror) if pair.held_key is not None else None)
+            for pair in item['hand_reach_pairs']]
     if 'sustain_state' in item:
         state=np.asarray(item['sustain_state']).copy()
         for first in (3,11):

@@ -43,6 +43,8 @@ def configuration_reuse_cost(motifs, recent, reference):
             elif copies == 1 and motif != echo:
                 cost += .18
             if echo is not None and motif != echo:
-                cost += .30
+                # Keep a recognizable gesture when music reprises it with
+                # syncopation or a different attack subdivision.
+                cost += .12 if motif[1] == echo[1] else .30
         history = (history + [motif])[-3:]
     return cost

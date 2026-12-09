@@ -31,6 +31,94 @@ class ExportChainRegressions(unittest.TestCase):
             write_track_mp3(track,copy)
             self.assertEqual(copy.read_bytes(),track.read_bytes())
 
+    def test_mp3_export_checks_partial_tail_frame_by_sequential_decode(self):
+        import numpy as np
+        import soundfile as sf
+        from track_audio import write_track_mp3
+
+        rate=22050;frames=531711
+        time=np.arange(frames)/rate
+        signal=.018*np.sin(2*np.pi*908*time)
+        pulse_time=np.arange(2400)/rate
+        for step in range(96):
+            slot=step%8;dense=(step//8+42)%3
+            if not ((slot==3 and dense==2) or (slot%2==0 and (dense or slot!=6))):
+                continue
+            start=round((.125+.25*step)*rate)
+            amplitude=.32 if 32<=step<64 else .22
+            tone=np.sin(2*np.pi*(2154+38*(step%7))*pulse_time)
+            signal[start:start+len(tone)]+=amplitude*np.exp(-32*pulse_time)*tone
+        pcm=np.clip(signal*32767,-32767,32767).astype(np.int16)
+        pcm[-1]=10
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'partial.wav';target=Path(tmp)/'track.mp3'
+            sf.write(source,pcm,rate,subtype='PCM_16')
+            write_track_mp3(source,target)
+            decoded,decoded_rate=sf.read(target)
+            self.assertEqual((len(decoded),decoded_rate),(frames,rate))
+
+    def test_mp3_timing_check_rejects_a_real_shift_with_unchanged_length(self):
+        import numpy as np
+        import soundfile as sf
+        from track_audio import _verify_timing
+
+        rate=22050;frames=rate+137
+        audio=np.random.default_rng(16).normal(0,.05,(frames,1)).astype(np.float32)
+        delayed=np.pad(audio[:-16],((16,0),(0,0)))
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/'shifted.mp3'
+            sf.write(target,delayed,rate,format='MP3',subtype='MPEG_LAYER_III')
+            with self.assertRaisesRegex(ValueError,'MP3 转码改变了音频时间轴'):
+                _verify_timing(audio,rate,target)
+
+    def test_mp3_export_recovers_when_default_encoding_fails_timing_check(self):
+        import numpy as np
+        import soundfile as sf
+        from track_audio import write_track_mp3
+
+        # This pulse train at this exact length reproduces an unreadable
+        # frame in the default libsndfile 1.2.2 MP3 encoder output.
+        rate=22050;frames=275074
+        time=np.arange(frames)/rate
+        signal=.012*np.sin(2*np.pi*338*time)
+        pulse_time=np.arange(1800)/rate
+        for phrase in range(3):
+            for slot in (0,1,2,8,12,16,20,24,28):
+                step=phrase*32+slot
+                start=round((.125+step*.125)*rate)
+                pulse=.36*np.exp(-35*pulse_time)*np.sin(2*np.pi*(280+step%7*44)*pulse_time)
+                signal[start:start+len(pulse)]+=pulse
+        pcm=np.clip(signal*32767,-32767,32767).astype(np.int16)
+        pcm[-1]=2
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'source.wav';target=Path(tmp)/'track.mp3'
+            sf.write(source,pcm,rate,subtype='PCM_16')
+            original=source.read_bytes()
+            write_track_mp3(source,target)
+            decoded,decoded_rate=sf.read(target)
+            self.assertEqual((len(decoded),decoded_rate),(frames,rate))
+            self.assertEqual(source.read_bytes(),original)
+
+    def test_failed_alternate_mp3_encoding_does_not_publish(self):
+        from unittest.mock import patch
+        import numpy as np
+        import soundfile as sf
+        from track_audio import write_track_mp3
+
+        rate=22050
+        audio=np.random.default_rng(44).normal(0,.05,(rate,1)).astype(np.float32)
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'source.wav';target=Path(tmp)/'track.mp3'
+            sf.write(source,audio,rate)
+            with patch('track_audio._verify_timing',side_effect=ValueError('strict check failed')) as verify,patch(
+                    'track_audio.sf.write',wraps=sf.write) as encode:
+                with self.assertRaisesRegex(ValueError,'strict check failed'):
+                    write_track_mp3(source,target)
+                self.assertEqual(verify.call_count,2)
+                self.assertEqual(encode.call_count,2)
+                self.assertEqual(encode.call_args.kwargs['bitrate_mode'],'CONSTANT')
+            self.assertFalse(target.exists())
+
     def test_majdata_break_inside_total_duration_chain(self):
         for source,canonical in [
             ('4bqq4bpp4b[8:11]','4bqq4pp4b[8:11]'),

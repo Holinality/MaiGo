@@ -395,6 +395,11 @@ def action(name,data):
             path=Path(value).resolve()
             if not path.is_dir():raise ValueError('目录不存在：'+key)
             config[key]=str(path)
+        elif key=='mert_model' and name in ('save','transformer-both'):
+            directory=str(value or '').strip()
+            path=Path(directory).expanduser().resolve() if directory else None
+            if path is not None and not path.is_dir():raise ValueError('本地 MERT 模型目录不存在')
+            config[key]=str(path) if path is not None else ''
         elif key=='learning_profile':
             from learning_profile_v4 import validate_profile
             config[key]=validate_profile(value)

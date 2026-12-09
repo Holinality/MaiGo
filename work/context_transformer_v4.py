@@ -46,10 +46,11 @@ class ContextChartTransformer(MusicalChartTransformer):
         self.context_norm = nn.LayerNorm(d)
 
     def encode_audio(self,audio,audio_lengths,global_audio,metadata):
-        from audio_padding_v4 import LEGACY_AUDIO,local_features
+        from audio_padding_v4 import DUAL_LENGTH_AWARE_AUDIO,LEGACY_AUDIO,local_features
         if self.audio_padding_policy==LEGACY_AUDIO:
             return super().encode_audio(audio,audio_lengths,global_audio,metadata)
-        memory,padding=local_features(self.audio_frontend,audio,audio_lengths)
+        memory,padding=local_features(self.audio_frontend,audio,audio_lengths,
+                                     uniform_fast_path=self.audio_padding_policy==DUAL_LENGTH_AWARE_AUDIO)
         memory=self.audio_encoder(self.audio_pos(memory),src_key_padding_mask=padding)
         meta_token=self.metadata(metadata).unsqueeze(1)
         global_memory=self.global_encoder(self.audio_pos(self.global_proj(global_audio)))
@@ -72,7 +73,7 @@ class ContextChartTransformer(MusicalChartTransformer):
             raise ValueError('chart_type must be 0=standard, 1=DX or 2=unknown for weak-label training')
         if section_roles.dtype != torch.long or section_roles.shape!=bar_audio.shape[:2] or torch.any((section_roles<0)|(section_roles>=11)):
             raise ValueError('section_roles must be one semantic role per musical bar')
-        memory, padding, plan, rhythm = super().encode_context(
+        memory, padding, _ = self.encode_multiscale_memory(
             audio, audio_lengths, global_audio, metadata, bar_audio, bar_lengths)
         # Type conditions audio/planning context and is also an explicit key.
         # Unknown community charts have no SD/DX supervision. Use a neutral
@@ -213,6 +214,64 @@ class ContextChartTransformer060(ContextChartTransformer043):
     def _lengths(lengths, stride=1):
         return (lengths + stride - 1) // stride
 
+    def _encode_song_mert(self, global_mert, global_mert_lengths, mert_bar, mert_bar_lengths):
+        from audio_padding_v4 import DUAL_LENGTH_AWARE_AUDIO
+        global_mert = global_mert.float()
+        global_positions = torch.arange(
+            global_mert.size(1), device=global_mert.device).unsqueeze(0)
+        global_lengths = global_mert_lengths.long().clamp(max=global_mert.size(1))
+        global_padding = global_positions >= global_lengths[:, None]
+        if self.audio_padding_policy == DUAL_LENGTH_AWARE_AUDIO:
+            global_mert = global_mert.masked_fill(global_padding[:, :, None], 0.)
+        global_values = self.mert_global_project(global_mert)
+        global_values = self.mert_global_encoder(
+            self.audio_pos(global_values), src_key_padding_mask=global_padding)
+        summary = global_values.masked_fill(
+            global_padding[:, :, None], 0).sum(1) / global_lengths[:, None].clamp_min(1)
+        if mert_bar is None or mert_bar_lengths is None:
+            raise ValueError('0.6 MERT model requires chart-bar-aligned MERT features')
+        if mert_bar.ndim != 3 or mert_bar.shape[2] != self.config.mert_features:
+            raise ValueError('Chart-bar MERT tensor shape mismatch')
+        mert_bar_lengths = mert_bar_lengths.long().clamp(max=mert_bar.size(1))
+        bar_positions = torch.arange(
+            mert_bar.size(1), device=mert_bar.device).unsqueeze(0)
+        bar_padding = bar_positions >= mert_bar_lengths[:, None]
+        if self.audio_padding_policy == DUAL_LENGTH_AWARE_AUDIO:
+            mert_bar = mert_bar.masked_fill(bar_padding[:, :, None], 0.)
+        aligned_bars = self.mert_bar_project(mert_bar.float())
+        aligned_bars = self.mert_bar_encoder(
+            self.audio_pos(aligned_bars), src_key_padding_mask=bar_padding)
+        return global_values, global_padding, summary, aligned_bars, bar_padding
+
+    def _mert_plan_terms(self, summary, aligned_bars):
+        phase = torch.arange(aligned_bars.size(1), device=aligned_bars.device) % 8
+        return (self.mert_plan_probe(aligned_bars), self.phrase_plan_embedding(phase)[None],
+                self.mert_plan_bias(summary)[:, None, :])
+
+    def _apply_mert_plan(self, plan, terms):
+        bar_term, phase_term, song_term = terms
+        if bar_term.shape[:2] != plan.shape[:2]:
+            raise ValueError('Chart-bar MERT features must align one-to-one with plan bars')
+        gate = torch.tanh(self.mert_local_plan_gate).to(plan.dtype)
+        return plan + gate * bar_term.to(plan.dtype) + phase_term.to(plan.dtype) + song_term.to(plan.dtype)
+
+    def prepare_mert_plan(self, global_mert, global_mert_lengths, mert_bar, mert_bar_lengths):
+        """Compute the plan's MERT terms once for the song and its current bar clock."""
+        _, _, summary, aligned_bars, _ = self._encode_song_mert(
+            global_mert, global_mert_lengths, mert_bar, mert_bar_lengths)
+        return self._mert_plan_terms(summary, aligned_bars)
+
+    def predict_mert_probe(self, global_mert, global_mert_lengths, mert_bar, mert_bar_lengths):
+        """Score a shifted bar sequence using only the two streams that feed this probe."""
+        _, _, summary, aligned_bars, _ = self._encode_song_mert(
+            global_mert, global_mert_lengths, mert_bar, mert_bar_lengths)
+        return self.mert_plan_probe(aligned_bars) + self.mert_plan_bias(summary)[:, None, :]
+
+    def predict_plan(self, mert_plan, **inputs):
+        """Read a local plan window without building its MERT event memory."""
+        _, _, plan, _ = super().encode_context(**inputs)
+        return self._apply_mert_plan(plan, mert_plan)
+
     def encode_context(self, audio, audio_lengths, global_audio, metadata, bar_audio,
                        bar_lengths, chart_type, prior_phrase, reference_phrase, section_roles,
                        mert_audio=None, mert_lengths=None, global_mert=None,
@@ -227,57 +286,39 @@ class ContextChartTransformer060(ContextChartTransformer043):
         mert_audio = mert_audio.float()
         if mert_audio.ndim != 3 or mert_audio.shape[2] != self.config.mert_features:
             raise ValueError('Local MERT tensor shape mismatch')
-        projected = self.mert_frontend(mert_audio.transpose(1, 2)).transpose(1, 2)
-        local_lengths = self._lengths(mert_lengths.long(), 2).clamp(max=projected.size(1))
-        positions = torch.arange(projected.size(1), device=projected.device).unsqueeze(0)
-        local_padding = positions >= local_lengths[:, None]
+        from audio_padding_v4 import DUAL_LENGTH_AWARE_AUDIO, local_features
+        if self.audio_padding_policy == DUAL_LENGTH_AWARE_AUDIO:
+            projected, local_padding = local_features(
+                self.mert_frontend, mert_audio, mert_lengths, uniform_fast_path=True)
+        else:
+            projected = self.mert_frontend(mert_audio.transpose(1, 2)).transpose(1, 2)
+            local_lengths = self._lengths(mert_lengths.long(), 2).clamp(max=projected.size(1))
+            positions = torch.arange(projected.size(1), device=projected.device).unsqueeze(0)
+            local_padding = positions >= local_lengths[:, None]
         local = self.mert_encoder(
             self.audio_pos(projected), src_key_padding_mask=local_padding)
         if global_mert is None:
             global_mert = mert_audio
             global_mert_lengths = mert_lengths
-        global_mert = global_mert.float()
-        global_values = self.mert_global_project(global_mert)
-        global_positions = torch.arange(
-            global_values.size(1), device=global_values.device).unsqueeze(0)
-        global_lengths = global_mert_lengths.long().clamp(max=global_values.size(1))
-        global_padding = global_positions >= global_lengths[:, None]
-        global_values = self.mert_global_encoder(
-            self.audio_pos(global_values), src_key_padding_mask=global_padding)
-        summary = global_values.masked_fill(
-            global_padding[:, :, None], 0).sum(1) / global_lengths[:, None].clamp_min(1)
-        if mert_bar is None or mert_bar_lengths is None:
-            raise ValueError('0.6 MERT model requires chart-bar-aligned MERT features')
-        if mert_bar.ndim != 3 or mert_bar.shape[2] != self.config.mert_features:
-            raise ValueError('Chart-bar MERT tensor shape mismatch')
-        if mert_bar.shape[1] != plan.shape[1]:
-            raise ValueError('Chart-bar MERT features must align one-to-one with plan bars')
-        mert_bar_lengths = mert_bar_lengths.long().clamp(max=mert_bar.size(1))
-        bar_positions = torch.arange(
-            mert_bar.size(1), device=mert_bar.device).unsqueeze(0)
-        bar_padding = bar_positions >= mert_bar_lengths[:, None]
-        aligned_bars = self.mert_bar_project(mert_bar.float())
-        aligned_bars = self.mert_bar_encoder(
-            self.audio_pos(aligned_bars), src_key_padding_mask=bar_padding)
-        mert_plan_local = self.mert_plan_probe(aligned_bars)
+        global_values, global_padding, summary, aligned_bars, bar_padding = self._encode_song_mert(
+            global_mert, global_mert_lengths, mert_bar, mert_bar_lengths)
+        plan_terms = self._mert_plan_terms(summary, aligned_bars)
+        plan = self._apply_mert_plan(plan, plan_terms)
         mert_rhythm_local = self.mert_rhythm_probe(aligned_bars)
         local_gate = torch.tanh(self.mert_local_plan_gate).to(plan.dtype)
-        plan = plan + local_gate * mert_plan_local.to(plan.dtype)
         rhythm = rhythm + local_gate * mert_rhythm_local.to(rhythm.dtype)
-        global_plan_bias = self.mert_plan_bias(summary).to(plan.dtype)[:, None, :]
         global_rhythm_bias = self.mert_rhythm_bias(summary).to(rhythm.dtype)[:, None, :]
         phrase_phase = torch.arange(
             plan.size(1), device=plan.device, dtype=torch.long) % 8
-        plan = plan + self.phrase_plan_embedding(phrase_phase).to(plan.dtype)[None]
         rhythm = rhythm + self.phrase_rhythm_embedding(phrase_phase).to(rhythm.dtype)[None]
-        plan = plan + global_plan_bias
         rhythm = rhythm + global_rhythm_bias
         memory = torch.cat((memory, local, global_values, aligned_bars), dim=1)
         padding = torch.cat(
             (padding, local_padding, global_padding, bar_padding), dim=1)
         if return_mert_probe:
+            mert_plan_local, _, global_plan_bias = plan_terms
             return (memory, padding, plan, rhythm,
-                    mert_plan_local + global_plan_bias,
+                    mert_plan_local + global_plan_bias.to(plan.dtype),
                     mert_rhythm_local + global_rhythm_bias)
         return memory, padding, plan, rhythm
 

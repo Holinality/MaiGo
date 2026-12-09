@@ -71,3 +71,19 @@ class AudioWhenTests(unittest.TestCase):
             [dict(begin_beat=0,bpm=150)],SimpleNamespace(difficulty=5,level=13.8),1,slide_heads,
             SimpleNamespace(check_many=check_many),Fraction(0))
         self.assertIs(chosen[1][0],rows[2])
+
+    def test_slide_repair_prefers_hand_flow_only_among_checked_same_gain_rows(self):
+        from unittest.mock import Mock
+        from generate_mct_v4 import slide_heads
+        tokens=(('1','2','3'),('1-5[8:1]','1-5[8:1]','3'),
+                ('1-5[8:1]','2','3'),('5-1[8:1]','2','3'))
+        rows=[dict(id=index,events=[dict(beat=beat,bpm=150,objects=[token])
+                   for beat,token in zip(('0','2','4'),notes)]) for index,notes in enumerate(tokens)]
+        checker=Mock();checker.check_many.return_value=[dict(passed=False),dict(passed=True),dict(passed=True)]
+        hand_flow=Mock();hand_flow.replacement_cost.side_effect=lambda segments,path,index,row: -row['id']
+        composer=SimpleNamespace(difficulty=5,level=13.8,hand_flow=hand_flow)
+        chosen=restore_slide_budget([(0.,[rows[0]],None,None)],
+                                    {0:[(float(i),row) for i,row in enumerate(rows[1:])]},
+                                    [dict(begin_beat=0,bpm=150)],composer,1,slide_heads,checker,Fraction(0))
+        self.assertIs(chosen[1][0],rows[3])
+        self.assertEqual([call.args[-1]['id'] for call in hand_flow.replacement_cost.call_args_list],[2,3])

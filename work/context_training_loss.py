@@ -6,11 +6,13 @@ Section roles come from the vendored All-In-One model; targets remain official
 chart statistics, so the model learns how official charts differ by role.
 """
 from collections import defaultdict
+import math
 import torch
 from torch.nn import functional as F
 from musical_model import musical_loss
-from context_objective_version import (ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
-                                       HAND_FLOW_OBJECTIVES,
+from context_objective_version import (ARTICULATION_DISTRIBUTION_OBJECTIVES,
+                                       ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
+                                       HAND_FLOW_OBJECTIVES, HAND_REACH_OBJECTIVE, SAMPLEWISE_OBJECTIVES,
                                        ROLE_OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES,
                                        TOUCH_ZONE_OBJECTIVES, uses_audio_objective)
 
@@ -136,6 +138,21 @@ def hand_flow_losses(predicted_plan, expected_plan, valid, logits, target, geome
     ce = F.cross_entropy(logits[..., first_key:last_key].float()[selected],
                          target[selected] - first_key, reduction='none')
     return flow, (ce * weights).sum() / weights.sum()
+
+
+def hand_reach_loss(logits,target,pairs):
+    """Prefer the authored key over a harder same-clock outer Tap."""
+    from context_objective_version import HAND_REACH_MARGIN
+    if pairs is None:
+        return logits.flatten()[:1].float().sum()*0
+    positions,alternatives,extra_sectors=pairs.unbind(-1)
+    rows=torch.arange(len(target),device=target.device)[:,None]
+    authored=target[rows,positions]
+    weights=extra_sectors.float().masked_fill(authored.eq(0),0)
+    chosen=logits[rows,positions,authored].float()
+    harder=logits[rows,positions,alternatives].float()
+    error=F.softplus(harder-chosen+HAND_REACH_MARGIN).masked_fill(weights.eq(0),0)
+    return (error*weights).sum()/weights.sum().clamp_min(1)
 
 
 def role_expression_loss(predicted,expected,roles,valid):
@@ -414,25 +431,72 @@ def plan_domain_loss(predicted,valid):
 def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens=None,
                  section_roles=None,bar_audio=None,counterfactual_plan=None,counterfactual_different=None,
                  counterfactual_mert_plan=None,counterfactual_mert_different=None,
-                 objective_version=OBJECTIVE_VERSION,quality_weights=None,hand_flow_weights=None):
-    if quality_weights is not None:
+                 objective_version=OBJECTIVE_VERSION,quality_weights=None,hand_flow_weights=None,*,
+                 bar_lengths=None,hand_reach_pairs=None):
+    """Scale each chart window's loss by its quality, then average the windows.
+
+    The window count stays independent of quality and of microbatch size.
+    Older snapshots keep their pooled or locally normalized batch loss.
+    """
+    if objective_version not in SUPPORTED_OBJECTIVES:
+        raise ValueError('未知 Transformer 训练目标：'+str(objective_version))
+    samplewise=objective_version in SAMPLEWISE_OBJECTIVES
+    if samplewise and bar_lengths is not None:
+        if (len(bar_lengths)!=len(target) or any(type(size) is not int or not 1<=size<=plan_valid.shape[1]
+                                                 for size in bar_lengths)):
+            raise ValueError('训练片段的小节长度无效')
+    unpadded_single=(samplewise and len(target)==1
+                     and (bar_lengths is None or bar_lengths[0]==plan_valid.shape[1]))
+    if quality_weights is None and (not samplewise or unpadded_single):
+        return _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
+            section_roles,bar_audio,counterfactual_plan,counterfactual_different,
+            counterfactual_mert_plan,counterfactual_mert_different,objective_version,hand_flow_weights,hand_reach_pairs)
+
+    if samplewise:
+        count=len(target)
+        if not count:raise ValueError('训练批次没有片段')
+        if quality_weights is None:
+            weights=[1.]*count
+        else:
+            if quality_weights.shape!=(count,):raise ValueError('训练质量权重无效')
+            weights=quality_weights.detach().float().tolist()
+            if any(not math.isfinite(weight) or not 0<=weight<=4 for weight in weights):
+                raise ValueError('训练质量权重无效')
+        denominator=count
+    else:
         weights=quality_weights.detach().float()
         if weights.shape!=(len(target),) or not torch.isfinite(weights).all() or torch.any((weights<0)|(weights>4)):
             raise ValueError('训练质量权重无效')
-        if not weights.sum():raise ValueError('批次没有正向训练权重')
-        total=predictions['token'].sum()*0;parts={}
-        def at(value,index):return value[index:index+1] if value is not None else None
-        for index,weight in enumerate(weights):
-            if not weight:continue
-            loss,detail=context_loss({k:at(v,index) for k,v in predictions.items()},at(target,index),
-                at(plan_target,index),at(rhythm_target,index),at(plan_valid,index),at(forbidden_tokens,index),
-                at(section_roles,index),at(bar_audio,index),at(counterfactual_plan,index),at(counterfactual_different,index),
-                at(counterfactual_mert_plan,index),at(counterfactual_mert_different,index),
-                objective_version,hand_flow_weights=at(hand_flow_weights,index))
-            total=total+loss*weight
-            for key,value in detail.items():parts[key]=parts.get(key,0.)+value*float(weight)
-        mass=weights.sum()
-        return total/mass,{key:value/float(mass) for key,value in parts.items()}
+        denominator=weights.sum()
+        if not denominator:raise ValueError('批次没有正向训练权重')
+
+    logits=predictions['token']
+    total=logits.flatten()[:1].float().sum()*0 if samplewise else logits.sum()*0
+    parts={}
+    def at(value,index):return value[index:index+1] if value is not None else None
+    for index,weight in enumerate(weights):
+        if not weight:continue
+        # Multiscale terms use the sequence width as one of their scales.
+        # Remove collate padding so a neighboring long chart cannot alter it.
+        width=bar_lengths[index] if samplewise and bar_lengths is not None else None
+        def bars(value):return value[index:index+1,:width] if value is not None else None
+        prediction={key:(at(value,index) if key=='token' else bars(value)) for key,value in predictions.items()}
+        loss,detail=_context_batch_loss(prediction,at(target,index),
+            bars(plan_target),bars(rhythm_target),bars(plan_valid),at(forbidden_tokens,index),
+            bars(section_roles),bars(bar_audio),bars(counterfactual_plan),at(counterfactual_different,index),
+            bars(counterfactual_mert_plan),at(counterfactual_mert_different,index),
+            objective_version,at(hand_flow_weights,index),at(hand_reach_pairs,index))
+        total=total+loss*weight
+        metric_weight=float(weight)
+        for key,value in detail.items():parts[key]=parts.get(key,0.)+value*metric_weight
+    metric_denominator=float(denominator)
+    return total/denominator,{key:value/metric_denominator for key,value in parts.items()}
+
+
+def _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
+                        section_roles,bar_audio,counterfactual_plan,counterfactual_different,
+                        counterfactual_mert_plan,counterfactual_mert_different,
+                        objective_version,hand_flow_weights,hand_reach_pairs):
     # Full-chart hold occupancy and impossible slide endpoints are proven
     # negatives from the cache. Strengthen that signal in hand-flow training.
     constraint_weight = .22 if objective_version in HAND_FLOW_OBJECTIVES else .1
@@ -456,8 +520,6 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
         mert_chart=predictions['plan'].sum()*0
         mert_rhythm=predictions['rhythm'].sum()*0
         mert_counterfactual=mert_chart
-    if objective_version not in SUPPORTED_OBJECTIVES:
-        raise ValueError('未知 Transformer 训练目标：'+str(objective_version))
     audio_transition=(audio_transition_loss(predictions['plan'],plan_target,bar_audio,plan_valid)
                       if bar_audio is not None else predictions['plan'].sum()*0)
     counterfactual=(audio_counterfactual_loss(predictions['plan'],counterfactual_plan,plan_target,
@@ -498,7 +560,13 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
                                           predictions['token'], target, hand_flow_weights)
         parts.update(hand_flow=float(flow.detach()), hand_geometry=float(geometry.detach()))
         total = total + .15 * flow + .10 * geometry
-    if objective_version == OBJECTIVE_VERSION:
+    if objective_version == HAND_REACH_OBJECTIVE:
+        parts['hand_reach']=0.
+        if hand_reach_pairs is not None:
+            reach=hand_reach_loss(predictions['token'],target,hand_reach_pairs)
+            parts['hand_reach']=float(reach.detach())
+            total=total+.12*reach
+    if objective_version in ARTICULATION_DISTRIBUTION_OBJECTIVES:
         allocation, transition, contrast = articulation_distribution_loss(
             predictions['plan'], plan_target, section_roles, plan_valid)
         parts.update(articulation_allocation=float(allocation.detach()),

@@ -52,12 +52,27 @@ def detect_timing(audio, requested_bpm=0, requested_offset=None, *, evidence=Non
     else:
         fundamental = None
     detected = float(refined[fundamental or 0]) if len(selected) else None
-    if detected is not None and abs(detected-round(detected))<.025:detected=float(round(detected))
-    bpm=float(requested_bpm or detected)
-    t=np.arange(len(centered))*HOP/SR
-    coefficient=np.sum(centered*np.exp(-2j*np.pi*(bpm/60)*t))
-    phase=float((-np.angle(coefficient)/(2*np.pi))%1)
-    offset=float(requested_offset) if requested_offset is not None else phase*60/bpm
+    frame_seconds = HOP / SR
+    if detected is not None:
+        integer_bpm = round(detected)
+        difference = abs(detected - integer_bpm)
+        span_seconds = (len(centered) - 1) * frame_seconds
+        # Accept conventional integer BPMs only if snapping keeps the grid
+        # within half a feature frame across the recording.
+        if difference < .025 and span_seconds * difference / integer_bpm <= frame_seconds / 2:
+            detected = float(integer_bpm)
+    bpm = float(requested_bpm or detected)
+    if requested_offset is not None:
+        offset = float(requested_offset)
+    else:
+        t = np.arange(len(centered)) * frame_seconds
+        beat_seconds = 60 / bpm
+        coefficient = np.sum(centered * np.exp(-2j * np.pi * t / beat_seconds))
+        offset = float((-np.angle(coefficient) / (2 * np.pi)) % 1) * beat_seconds
+        # Quantized evidence for a beat at zero can yield a slightly negative
+        # phase. Preserve that opening attack instead of dropping a whole beat.
+        if beat_seconds - offset <= frame_seconds / 2 and max(onset[:2]) >= .25 * onset.max():
+            offset = 0.
     ratio=float(spectrum[selected[0]]/max(spectrum[selected[1]],1e-9)) if len(selected)>1 else 1.
     return dict(bpm=bpm,offset=offset,detected_bpm=detected,
                 source='global_onset_periodicity',

@@ -6,6 +6,7 @@ MaiMuriDX checks the complete chart independently.
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
+from heapq import heappop, heappush
 from itertools import groupby
 import math
 
@@ -17,6 +18,8 @@ _SEAM_SECONDS = .65
 _ROUTE_WIDTH = 5
 _SEAM_CAP = 2.25
 _CHORD_GAP_SECONDS = .42
+LEGACY_POLICY = 'two_hand_contact_ranking_v1'
+HAND_FLOW_POLICY = 'two_hand_contact_ranking_v2_carry'
 
 
 def _coordinates():
@@ -154,8 +157,19 @@ def _movement(previous, current, hand):
     return cross_body + occupied + reach
 
 
-def route_effort(timeline):
-    """Try both hand labels for singles and both permutations for chords."""
+def route_effort(timeline, *, legacy=False):
+    """Try both hand labels and retain ongoing occupation in each route."""
+    return _route_effort(tuple(timeline),legacy)
+
+
+def _later_contact(previous, current):
+    if current is None or (previous is not None and previous.release>current.release):
+        return previous
+    return current
+
+
+@lru_cache(maxsize=8192)
+def _route_effort(timeline, legacy):
     states = {(None, None): 0.}
     for _, coincident in groupby(timeline, key=lambda c: c.begin):
         group = tuple(coincident)
@@ -177,25 +191,30 @@ def route_effort(timeline):
                     candidate += _movement(right, b, 1)
                 if a is not None and b is not None:
                     candidate += .12 * max(0., _POSITION[a.start].real - _POSITION[b.start].real)
-                hands = (a or left, b or right)
+                # An expensive provisional tap with the occupied hand cannot
+                # erase the Hold or Slide before its real release.
+                hands = (a or left, b or right) if legacy else (_later_contact(left,a),_later_contact(right,b))
                 best[hands] = min(candidate, best.get(hands, math.inf))
         states = dict(sorted(best.items(), key=lambda state: state[1])[:_ROUTE_WIDTH])
     return min(states.values())
 
 
 class HandFlow:
-    """Reuse contact schedules and short seam evaluation during both beam passes."""
-    def __init__(self):
+    """Reuse contact schedules and prefix seams during both beam passes."""
+    def __init__(self, *, legacy=False):
+        self.legacy=legacy
         self.profiles = {}
         self.joins = {}
         self.pressures = {}
+        self.last_release = {}
 
     def phrase(self, index, segment, row):
         key = (index, row['id'])
         if key not in self.profiles:
             timeline = contacts(row, segment)
-            cost = min(1.35, 2. * route_effort(timeline) / max(1, len(timeline)))
+            cost = min(1.35, 2. * route_effort(timeline,legacy=self.legacy) / max(1, len(timeline)))
             self.profiles[key] = (timeline, cost)
+            self.last_release[key]=max((c.release for c in timeline),default=-math.inf)
         return self.profiles[key]
 
     def pressure(self, index, segment, row):
@@ -205,36 +224,132 @@ class HandFlow:
         return self.pressures[key]
 
     def seam(self, previous_index, previous_segment, previous_row, index, segment, row):
-        key = (previous_index, previous_row['id'], index, row['id'])
+        """Score a pair when the rest of its prefix is still unknown."""
+        begin=segment['start_seconds']
+        timeline=self.phrase(previous_index,previous_segment,previous_row)[0]
+        tail=tuple(c for c in timeline if c.release>=begin-_SEAM_SECONDS and c.begin<=begin+_SEAM_SECONDS)
+        return self._score_join(tail,index,segment,row,extend=not self.legacy)
+
+    def frontier(self, segments, path, index):
+        """Collect all prior contacts that can reach the current phrase."""
+        segment=segments[index];begin=segment['start_seconds']
+        lower=begin-_SEAM_SECONDS;upper=segment.get('end_seconds',begin)+_SEAM_SECONDS
+        carry=[];older=0;nearest=True
+        for j in range(index-1,-1,-1):
+            row=path[j]
+            if not row:continue
+            key=(j,row['id'])
+            if self.last_release.get(key,math.inf)>=lower:
+                timeline=self.phrase(j,segments[j],row)[0]
+                visible=tuple(c for c in timeline if c.release>=lower and c.begin<=upper)
+                carry.extend(visible)
+                if not nearest:
+                    older+=sum(c.release>=begin and c.release>c.begin for c in visible)
+            nearest=False
+        return tuple(sorted(carry,key=lambda contact:contact.begin)),older
+
+    def join(self, tail, index, segment, row):
+        """Score a real search frontier, including long actions from earlier phrases."""
+        return self._score_join(tail,index,segment,row,extend=not self.legacy)
+
+    def _score_join(self, tail, index, segment, row, *, extend):
+        if not tail:return 0.
+        key=(tail,index,row['id'],extend)
         if key not in self.joins:
-            left = self.phrase(previous_index, previous_segment, previous_row)[0]
-            right = self.phrase(index, segment, row)[0]
             begin = segment['start_seconds']
-            lower, upper = begin - _SEAM_SECONDS, begin + _SEAM_SECONDS
-            tail = tuple(c for c in left if c.release >= lower and c.begin <= upper)
+            upper=begin+_SEAM_SECONDS
+            if extend:
+                upper=max(upper,max(c.release for c in tail)+_SEAM_SECONDS)
+            right=self.phrase(index,segment,row)[0]
             head = tuple(c for c in right if c.begin <= upper)
             added = 0.
-            if tail and head:
-                joined = sorted(tail + head, key=lambda contact: contact.begin)
-                added = route_effort(joined) - route_effort(tail) - route_effort(head)
+            if head:
+                joined=tuple(sorted(tail+head,key=lambda contact:contact.begin))
+                added=(_route_effort(joined,self.legacy)-_route_effort(tail,self.legacy)
+                       -_route_effort(head,self.legacy))
             self.joins[key] = min(_SEAM_CAP, max(0., added))
         return self.joins[key]
 
+    def _path_scores(self, segments, path):
+        previous=None
+        pending=[];releases=[];active={};forward=True
+        for index,row in enumerate(path):
+            if not row:continue
+            segment=segments[index]
+            if previous is not None:
+                if self.legacy:
+                    yield index,self.seam(previous,segments[previous],path[previous],index,segment,row),0
+                else:
+                    begin=segment['start_seconds']
+                    forward=forward and begin>=segments[previous]['start_seconds']
+                    if forward:
+                        lower=begin-_SEAM_SECONDS;upper=segment.get('end_seconds',begin)+_SEAM_SECONDS
+                        while pending and pending[0][0]<=upper:
+                            _,origin,order,contact=heappop(pending)
+                            if contact.release>=lower:
+                                active[origin,order]=contact
+                                heappush(releases,(contact.release,origin,order))
+                        while releases and releases[0][0]<lower:
+                            _,origin,order=heappop(releases)
+                            del active[origin,order]
+                        visible=sorted((contact.begin,origin,order,contact)
+                                       for (origin,order),contact in active.items() if contact.begin<=upper)
+                        tail=tuple(contact for _,_,_,contact in visible)
+                        older=sum(origin>-previous and contact.release>=begin and contact.release>contact.begin
+                                  for _,origin,_,contact in visible)
+                    else:
+                        tail,older=self.frontier(segments,path,index)
+                    yield index,self.join(tail,index,segment,row),older
+            if not self.legacy and forward:
+                timeline=self.phrase(index,segment,row)[0]
+                for order,contact in enumerate(timeline):
+                    # Equal-time contacts must keep the beam's order: later
+                    # source phrases first, then the authored order within one.
+                    heappush(pending,(contact.begin,-index,order,contact))
+            previous=index
+
+    def path_joins(self, segments, path):
+        for index,cost,_ in self._path_scores(segments,path):
+            yield index,cost
+
+    def replacement_cost(self, segments, path, index, candidate):
+        """Score the local hand-flow change for a physically screened replacement."""
+        following=[]
+        for j in range(index+1,len(path)):
+            if path[j]:
+                following.append(j)
+                if len(following)==2:break
+        updated=list(path);updated[index]=candidate
+
+        def effort(rows):
+            local=self.phrase(index,segments[index],rows[index])[1]
+            for position in (index,*following):
+                tail,_=self.frontier(segments,rows,position)
+                local+=1.3*self.join(tail,position,segments[position],rows[position])
+            return local
+
+        return effort(updated)-effort(path)
+
     def report(self, segments, path):
         active = [index for index, row in enumerate(path) if row]
-        costs = [
-            self.seam(i, segments[i], path[i], j, segments[j], path[j])
-            for i, j in zip(active, active[1:])
-        ]
+        scores=list(self._path_scores(segments,path))
+        costs=[cost for _,cost,_ in scores]
+        expensive=sorted((item for item in scores if round(item[1],6)>0),key=lambda item:(-item[1],item[0]))[:5]
+        hotspots=[]
+        for index,cost,_ in expensive:
+            timeline=self.phrase(index,segments[index],path[index])[0]
+            hotspots.append(dict(segment_index=index,start_seconds=timeline[0].begin,cost=round(cost,6)))
         pressures = [self.pressure(index, segments[index], path[index]) for index in active]
         chords = [chord for pressure in pressures for chord in pressure.chords]
         left = sum(pressure.left for pressure in pressures)
         right = sum(pressure.right for pressure in pressures)
         return {
-            'policy': 'two_hand_contact_ranking_v1',
+            'policy': LEGACY_POLICY if self.legacy else HAND_FLOW_POLICY,
             'joins': len(costs),
             'mean_join_cost': round(sum(costs) / max(1, len(costs)), 6),
             'maximum_join_cost': round(max(costs, default=0.), 6),
+            'joins_with_older_carry': sum(older>0 for _,_,older in scores),
+            'highest_cost_joins': hotspots,
             'attack_distribution': {
                 'left_contacts': left,
                 'right_contacts': right,
