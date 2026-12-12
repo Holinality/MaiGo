@@ -267,6 +267,33 @@ class ContextChartTransformer060(ContextChartTransformer043):
             global_mert, global_mert_lengths, mert_bar, mert_bar_lengths)
         return self.mert_plan_probe(aligned_bars) + self.mert_plan_bias(summary)[:, None, :]
 
+    def predict_native_probe(self, audio, audio_lengths, global_audio, metadata, bar_audio,
+                             bar_lengths, chart_type, prior_phrase, reference_phrase, section_roles,
+                             mert_audio=None, mert_lengths=None, global_mert=None,
+                             global_mert_lengths=None, mert_bar=None, mert_bar_lengths=None,
+                             **kwargs):
+        """Read the fused plan without the MERT-local event-memory branch.
+
+        This is an opt-in API for future native-bar counterfactual evaluations.
+        It keeps all native/phrase/global/bar inputs that actually feed plan,
+        and does not cache tensors from another forward. With dropout disabled
+        the output and gradients match encode_context(...)[2]. During training,
+        skipping the unused local branch changes dropout RNG consumption, so
+        an in-progress run must retain its original full-encoder path.
+        """
+        _, _, plan, _ = super().encode_context(
+            audio, audio_lengths, global_audio, metadata, bar_audio, bar_lengths,
+            chart_type, prior_phrase, reference_phrase, section_roles, **kwargs)
+        # Preserve the full encoder's optional global-feature fallback. The
+        # local features are otherwise deliberately not read by this head.
+        if global_mert is None:
+            if mert_audio is None or mert_lengths is None:
+                raise ValueError('MERT plan probe requires explicit global or fallback local features')
+            global_mert, global_mert_lengths = mert_audio, mert_lengths
+        terms = self.prepare_mert_plan(
+            global_mert, global_mert_lengths, mert_bar, mert_bar_lengths)
+        return self._apply_mert_plan(plan, terms)
+
     def predict_plan(self, mert_plan, **inputs):
         """Read a local plan window without building its MERT event memory."""
         _, _, plan, _ = super().encode_context(**inputs)

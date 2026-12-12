@@ -249,6 +249,13 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
                   model_version=getattr(model_class,'release_version',None),
                   config=config,parameters=sum(p.numel() for p in model.parameters()),
                   initialized_from=config.get('init_checkpoint'))
+    # A model's public name is independent of the architecture/app version.
+    for key in ('model_name', 'model_family', 'model_revision'):
+        if config.get(key) is not None:
+            label=config[key]
+            if not isinstance(label,str) or not label.strip() or len(label)>80 or any(ord(c)<32 for c in label):
+                raise ValueError('Invalid model identity: '+key)
+            metadata[key]=label.strip()
     effective_objective=OBJECTIVE_VERSION if contextual else None
     if contextual:
         metadata['objective_version']=effective_objective
@@ -316,6 +323,9 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
         resumed_totals=(loss_sum,token_count)
         updates=checkpoint['updates']
         metadata['initialized_from']=checkpoint.get('initialized_from')
+        for key in ('model_name', 'model_family', 'model_revision'):
+            if key not in metadata and checkpoint.get(key):
+                metadata[key]=checkpoint[key]
         restored_score_feedback=(checkpoint.get('score_training') or {}).get('feedback')
         resume_lr_total_updates=checkpoint.get('lr_total_updates')
         teacher_decay_epochs=checkpoint.get('teacher_decay_epochs',config['epochs'])
@@ -406,6 +416,7 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
                    train_loss_sum=total if next_batch else 0,train_tokens=tokens_total if next_batch else 0,
                    rng_cpu=torch.get_rng_state(),rng_cuda=torch.cuda.get_rng_state(),
                    rng_python=random.getstate(),rng_numpy=np.random.get_state(),validation_state=validation_state())
+        value.update({key:metadata[key] for key in ('model_name','model_family','model_revision') if key in metadata})
         if contextual:
             if pending_validation:
                 value['pending_validation']=pending_validation

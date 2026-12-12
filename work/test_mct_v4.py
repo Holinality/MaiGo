@@ -337,7 +337,7 @@ class CoreTests(unittest.TestCase):
             self.assertEqual((donor,start),(digests['train'],6.))
             self.assertNotIn(motif,{row[2] for row in aligned})
             self.assertEqual([e['objects'][0] for e in json.loads(events)],notes.split(',')[12:20])
-            self.assertEqual(Path(source_chart),source/'train'/'maidata.txt')
+            self.assertEqual(Path(source_chart).resolve(),(source/'train'/'maidata.txt').resolve())
 
     def test_old_untyped_bank_preserves_whole_phrase_only_fallback(self):
         from contextlib import closing
