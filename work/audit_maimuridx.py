@@ -22,7 +22,9 @@ def audit(file: Path, engine: Path, difficulty: int, *, initialize_tables=True) 
     first_match = re.search(rf'(?m)^&first_{difficulty}=([^\r\n]+)', text)
     if first_match is None:first_match = re.search(r'(?m)^&first=([^\r\n]+)', text)
     first = float(first_match[1]) if first_match else 0.0
-    sys.path.insert(0, str(engine.resolve()))
+    engine_path = str(engine.resolve())
+    if engine_path not in sys.path:
+        sys.path.insert(0, engine_path)
     from core import REPORT_WRITER
     from slides import init
     from majparse import SimaiParser, NoteActionConverter

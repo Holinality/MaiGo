@@ -128,7 +128,8 @@ def check_qml():
 
 
 def prepare_structure_models():
-    sys.path.insert(0, str(ROOT / "work/vendor-structure"))
+    from structure_runtime import prepare_structure_runtime
+    prepare_structure_runtime(ROOT / "work/vendor-structure")
     from allin1.models import load_pretrained_model
     from demucs.pretrained import get_model
 

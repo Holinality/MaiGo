@@ -18,6 +18,10 @@ def audit():
         if header[:2]!=[oid,'blob']:raise ValueError('Unexpected Git object')
         files.append((name,blobs[cursor:cursor+size]));cursor+=size+1
     problems=[];models=[];total=0
+    included={name for name,_ in files}
+    for name in ('OverrideLexer.py','OverrideParser.py','OverrideParserListener.py','OverrideParserVisitor.py'):
+        required='work/vendor-structure/hydra/grammar/gen/'+name
+        if required not in included:problems.append(dict(path=required,kind='missing-structure-parser'))
     patterns=[r'github_pat_[A-Za-z0-9_]{20,}',r'gh[pousr]_[A-Za-z0-9]{20,}',r'-----BEGIN (?:RSA |OPENSSH )?PRIVATE KEY-----',
               r'(?i)[A-Z]:[/\\]+Users[/\\]+[A-Za-z0-9_~.-]+',r'Tencent Files[/\\]+\d+',r'192\.168\.\d+\.\d+']
     for rel,content in files:

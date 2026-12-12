@@ -76,7 +76,11 @@ class ContextGenerationTests(unittest.TestCase):
             local_model=root/'mert';local_model.mkdir()
             with self.assertRaisesRegex(ValueError,'官方 MERT'):
                 d.start_generation(dict(data,mert_model=str(local_model)))
-            checkpoint['mert_local_model_sha256']='a'*64
+            (local_model/'config.json').write_text('{}',encoding='utf-8')
+            (local_model/'preprocessor_config.json').write_text('{}',encoding='utf-8')
+            (local_model/'pytorch_model.bin').write_bytes(b'fixture encoder weights')
+            from mert_audio import _local_model_sha256
+            checkpoint['mert_local_model_sha256']=_local_model_sha256(local_model)
             with self.assertRaisesRegex(ValueError,'使用的本地 MERT'):
                 d.start_generation(data)
             self.assertTrue(d.start_generation(dict(data,mert_model=str(local_model)))['ok'])

@@ -257,7 +257,7 @@
 
     <section id="generate">
       <div class="section-head"><h2>谱面生成 / 修改</h2><span id="genState">未运行</span></div>
-      <div class="mode-note"><label>谱面引擎 <select id="genEngine" class="gen-select" onchange="selectEngine()"><option value="v5" selected>V5 配置规划器 · 基线</option></select></label><p id="engineNote"></p></div>
+      <div class="mode-note"><label>谱面引擎 <select id="genEngine" class="gen-select" onchange="this.dataset.userSelected='true';selectEngine()"><option value="v5" selected>V5 配置规划器 · 基线</option></select></label><p id="engineNote"></p></div>
       <div class="grid-2">
         <div class="card panel"><div class="panel-title"><b>输入与生成参数</b><span class="tag">Audio / Fit</span></div>
           <div class="gen-field"><label>音频文件</label><div class="path-row"><input id="genAudio" placeholder="选择 MP3 / WAV / FLAC…"><button class="btn" onclick="pickFile('audio','genAudio')">浏览</button></div></div>
@@ -266,7 +266,7 @@
           <div class="gen-field" style="margin-top:10px"><label>段落标注 JSON / CSV / LAB（可选）</label><div class="path-row"><input id="genSections" placeholder="留空自动识别；生成后可编辑 section-labels-used.json"><button class="btn" onclick="pickFile('sections','genSections')">浏览</button></div></div>
           <div class="generate-grid" style="margin-top:12px">
             <div class="gen-field"><label>模式</label><select id="genMode" class="gen-select"><option value="audio">纯音频生成</option><option value="fit" selected>Fit：保留原采音</option></select></div>
-            <div class="gen-field" id="genCheckpointField" hidden><label>Transformer 检查点（不自动替换）</label><select id="genCheckpoint" class="gen-select" onchange="refresh()"><option value="">请选择训练检查点</option></select></div>
+            <div class="gen-field" id="genCheckpointField" hidden><label>Transformer 模型 / 检查点</label><select id="genCheckpoint" class="gen-select" onchange="this.dataset.userSelected='true';refresh()"><option value="">请选择训练检查点</option></select></div>
             <div class="gen-field"><label>谱面类型 · V5</label><select id="genChartType" class="gen-select"><option value="dx">DX · 含 Touch</option><option value="standard">标准 · 无 Touch</option></select></div>
             <div class="gen-field"><label>难度槽</label><select id="genDifficulty" class="gen-select"><option value="2">BASIC</option><option value="3">ADVANCED</option><option value="4">EXPERT</option><option value="5" selected>MASTER</option><option value="6">Re:MASTER</option></select></div>
           </div>
@@ -389,9 +389,11 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
     if(engines.some(([value])=>value===previous))engineSelect.value=previous;
     engineSelect.dataset.signature=engineSignature;
   }
+  if(engineSelect.dataset.userSelected!=='true'&&!genRunning&&engines.some(([value])=>value===core.default_generation_engine))engineSelect.value=core.default_generation_engine;
   const transformer=$('genEngine').value==='v5-transformer',choice=$('genCheckpoint'),oldChoice=choice.value;
   const items=transformer?(core.generation_checkpoints||[]):[],sig=JSON.stringify(items.map(x=>[x.path,x.label,x.capabilities]));
   if(choice.dataset.signature!==sig){choice.replaceChildren(new Option('请选择训练检查点',''));for(const item of items)choice.add(new Option(item.label,item.path));choice.value=transformer?oldChoice:'';choice.dataset.signature=sig}
+  if(transformer&&choice.dataset.userSelected!=='true'&&!genRunning&&items.some(item=>item.path===core.default_generation_checkpoint))choice.value=core.default_generation_checkpoint;
   $('genCheckpointField').hidden=!transformer;
   const isV4=['v5','v5-transformer'].includes($('genEngine').value);
   const version=$('genGameVersion');
@@ -407,11 +409,13 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
   const selectedItem=items.find(x=>x.path===choice.value),requestedCapability=`${$('genChartType').value}:${$('genMode').value}:d${$('genDifficulty').value}`;
   $('genMertField').hidden=!selectedItem?.mert_local_model_sha256;
   $('genMertModel').disabled=genRunning;
+  const mertReady=$('genMertField').hidden||!!$('genMertModel').value.trim();
   const certified=!transformer||!!selectedItem?.capabilities?.includes(requestedCapability);
   const engineAvailable=(core.generation_engines||[]).some(item=>item.kind===$('genEngine').value);
   const inputReady=$('genAudio').value.trim()&&($('genMode').value==='audio'||$('genChart').value.trim());
-  $('genStartBtn').disabled=genRunning||running||!!d.v3?.active||!!core.active||!engineAvailable||!inputReady||(transformer?(!choice.value||!certified):false);$('genStopBtn').disabled=!genRunning;
+  $('genStartBtn').disabled=genRunning||running||!!d.v3?.active||!!core.active||!engineAvailable||!inputReady||!mertReady||(transformer?(!choice.value||!certified):false);$('genStopBtn').disabled=!genRunning;
   if(transformer&&choice.value&&!certified&&!genRunning)$('genState').textContent=`未认证：${requestedCapability}，不能启动`;
+  else if(!mertReady&&!genRunning)$('genState').textContent='请选择此检查点训练时使用的本地 MERT 模型目录';
   $('genOutputText').textContent=gen.error|| (gr.playability?`MaiMuriDX 静态 ${gr.static_count??'未完成'} / 动态 ${gr.dynamic_count??'未完成'} · ${gr.checkpoint||'检查点未记录'}${gr.section_expression_active?' · 段落声学增强':''}`:(gen.output_ready?'旧输出未通过独立验收':'尚无已验收输出'));
   const scoreReady=gen.output_ready&&typeof gr.chart_score==='number';
   const previewReady=!!(gen.output_ready&&gr.playability==='passed');
@@ -518,7 +522,7 @@ async function setDeadline(){try{await post('/api/control/deadline',{hours:Numbe
 async function pickFile(kind,target){try{const v=await post('/api/pick',{kind});if(v.path){$(target).value=v.path;$(target).dispatchEvent(new Event('input'))}}catch(e){notify(e.message,true)}}
 async function startGenerate(){const engine=$('genEngine').value;const data={engine,chart_type:$('genChartType').value,audio:$('genAudio').value,source:$('genChart').value,output:$('genOutput').value,sections:$('genSections').value,mode:$('genMode').value,checkpoint:engine==='v5-transformer'?$('genCheckpoint').value:null,difficulty:Number($('genDifficulty').value),level:Number($('genLevel').value),bpm:$('genBpm').value,offset:$('genOffset').value,planning_mode:$('genPlanningMode').value,seed:$('genSeed').value.trim()||null,game_version:$('genGameVersion').value};if(!$('genMertField').hidden)data.mert_model=$('genMertModel').value.trim();$('genStartBtn').disabled=true;try{await post('/api/generate/start',data);notify(engine.toUpperCase()+' 谱面任务已启动');await refresh()}catch(e){notify(e.message,true);await refresh()}}
 async function stopGenerate(){if(!confirm('确认停止当前谱面生成任务？'))return;try{await post('/api/generate/stop');notify('谱面生成已停止');await refresh()}catch(e){notify(e.message,true)}}
-for(const id of ['genAudio','genChart','genMode'])document.getElementById(id).addEventListener('input',()=>{const ready=$('genAudio').value.trim()&&($('genMode').value==='audio'||$('genChart').value.trim());if(!ready)$('genStartBtn').disabled=true})
+for(const id of ['genAudio','genChart','genMode','genMertModel'])document.getElementById(id).addEventListener('input',()=>{const ready=$('genAudio').value.trim()&&($('genMode').value==='audio'||$('genChart').value.trim())&&($('genMertField').hidden||$('genMertModel').value.trim());if(!ready)$('genStartBtn').disabled=true})
 function updateEffectiveBatch(){const b=document.querySelector('[data-key="batch_size"]'),a=document.querySelector('[data-key="gradient_accumulation"]');$('effectiveBatch').textContent=`等效 Batch ${(Number(b.value)||0)*(Number(a.value)||0)}`}
 async function saveConfig(event){event.preventDefault();const data={training:{},hardware:{}};document.querySelectorAll('#configForm input').forEach(x=>{data[x.dataset.section][x.dataset.key]=x.type==='checkbox'?x.checked:Number(x.value)});try{const v=await post('/api/config',data);configLoaded=false;notify('训练参数已保存');await refresh()}catch(e){notify(e.message,true)}}
 async function openChartPreview(){

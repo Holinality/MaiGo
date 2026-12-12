@@ -173,7 +173,7 @@ def save(value, folder):
             if attempt == 7:
                 raise
             time.sleep(min(.05 * 2 ** attempt, .5))
-    info = {key: value.get(key) for key in ('schema', 'model_version', 'next_epoch', 'next_batch', 'updates',
+    info = {key: value.get(key) for key in ('schema', 'model_version', 'model_name', 'model_family', 'model_revision', 'next_epoch', 'next_batch', 'updates',
                                           'cache', 'catalog_audit', 'catalog_sha256', 'training_layout',
                                           'objective_version', 'reference_policy', 'initialized_from',
                                           'learning_profile','enhanced_updates','sustain_active_windows','teacher_decay_epochs',

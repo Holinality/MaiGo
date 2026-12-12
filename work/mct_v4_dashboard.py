@@ -52,7 +52,7 @@ def atomic(path,value):
 
 
 def audit_training_source(source, catalog_dir):
-    """Pin content-verified official charts and label usable community charts.
+    """Pin exact matches and separately label usable community charts.
 
     Local display levels are approximate. Missing SD/DX tags remain unknown;
     they are never represented as verified constants or guessed DX charts.
@@ -137,7 +137,11 @@ def status():
     else:
         imported=None
     generation_checkpoints=add_newer_external_checkpoint(generation_checkpoints,imported)
+    from model_registry import decorate_checkpoints, default_checkpoint
+    generation_checkpoints=decorate_checkpoints(ROOT,generation_checkpoints)
     engines=generation_engines(ready.get('checkpoint') if bank else None,generation_checkpoints)
+    default_generation_checkpoint=default_checkpoint(generation_checkpoints) if any(
+        item['kind']==TRANSFORMER_ENGINE for item in engines) else ''
     state=read(folder/'progress.json') if folder else {}
     result=read(folder/'result.json') if folder else {}
     if result:
@@ -183,6 +187,8 @@ def status():
                 evaluation=evaluation,transformer_checkpoints=checkpoints,transformer_schema=TRANSFORMER_SCHEMA,
                 generation_checkpoints=generation_checkpoints,
                 generation_engines=engines,
+                default_generation_checkpoint=default_generation_checkpoint,
+                default_generation_engine=TRANSFORMER_ENGINE if default_generation_checkpoint else '',
                 mert=mert_available(),
                 upgrade_cache_ready=False,
                 upgrade_cache_reason='0.6 MERT 需要重新切片并提取双流缓存',**cache_state)
@@ -259,12 +265,28 @@ def describe_generation_modes(item):
 
 def transformer_checkpoints(certified_only=False, *, generation_only=False):
     from checkpoint_store import records
+    from model_registry import decorate_checkpoints, named_models
     from context_objective_version import SUPPORTED_OBJECTIVES
     schemas=(TRANSFORMER_SCHEMA,) if generation_only else TRANSFORMER_SCHEMAS
     items=[]
+    sources=[]
     for folder in BASE.glob('*'):
         if not folder.is_dir():continue
         for item in records(folder):
+            sources.append((folder,item))
+    seen={str(Path(item['path']).resolve()).casefold() for _,item in sources}
+    try:
+        registered=named_models(ROOT)
+    except (OSError,ValueError,KeyError):
+        registered=[]
+    for named in registered:
+        path=Path(named['path'])
+        if str(path.resolve()).casefold() in seen:continue
+        for item in records(path.parent):
+            if Path(item['path']).resolve()==path.resolve():
+                sources.append((path.parent,item));seen.add(str(path.resolve()).casefold())
+                break
+    for folder,item in sources:
             if item.get('schema') not in schemas:continue
             if item['schema']==TRANSFORMER_SCHEMA:
                 from mert_audio import validate_schema as validate_mert_schema
@@ -287,7 +309,7 @@ def transformer_checkpoints(certified_only=False, *, generation_only=False):
             best_mark=' · 验证最佳' if item.get('is_best') else ''
             item['label']=f"{CORE_VERSION} · {version} · {mechanism} · {folder.name} · 第 {item['next_epoch']} 轮 / Batch {item['next_batch']} · {item['updates']} 次更新{best_mark} · {state}"
             items.append(item)
-    return sorted(items,key=lambda x:(x['updates'],x.get('saved_at',0)),reverse=True)
+    return decorate_checkpoints(ROOT,sorted(items,key=lambda x:(x['updates'],x.get('saved_at',0)),reverse=True))
 
 
 def generation_engines(planner_checkpoint, checkpoints):
@@ -299,8 +321,10 @@ def generation_engines(planner_checkpoint, checkpoints):
     usable=[item for item in checkpoints
             if item.get('schema')==TRANSFORMER_SCHEMA and Path(item.get('path','')).is_file()]
     if engines and usable:
-        engines.append(dict(kind=TRANSFORMER_ENGINE,label=f'{CORE_VERSION} Transformer · MERT 双流',
+        default=next((item for item in usable if item.get('is_default')),None)
+        engines.append(dict(kind=TRANSFORMER_ENGINE,label=(f"{default['model_name']} · Transformer 基准" if default else f'{CORE_VERSION} Transformer · MERT 双流'),
                             description='MERT 音乐语义 + 原生频谱、事件解码与段落规划'))
+        if default:engines.reverse()
     return engines
 
 
@@ -338,12 +362,12 @@ def action(name,data):
     from musical_structure import MULTISCALE_AUDIO_SCHEMA
     p=process();rec=read(RECORD)
     if name in ('pause','resume','stop'):
-        if not p:raise ValueError('没有运行中的 MaiGo!!!!! 任务')
+        if not p:raise ValueError('没有运行中的 MCT 任务')
         atomic(Path(rec['folder'])/'control.json',dict(action={'pause':'pause','resume':'run','stop':'stop'}[name]))
         return dict(ok=True,message='请求已提交，在安全步骤边界生效')
-    if p:raise ValueError('MaiGo!!!!! 任务已在运行，不能重复启动或修改参数')
+    if p:raise ValueError('MCT 任务已在运行，不能重复启动或修改参数')
     if name=='transformer-upgrade':raise ValueError('0.6 MERT 需要重新切片并提取双流缓存')
-    if name not in ('build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):raise ValueError('未知 MaiGo!!!!! 操作')
+    if name not in ('build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):raise ValueError('未知 MCT 操作')
     data=dict(data)
     selected=None
     init_checkpoint=None
@@ -409,7 +433,7 @@ def action(name,data):
             config[key]=value
         else:raise ValueError('未知参数：'+key)
     if name=='save':
-        atomic(SETTINGS,config);return dict(ok=True,message='已保存 MaiGo!!!!! 参数，下一次启动生效')
+        atomic(SETTINGS,config);return dict(ok=True,message='已保存 MCT 参数，下一次启动生效')
     if name in ('transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):
         from context_objective_version import LEGACY_OBJECTIVE_VERSION, OBJECTIVE_VERSION
         audits=sorted(BASE.glob('catalog-*/audit.json'),key=lambda p:p.stat().st_mtime,reverse=True)

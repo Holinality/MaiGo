@@ -21,22 +21,44 @@ _SUBDIVISION_COST = {1: 0., 2: .025, 3: .22, 4: .075, 6: .27}
 
 def select_positions(onset, start, seconds_per_beat, width, count, resting=False, *, gap_from_previous=None, quiet=None):
     """Choose one coherent envelope rise time for the whole phrase."""
+    grid = _position_grid(start, seconds_per_beat, width)
+    if count <= 0 or len(grid) < count:
+        return ()
+    links = _position_links(grid, bool(resting))
     candidates = [
         _select_positions(onset, start, seconds_per_beat, width, count, resting,
-                          gap_from_previous, quiet, rise_time)
+                          gap_from_previous, quiet, rise_time, grid=grid, links=links)
         for rise_time in (0., .012, .024, .036)
     ]
     valid = [candidate for candidate in candidates if candidate is not None]
     return max(valid, key=lambda candidate: candidate[0])[1] if valid else ()
 
 
+def _position_grid(start, seconds_per_beat, width):
+    return tuple(beat for beat in _GRID if float(beat) < width - 1e-7
+                 and start + float(beat) * seconds_per_beat >= -1e-8)
+
+
+@lru_cache(maxsize=256)
+def _position_links(grid, resting):
+    """Cache only exporter legality; acoustic weights vary with the rise time."""
+    group_width = 2 if resting else 1
+    groups = [int(beat) // group_width for beat in grid]
+    return tuple(tuple((i, .14 if groups[i] != groups[j] else 0.,
+                        beat - grid[i] < Fraction(1, 2))
+                       for i in range(j) if audio_grid_supported(beat - grid[i]))
+                 for j, beat in enumerate(grid))
+
+
 def _select_positions(onset, start, seconds_per_beat, width, count, resting,
-                      gap_from_previous, quiet, rise_time):
+                      gap_from_previous, quiet, rise_time, *, grid=None, links=None):
     """Mix subdivisions only where the exporter can represent their exact gaps."""
-    grid = [beat for beat in _GRID if float(beat) < width - 1e-7
-            and start + float(beat) * seconds_per_beat >= -1e-8]
+    if grid is None:
+        grid = _position_grid(start, seconds_per_beat, width)
     if count <= 0 or len(grid) < count:
         return None
+    if links is None:
+        links = _position_links(grid, bool(resting))
     scores, supports = [], []
     for beat in grid:
         seconds = start + float(beat) * seconds_per_beat
@@ -52,15 +74,11 @@ def _select_positions(onset, start, seconds_per_beat, width, count, resting,
 
     # Consecutive points must be representable by the exporter, even when
     # both points fall individually on a valid triplet grid.
-    group_width = 2 if resting else 1
-    groups = [int(beat) // group_width for beat in grid]
     spread_bonus = .14
-    links = [
-        [(i, (spread_bonus if groups[i] != groups[j] else 0.) -
-          (.55 * max(0., .36 - min(supports[i], supports[j])) if beat - grid[i] < Fraction(1, 2) else 0.))
-         for i in range(j) if audio_grid_supported(beat - grid[i])]
-        for j, beat in enumerate(grid)
-    ]
+    # Do not cache this penalty: supports depend on onset data and rise_time.
+    weighted_links = tuple(tuple((i, bonus -
+        (.55 * max(0., .36 - min(supports[i], supports[j])) if short_gap else 0.))
+        for i, bonus, short_gap in incoming) for j, incoming in enumerate(links))
     paths = {}
     for j, beat in enumerate(grid):
         gap = beat if gap_from_previous is None else gap_from_previous + beat
@@ -68,7 +86,7 @@ def _select_positions(onset, start, seconds_per_beat, width, count, resting,
             paths[j] = (scores[j] + spread_bonus, (j,))
     for _ in range(1, count):
         next_paths = {}
-        for j, incoming in enumerate(links):
+        for j, incoming in enumerate(weighted_links):
             best = max(((paths[i][0] + bonus, paths[i][1]) for i, bonus in incoming if i in paths),
                        key=lambda item: item[0], default=None)
             if best is not None:

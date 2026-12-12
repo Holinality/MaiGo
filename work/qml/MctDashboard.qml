@@ -26,6 +26,8 @@ ApplicationWindow {
     property var v3: st.v3 || ({})
     property var v5: st.v5 || st.v4 || ({})
     readonly property string generationCheckpoint: genWeights.currentValue || ""
+    property bool generationEngineExplicit: false
+    property bool generationCheckpointExplicit: false
     property string currentTrainingLog: v5.log || (v5.progress && Object.keys(v5.progress).length ? JSON.stringify(v5.progress,null,2) : v3.log || "尚无日志。")
     property bool showLegacyTraining: false
     property var progress: v3.progress || ({})
@@ -102,11 +104,22 @@ ApplicationWindow {
     readonly property string generationEngine: checkpointBox.currentValue || ""
     readonly property bool generationNeedsMertDir: generationEngine==="v5-transformer" && genWeights.currentIndex>=0
                                                    && !!genWeights.model[genWeights.currentIndex].mert_local_model_sha256
+    readonly property bool generationMertReady: !generationNeedsMertDir || genMertModel.text.trim().length>0
     function syncGenerationOptions() {
         const engines = (v5.generation_engines || []).filter(entry =>
             entry && (entry.kind === "v5" || entry.kind === "v5-transformer"))
         checkpointBox.syncOptions(engines, true)
         genWeights.syncOptions(v5.generation_checkpoints || [], false)
+        if (!generation.active) {
+            if (!generationEngineExplicit) {
+                const engineIndex=checkpointBox.indexOfValue(v5.default_generation_engine || "v5")
+                if (engineIndex>=0) checkpointBox.currentIndex=engineIndex
+            }
+            if (!generationCheckpointExplicit && v5.default_generation_checkpoint) {
+                const modelIndex=genWeights.indexOfValue(v5.default_generation_checkpoint)
+                if (modelIndex>=0) genWeights.currentIndex=modelIndex
+            }
+        }
     }
     function generationValues() {
         const engine=generationEngine
@@ -565,6 +578,7 @@ ApplicationWindow {
                                                 SoftCombo {
                                                     id: checkpointBox; objectName: "generationEngine"; Layout.fillWidth:true
                                                     model: []; textRole:"label"; valueRole:"kind"; enabled:!generation.active
+                                                    onActivated: root.generationEngineExplicit=true
                                                     displayText: count ? currentText : "没有可用模型"
                                                 }
                                                 SoftCombo{id:difficultyBox;Layout.fillWidth:true;enabled:!generation.active;model:["BASIC · 绿谱","ADVANCED · 黄谱","EXPERT · 红谱","MASTER · 紫谱","Re:MASTER · 白谱"];currentIndex:3}
@@ -594,6 +608,7 @@ ApplicationWindow {
                                             Text {visible:root.generationEngine==="v5-transformer";text:genWeights.currentIndex<0?"训练检查点 · 明确选择，不替换旧模型":((genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0?(genWeights.model[genWeights.currentIndex].generation_permit?"当前组合已有预认证；导出仍需整谱验收":"当前组合可试运行；导出须通过整谱验收"):"当前组合不受支持，禁止启动");color:genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))<0?"#a44468":Theme.secondary;font.pixelSize:12}
                                             RowLayout {Layout.fillWidth:true;visible:root.generationEngine==="v5-transformer"
                                                 SoftCombo {id:genWeights;objectName:"generationCheckpointPicker";Layout.fillWidth:true;Layout.minimumWidth:0;model:[];textRole:"label";valueRole:"path";enabled:!generation.active
+                                                    onActivated: root.generationCheckpointExplicit=true
                                                     displayText:currentIndex>=0?currentText:"请选择刚训练的检查点"
                                                 }
                                             }
@@ -602,7 +617,7 @@ ApplicationWindow {
                                                 FancyButton {text:"浏览";enabled:!generation.active;onClicked:root.pick("source_dir",genMertModel)}
                                             }
                                             Flow{Layout.fillWidth:true;spacing:9
-                                                FancyButton{objectName:"generationStart";text:v5.active&&root.generationEngine==="v5"?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v5.active||root.generationEngine==="v5")&&!root.legacyBusy&&audioField.text.trim().length>0&&(modeBox.currentIndex===0||chartField.text.trim().length>0)&&(root.generationEngine==="v5-transformer"?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:root.generationEngine==="v5"?!!v5.checkpoint:false);disabledReason:!audioField.text.trim().length?"请选择音频":modeBox.currentIndex===1&&!chartField.text.trim().length?"Fit 模式请选择原谱":v3.active?"请先暂停 V3 任务":v5.active&&root.generationEngine!=="v5"?"训练期间请选择配置规划器基线，或先暂停/停止训练":root.generationEngine==="v5-transformer"?"请选择支持当前组合的训练检查点":"没有可用模型";onClicked:backend.startGenerate(root.generationValues())}
+                                                FancyButton{objectName:"generationStart";text:v5.active&&root.generationEngine==="v5"?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v5.active||root.generationEngine==="v5")&&!root.legacyBusy&&root.generationMertReady&&audioField.text.trim().length>0&&(modeBox.currentIndex===0||chartField.text.trim().length>0)&&(root.generationEngine==="v5-transformer"?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:root.generationEngine==="v5"?!!v5.checkpoint:false);disabledReason:!root.generationMertReady?"请选择此检查点训练时使用的本地 MERT 模型目录":!audioField.text.trim().length?"请选择音频":modeBox.currentIndex===1&&!chartField.text.trim().length?"Fit 模式请选择原谱":v3.active?"请先暂停 V3 任务":v5.active&&root.generationEngine!=="v5"?"训练期间请选择配置规划器基线，或先暂停/停止训练":root.generationEngine==="v5-transformer"?"请选择支持当前组合的训练检查点":"没有可用模型";onClicked:backend.startGenerate(root.generationValues())}
                                                 FancyButton{text:"停止生成";danger:true;enabled:!!generation.active;disabledReason:"没有运行中的生成任务";onClicked:backend.stopGenerate()}
                                             }
                                         }

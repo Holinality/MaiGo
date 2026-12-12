@@ -1,6 +1,6 @@
 """Functional structure inference with vendored All-In-One 1.1.0."""
 from __future__ import annotations
-import hashlib,json,math,sys
+import hashlib,json,math
 from pathlib import Path
 import numpy as np
 
@@ -47,7 +47,8 @@ def _spectrogram_audio(audio,sr):
 
 
 def _demix_spectrograms(audio,device):
-    if str(VENDOR) not in sys.path:sys.path.insert(0,str(VENDOR))
+    from structure_runtime import prepare_structure_runtime
+    prepare_structure_runtime(VENDOR)
     import soundfile as sf
     from scipy.signal import resample_poly
     import torch
@@ -80,7 +81,8 @@ def analyze(audio,cache,device='cuda'):
     if output.is_file():
         value=json.loads(output.read_text(encoding='utf-8'))
         if value.get('analyzer')==ANALYZER:return value
-    if str(VENDOR) not in sys.path:sys.path.insert(0,str(VENDOR))
+    from structure_runtime import prepare_structure_runtime
+    prepare_structure_runtime(VENDOR)
     spec=_demix_spectrograms(audio,device)
     length=min(map(len,spec));spec=spec[:,:length]
     from allin1.models import load_pretrained_model

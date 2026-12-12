@@ -18,7 +18,7 @@ MaiGo!!!!! 能从音频分析节奏并生成 simai 谱面，也能保留原谱�
 
 ## 首次安装
 
-1. 用有仓库访问权限的 GitHub 账号下载当前源码 ZIP，解压到可写目录。
+1. 下载当前源码 ZIP，解压到可写目录。
 2. 下载 `MCT_baseline_assets_0.4.3.zip`，保持 ZIP 格式，放在解压后的项目根目录。文件名沿用配置库首次发布时的版本。
 3. 双击 `一键搭建并启动.cmd`。机器已有 Python 3.11 x64 时会直接使用，缺少时会尝试通过 Windows 程序包管理器安装。脚本按 NVIDIA 显卡选择 PyTorch，安装依赖、导入配置库并运行检查，通过后打开桌面界面。
 4. 以后双击 `启动MaiGo.cmd`。想先装环境、稍后再开界面时，运行 `一键配置环境.cmd`。
@@ -54,12 +54,15 @@ V5 MERT 训练需要同时包含 MERT 语义和原生小节特征的缓存。已
 
 ## 文档与仓库
 
+模型名称与软件版本分别记录。首个命名模型使用 **Anon**，同一名称可以保留多个修订版。训练得到的权重先作为候选；通过歌曲隔离的测试集和 Audio／Fit 生成对照后，才能设为默认模型。仓库目前附带的仍是配置规划器基线，未包含 Anon 权重。[命名模型与验证](docs/NAMED_MODELS.md)
+
 - [安装、离线部署和多显卡](docs/INSTALLATION.md)
 - [显卡兼容和诊断](docs/COMPATIBILITY.md)
 - [本次更新内容](docs/CHANGELOG.md)
 - [谱面评分](docs/SCORING.md)
 - [常见问题](docs/TROUBLESHOOTING.md)
 - [第三方依赖](docs/THIRD_PARTY_NOTICES.md)
+- [运行问题核查与修复](docs/AUDIT_20261211.md)
 
 项目名称统一为 **MaiGo!!!!!**，GitHub 地址为 [Holinality/MaiGo](https://github.com/Holinality/MaiGo)。GitHub 的仓库名称采用可用于地址的 `MaiGo`。
 

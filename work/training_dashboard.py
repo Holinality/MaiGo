@@ -233,6 +233,8 @@ def process_family(process: psutil.Process) -> list[psutil.Process]:
 def run_preflight() -> str:
     python = python_executable()
     script = ROOT / "work" / "preflight_5070.py"
+    if not script.is_file():
+        raise ValueError('此安装不包含旧版 V2 训练预检，请使用训练工作台的当前 Transformer 入口')
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     result = subprocess.run([str(python), str(script)], cwd=ROOT, capture_output=True,
                             text=True, encoding='utf-8', timeout=180, creationflags=flags)
@@ -250,12 +252,14 @@ def start_training() -> dict:
     state, _ = process_state()
     if state != "stopped":
         raise RuntimeError("训练进程已经存在")
-    preflight = run_preflight()
     python = python_executable()
     script = ROOT / "work" / "train_transformer_5070.py"
     latest = OUTPUT / "latest.pt"
     baseline = ROOT / "checkpoint" / "m40_epoch3_latest.pt"
     resume = latest if latest.is_file() else baseline
+    if not script.is_file() or not resume.is_file():
+        raise ValueError('旧版 V2 训练脚本或恢复权重缺失，请使用训练工作台的当前 Transformer 入口')
+    preflight = run_preflight()
     command = [str(python), "-u", str(script), "--config", str(CONFIG_PATH),
                "--train", "--resume", str(resume)]
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -466,7 +470,7 @@ def generation_info() -> dict:
             result={'passed':composition.get('passed',False),'playability':'passed' if composition.get('passed') else 'rejected',
                     'core_version':composition.get('core_version'),
                     'static_count':final_gate.get('static_count'),'dynamic_count':final_gate.get('dynamic_count'),
-                    'checkpoint':(composition.get('transformer') or {}).get('checkpoint') or composition.get('checkpoint',f'{CORE_VERSION} 配置规划器'),'report':str(output.parent/'composition.json'),
+                    'checkpoint':composition_checkpoint(composition),'report':str(output.parent/'composition.json'),
                     'timing':composition.get('timing',{}),
                     'slides':composition.get('quality',{}).get('metrics',{}).get('slides')}
             score = composition.get('chart_score') or {}
@@ -521,34 +525,17 @@ def read_tail(path: Path, max_bytes: int = 24000) -> str:
         return "尚无日志。"
 
 
-def pick_path(kind: str) -> str:
-    import tkinter as tk
-    from tkinter import filedialog
+def composition_checkpoint(composition):
+    for key in ('transformer','planner'):
+        value=composition.get(key)
+        if isinstance(value,dict):value=value.get('checkpoint')
+        if isinstance(value,str) and value:return value
+    return composition.get('checkpoint') or f'{CORE_VERSION} 配置规划器'
 
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes("-topmost", True)
-    try:
-        if kind == "audio":
-            value = filedialog.askopenfilename(title="选择音频", filetypes=[
-                ("音频文件", "*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma"),
-                ("所有文件", "*.*"),
-            ])
-        elif kind == "chart":
-            value = filedialog.askopenfilename(title="选择谱面", filetypes=[
-                ("maimai 谱面", "maidata.txt *.simai *.txt"), ("所有文件", "*.*")])
-        elif kind == "sections":
-            value = filedialog.askopenfilename(title="选择段落标注", filetypes=[("段落标注", "*.json *.csv *.lab"), ("所有文件", "*.*")])
-        elif kind == "output":
-            value = filedialog.askdirectory(title="选择生成结果目录")
-        elif kind == "miacode":
-            value = filedialog.askopenfilename(title="选择 MiaCode.exe", filetypes=[
-                ("MiaCode", "MiaCode.exe"), ("可执行文件", "*.exe"), ("所有文件", "*.*")])
-        else:
-            raise ValueError("未知的选择器类型")
-        return value or ""
-    finally:
-        root.destroy()
+
+def pick_path(kind: str) -> str:
+    from native_file_dialog import pick_path as isolated_picker
+    return isolated_picker(kind)
 
 
 def start_generation(options: dict) -> dict:
@@ -628,12 +615,8 @@ def start_generation(options: dict) -> dict:
         choices=v4_state.get('generation_checkpoints',[])
         selected=next((item for item in choices if item['path']==checkpoint_key),None)
         if selected is None:raise ValueError(f'请明确选择 {CORE_VERSION} Transformer 检查点；不会换用规划器或旧模型')
-        if selected.get('mert_local_model_sha256'):
-            if not mert_model_raw:raise ValueError('请选择此检查点训练时使用的本地 MERT 模型目录')
-            mert_model=Path(mert_model_raw).expanduser().resolve()
-            if not mert_model.is_dir():raise ValueError('本地 MERT 模型目录不存在')
-        elif mert_model_raw:
-            raise ValueError('此检查点使用官方 MERT，请留空本地模型目录')
+        from generation_preflight import generation_mert_model
+        mert_model=generation_mert_model(selected,mert_model_raw)
         checkpoint=Path(selected['path'])
         planner_checkpoint=v4_state.get('checkpoint')
         if not planner_checkpoint or not Path(planner_checkpoint).is_file():
@@ -1057,6 +1040,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("请求内容必须是 JSON 对象")
             path = self.path.split("?", 1)[0]
+            if path == '/api/pick':
+                # A modal picker must not hold the lock used to pause/stop training.
+                self.send_json(200, {'ok':True,'path':pick_path(str(data.get('kind','')))})
+                return
             with CONTROL_LOCK:
                 if path.startswith(('/api/v5/','/api/v4/')):
                     action = path.rsplit('/',1)[-1]
@@ -1080,8 +1067,6 @@ class Handler(BaseHTTPRequestHandler):
                     result = set_training_deadline(float(data.get("hours", 0)))
                 elif path == "/api/config":
                     result = update_config(data)
-                elif path == "/api/pick":
-                    result = {"ok": True, "path": pick_path(str(data.get("kind", "")))}
                 elif path == "/api/tools/miacode":
                     configured = save_miacode(str(data.get('path', '')))
                     result = {'ok': True, 'message': '已保存 MiaCode 路径', 'path': str(configured),

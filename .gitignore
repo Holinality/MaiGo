@@ -44,3 +44,6 @@ checks/*.local.json
 !checks/compatibility-summary.json
 configs/*.bak
 work/vendor/MiaView_Web/player/
+
+# Machine-local named-model selections
+models/registry.json
