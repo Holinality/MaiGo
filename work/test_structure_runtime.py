@@ -53,7 +53,7 @@ class StructureRuntimeTests(unittest.TestCase):
                 return None if path is None else original(name,path,target)
             with patch('structure_runtime.machinery.PathFinder.find_spec',side_effect=search):
                 found=finder.find_spec('retrying')
-            self.assertEqual(Path(found.origin),root/'retrying.py')
+            self.assertTrue(Path(found.origin).samefile(root/'retrying.py'))
 
     def test_runtime_is_idempotent_and_leaves_native_module_and_search_path_intact(self):
         with TemporaryDirectory() as directory:
