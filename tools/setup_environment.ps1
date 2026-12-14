@@ -122,7 +122,8 @@ function Setup-Environment {
     Invoke-Checked $venvPython @('-X', 'utf8', (Join-Path $repoRoot 'tools\fetch_checker.py')) '独立检查器准备失败'
     if (!$Offline) {
         $player = Join-Path $repoRoot 'work\vendor\MiaView_Web\player\MIAVIEW_LOCAL.json'
-        if (!(Test-Path -LiteralPath $player -PathType Leaf)) {
+        $rendererManifest = Join-Path $repoRoot 'work\vendor\MiaView_Web\player\renderer\artifact-manifest.json'
+        if (!(Test-Path -LiteralPath $player -PathType Leaf) -or !(Test-Path -LiteralPath $rendererManifest -PathType Leaf)) {
             try {
                 Invoke-Checked $venvPython @('-X', 'utf8', (Join-Path $repoRoot 'work\tools\fetch_miaview_player.py')) 'MiaView 播放器下载失败'
             } catch {

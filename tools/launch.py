@@ -29,6 +29,7 @@ def apply_gpu_config(path=ROOT / "gpu_config.json"):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--web", action="store_true", help="启动本地网页界面")
+    parser.add_argument("--compare", action="store_true", help="打开桌面谱面对比页并载入已保存的生成参数")
     args = parser.parse_args(argv)
     apply_gpu_config()
     os.environ["MCT_PYTHON"] = str(Path(sys.executable).with_name("python.exe"))
