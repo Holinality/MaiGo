@@ -183,12 +183,12 @@ GlassCard {
         Rectangle {visible:panel.transformerProgress||panel.showPlannerTools;Layout.fillWidth:true;implicitHeight:165;radius:20;color:"#70ffffff";border.color:"#88cfb9c4"
             ColumnLayout {anchors.fill:parent;anchors.margins:16;spacing:10
                 Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.ink;text:panel.p.error||panel.details.message||("阶段："+(panel.details.stage||"等待")+" · "+(panel.p.batch||0)+" / "+(panel.p.batches||0)+" · Epoch "+(panel.p.epoch||0)+" / "+(panel.p.epochs||epochs.text))}
-                Text {text:"总训练进度 · "+Math.round((panel.details.total||0)*100)+"%";color:Theme.ink;font.bold:true;font.pixelSize:18}
-                ProgressBar {id:overallProgress;Layout.fillWidth:true;implicitHeight:24;from:0;to:1;value:panel.details.total||0
+                Text {text:panel.details.progress_label||("总训练进度 · "+Math.round((panel.details.total||0)*100)+"%");color:Theme.ink;font.bold:true;font.pixelSize:18}
+                ProgressBar {id:overallProgress;Layout.fillWidth:true;implicitHeight:24;from:0;to:1;value:panel.details.progress_fraction??panel.details.total??0
                     background:Rectangle {radius:10;color:"#bfdccbd2"}
                     contentItem:Item {Rectangle {width:parent.width*overallProgress.visualPosition;height:parent.height;radius:10;color:Theme.accent;Behavior on width {NumberAnimation {duration:450;easing.type:Easing.OutCubic}}}}
                 }
-                Text {text:"当前阶段进度 · "+Math.round((panel.details.batch||0)*100)+"% · "+(panel.details.stage||"等待");color:Theme.secondary}
+                Text {Layout.fillWidth:true;wrapMode:Text.Wrap;visible:!!text;text:panel.details.progress_note??("当前阶段进度 · "+Math.round((panel.details.batch||0)*100)+"% · "+(panel.details.stage||"等待"));color:Theme.secondary}
                 Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.secondary;visible:!!panel.p.training_version;text:"任务训练目标 · "+(panel.p.training_version||"")}
             }
         }
