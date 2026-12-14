@@ -1,0 +1,222 @@
+"""Destination-clock constraints for authored and generated Simai gestures."""
+from fractions import Fraction
+from functools import lru_cache
+import re
+
+
+def recovery_seconds(level):
+    """A design limit for EACH transitions, not a measurement of player skill."""
+    return min(.125, max(.078, .100 - .012 * (float(level) - 13.5)))
+
+
+def rapid(gap, level):
+    return 0 < gap <= recovery_seconds(level) + 1e-6
+
+
+def _pad(token):
+    if isinstance(token, dict):
+        token = token['text']
+    return token[:2] if token[0] in 'ABDE' else token[0]
+
+
+def conflict(left, right):
+    if len(left) > 1 or len(right) > 1:
+        return 'rapid_each'
+    if _pad(left[0]) == _pad(right[0]):
+        return 'rapid_repeat'
+    return None
+
+
+def _runs(actions, limit):
+    """Track an anchored hand even if its partner changes pads or rests."""
+    streaks = {}
+    last = None
+    for when, pads in actions:
+        if last is None or when-last > 3.5 * limit:
+            streaks = {}
+        streaks = {pad: streaks.get(pad, 0)+1 for pad in pads}
+        yield when, max(streaks.values(), default=0)
+        last = when
+
+
+def _pads(objects):
+    return tuple(_pad(t) for t in objects)
+
+
+def report(cells, level):
+    active = [cell for cell in cells if cell['objects']]
+    nearby = 0
+    issues = []
+    for a, b in zip(active, active[1:]):
+        gap = float(Fraction(b['start']) - Fraction(a['start']))
+        if rapid(gap, level):
+            nearby += 1
+            reason = conflict(a['objects'], b['objects'])
+            if reason:
+                issues.append(dict(reason=reason, start_seconds=round(float(Fraction(a['start'])), 6),
+                                   gap_ms=round(gap * 1000, 3)))
+    actions = [(float(Fraction(c['start'])), _pads(c['objects'])) for c in active]
+    runs = list(_runs(actions, recovery_seconds(level) + 1e-6))
+    for when, length in runs:
+        if length == 4:
+            issues.append(dict(reason='fixed_lane_streak', start_seconds=round(when, 6)))
+    return dict(window_ms=round(1000*recovery_seconds(level), 3), rapid_pairs=nearby,
+                longest_fixed_lane=max((n for _,n in runs),default=0), conflicts=issues)
+
+
+@lru_cache(maxsize=8192)
+def _beats(value):
+    return float(Fraction(value))
+
+
+def _fast_indices(times, threshold):
+    return tuple(i for i in range(1, len(times)) if 0 < times[i]-times[i-1] <= threshold)
+
+
+def _fits(events, indices, times, limit):
+    if not all(conflict(events[i-1]['objects'], events[i]['objects']) is None for i in indices):
+        return False
+    actions = ((t, _pads(e['objects'])) for t,e in zip(times,events))
+    return all(length < 4 for _,length in _runs(actions,limit))
+
+
+def _repeat_cost(length, gap):
+    if length < 2 or gap > .35:
+        return 0.
+    return (.85 if length == 2 else 3.5) * min(1., max(.2, (.38-gap)/.21))
+
+
+def alternating_sweeps(events,times,limit):
+    """Interleave two neighbouring Touch arcs on a compressed Fit grid.
+
+    Each hand keeps its own ordered arc. Only propose variants for plain
+    single Touches on one ring, never Hold, fireworks or slide movements.
+    """
+    start=0
+    while start<len(events):
+        group=events[start]['objects']
+        if len(group)!=1 or not re.fullmatch('[ABDE][1-8]',group[0]):
+            start+=1
+            continue
+        ring=group[0][0]
+        stop=start+1
+        while stop<len(events) and times[stop]-times[stop-1]<=2*limit:
+            following=events[stop]['objects']
+            if len(following)!=1 or not re.fullmatch(ring+'[1-8]',following[0]):
+                break
+            stop+=1
+        run=[e['objects'][0] for e in events[start:stop]]
+        size=len(run)
+        if (size in (4,6,8) and len(set(run))==size and
+                sum(times[j]-times[j-1]<=limit for j in range(start+1,stop))>=2):
+            left,right=run[:size//2],run[size//2:]
+            def direction(arc):
+                return {(int(b[1])-int(a[1]))%8 for a,b in zip(arc,arc[1:])}
+            if (direction(left),direction(right)) in (({1},{7}),({7},{1})):
+                for first,second in ((left,right),(right,left)):
+                    order=[pad for pair in zip(first,second) for pad in pair]
+                    revised=list(events)
+                    revised[start:stop]=[dict(e,objects=[pad]) for e,pad in zip(events[start:stop],order)]
+                    yield revised, start, order
+        start=stop
+
+
+class TempoGuard:
+    """Filter before the shortlist, and check actual joins after placement."""
+    def __init__(self, segments, level):
+        self.level = level
+        self.segments = segments
+        self.limit = recovery_seconds(level) + 1e-6
+        self.by_start = {s['start_seconds']: i for i, s in enumerate(segments)}
+        self.fixed = {}
+        self.enter_single = set()
+        self.leave_single = set()
+        self.edges = {}
+        self.audio_ok = {}
+        last = None
+        for i, s in enumerate(segments):
+            if 'source_events' in s:
+                times = tuple(float(Fraction(e['start'])) for e in s['source_events'])
+            elif 'when_beats' in s:
+                times = self._audio_times(s, s['when_beats'])
+            else:
+                continue
+            if not times:
+                continue
+            self.fixed[i] = (times, _fast_indices(times, self.limit))
+            if last is not None and 0 < times[0] - last[1] <= self.limit:
+                self.enter_single.add(i)
+                self.leave_single.add(last[0])
+            last = i, times[-1]
+
+    @staticmethod
+    def _audio_times(s, beats):
+        return tuple(s['start_seconds'] + _beats(b) * 60 / s['bpm'] for b in beats)
+
+    def fits(self, index, row, bpm):
+        events = row['events']
+        if index in self.fixed:
+            times, indices = self.fixed[index]
+            return (len(events) == len(times) and
+                    (index not in self.enter_single or len(events[0]['objects']) == 1) and
+                    (index not in self.leave_single or len(events[-1]['objects']) == 1) and
+                    _fits(events, indices, times, self.limit))
+        key = row['id'], bpm
+        if key not in self.audio_ok:
+            beats = tuple(_beats(e['beat']) for e in events)
+            limit = self.limit*bpm/60
+            self.audio_ok[key] = _fits(events, _fast_indices(beats, limit), beats, limit)
+        return self.audio_ok[key]
+
+    def sweep_choices(self,index,choices,flow,banned):
+        if index not in self.fixed or len(self.fixed[index][1])<2:
+            return choices
+        from when_what_where import geometry_key
+        times=self.fixed[index][0]
+        segment=self.segments[index]
+        added=[]
+        for score,row in choices:
+            if row.get('abac_style') or row.get('donor_blocks'):
+                continue
+            for events,start,order in alternating_sweeps(row['events'],times,self.limit):
+                identity=f"sweep:{row['id']}:{start}:{''.join(order)}"
+                if identity in banned:
+                    continue
+                # Only the ordering of the same plain Touch pads changes.
+                # All duration, family, and outer motion metrics are invariant.
+                variant=dict(row,id=identity,events=events,source_id=row.get('source_id',row['id']),
+                             touch_sweep=dict(start=start,order=order),where_geometry=geometry_key(events))
+                if (self.fits(index,variant,segment['bpm']) and
+                        flow.selection_cost(index,segment,variant)+.2<flow.selection_cost(index,segment,row)):
+                    added.append((score,variant))
+        return choices+added
+
+    def boundary(self, index, segment, row):
+        key = index, row['id']
+        if key not in self.edges:
+            times = (self.fixed[index][0] if index in self.fixed else
+                     self._audio_times(segment, (e['beat'] for e in row['events'])))
+            actions = tuple((t,_pads(e['objects'])) for t,e in zip(times,row['events']))
+            cost = sum(_repeat_cost(n,t-times[i-1]) for i,(t,n) in enumerate(_runs(actions,self.limit)) if i)
+            self.edges[key] = (actions[:3], actions[-3:], cost)
+        return self.edges[key]
+
+    def outgoing(self, segments, path):
+        tail = ()
+        for j in range(len(path)-1,-1,-1):
+            if path[j]:
+                tail = self.boundary(j,segments[j],path[j])[1] + tail
+                if len(tail) >= 3:
+                    break
+        return tail[-3:]
+
+    def join_cost(self, tail, head):
+        gap = head[0][0] - tail[-1][0]
+        if gap <= 0 or (gap <= self.limit and conflict(tail[-1][1],head[0][1])):
+            return None
+        if gap > 3.5*self.limit or not set(tail[-1][1]).intersection(head[0][1]):
+            return 0.
+        runs = list(_runs(tail+head,self.limit))[len(tail):]
+        if any(n >= 4 for _,n in runs):
+            return None
+        return _repeat_cost(runs[0][1],gap)

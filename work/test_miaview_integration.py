@@ -19,6 +19,7 @@ class MiaViewIntegrationTests(unittest.TestCase):
         self.assertEqual(metadata['schema'], 'maigo-miaview-local/1')
         self.assertEqual(metadata['build']['protocolVersion'], 1)
         self.assertGreaterEqual(len(metadata['files']), 40)
+        self.assertIn('renderer/artifact-manifest.json', {item['path'] for item in metadata['files']})
         for item in metadata['files']:
             path = self.player / item['path']
             with self.subTest(path=item['path']):

@@ -11,6 +11,24 @@ def chart(events):
 
 
 class HumanLikenessTests(unittest.TestCase):
+    def test_mirrored_each_is_unordered_in_chart_scoring_only(self):
+        from chart_schema_v3 import parse_chart
+        from human_likeness import _motif_signature, _phrase_rows
+        text = chart(['4/6', '4/7', '1', '2', '3/5', '2/5', '8', '7'])
+        rows = _phrase_rows(parse_chart(text, 5), width=4)
+        self.assertNotEqual(_motif_signature(rows[0]), _motif_signature(rows[1]))
+        self.assertEqual(_motif_signature(rows[0])[1][0], (0, 2))
+        score = analyze(text, 5)['dimensions']['motif_grammar']
+        self.assertEqual(score['unique_motifs'], 1)
+        self.assertEqual(score['adjacent_reuse_ratio'], 1.)
+
+    def test_each_preserves_which_key_is_held(self):
+        first = ['1h[4:1]/3', '4', '5', '6']
+        for pair, unique in [('3/1h[4:1]', 1), ('1/3h[4:1]', 2)]:
+            text = chart(first + [pair] + first[1:])
+            score = analyze(text, 5)['dimensions']['motif_grammar']
+            self.assertEqual(score['unique_motifs'], unique)
+
     def test_standalone_scoring_locates_an_occupied_hand_after_a_quiet_phrase(self):
         # One hand is still holding button 1 when two new keys arrive on beat 16.
         events = ['1h[1:5]'] + [''] * 7 + ['4'] + [''] * 7

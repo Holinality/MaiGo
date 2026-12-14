@@ -13,6 +13,23 @@ def row(provider, kind='standard', constant=12.4, identity='8'):
                 chart_type=kind, constant=constant)
 
 class CatalogTests(unittest.TestCase):
+    def test_only_the_bundled_example_can_start_without_catalog(self):
+        import mct_v4_dashboard as dashboard
+        with TemporaryDirectory() as tmp,patch.object(dashboard,'ROOT',Path(tmp)):
+            demo=Path(tmp)/'examples'/'training-demo'
+            song=demo/'[DX] Example'
+            song.mkdir(parents=True)
+            (song/'maidata.txt').write_text('&title=Example\n&lv_5=12.1\n&inote_5=(120){4}1,E\n',encoding='utf8')
+            report=audit_training_source(demo,None)
+            self.assertTrue(report['local_demo_only'])
+            self.assertEqual(report['counts'],{'weak':1})
+            self.assertEqual(report['charts'][0]['level_source'],'local_display_approximation')
+            self.assertEqual(report['charts'][0]['chart_type'],'dx')
+            with self.assertRaisesRegex(ValueError,'核对报告'):
+                audit_training_source(song,None)
+            with self.assertRaisesRegex(ValueError,'snapshot.json'):
+                audit_training_source(demo,Path(tmp)/'broken-catalog')
+
     def test_selected_source_is_audited_before_training(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp); catalog=root/'catalog'

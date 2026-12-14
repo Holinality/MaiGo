@@ -33,6 +33,33 @@ ApplicationWindow {
     property var progress: v3.progress || ({})
     property var config: v3.config || ({})
     property var generation: st.generation || ({})
+    readonly property var savedPair: st.preview_pair || ({})
+    property bool compareRequested: Qt.application.arguments.indexOf("--compare") >= 0
+    function loadComparison() {
+        if (!savedPair.album || generation.active) return
+        const selected = genWeights.indexOfValue(savedPair.checkpoint)
+        const engine = checkpointBox.indexOfValue("v5-transformer")
+        if (selected < 0 || engine < 0) return
+        generationEngineExplicit = true
+        generationCheckpointExplicit = true
+        checkpointBox.currentIndex = engine
+        genWeights.currentIndex = selected
+        audioField.text = savedPair.audio
+        chartField.text = savedPair.source
+        outputField.text = ""
+        sectionsField.text = ""
+        chartTypeBox.currentIndex = 0
+        modeBox.currentIndex = 1
+        difficultyBox.currentIndex = savedPair.difficulty - 2
+        levelField.text = String(savedPair.level)
+        bpmField.text = String(savedPair.bpm)
+        offsetField.text = String(savedPair.offset)
+        seedField.text = String(savedPair.seed)
+        gameVersionBox.currentIndex = 0
+        planningBox.currentIndex = 0
+        compareRequested = false
+        root.page = 2
+    }
     property var tools: st.tools || ({})
     property bool stopArmed: false
     property bool legacyBusy: !!generation.active || ((st.training || {}).state === "running") || ((st.training || {}).state === "paused")
@@ -523,6 +550,25 @@ ApplicationWindow {
                             ScrollBar.vertical: SoftScrollBar {}
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                             ColumnLayout{width:generationScroll.availableWidth;spacing:14
+                                GlassCard {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 88
+                                    visible: !!root.savedPair.album
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 15
+                                        spacing: 10
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 5
+                                            Text {Layout.fillWidth:true; text:root.savedPair.title||""; textFormat:Text.PlainText; elide:Text.ElideRight; font.family:"Microsoft YaHei UI";font.pixelSize:17;font.bold:true;color:Theme.ink}
+                                            Text {Layout.fillWidth:true; text:root.savedPair.description||""; textFormat:Text.PlainText; elide:Text.ElideRight; font.family:"Microsoft YaHei UI";font.pixelSize:12;color:Theme.secondary}
+                                        }
+                                        FancyButton {text:"载入参数"; enabled:!generation.active&&!backend.actionPending;onClicked:root.loadComparison()}
+                                        FancyButton {text:"MiaView · Fit"; objectName:"savedFit"; primary:true;enabled:backend.connected&&!backend.actionPending;onClicked:backend.openSavedPreview("Fit")}
+                                        FancyButton {text:"MiaView · Audio"; objectName:"savedAudio"; primary:true;enabled:backend.connected&&!backend.actionPending;onClicked:backend.openSavedPreview("Audio")}
+                                    }
+                                }
                                 RowLayout{Layout.fillWidth:true;Text{text:"谱面生成 / 修改";color:Theme.ink;font.family:"Microsoft YaHei UI";font.pixelSize:19;font.weight:Font.Bold} Item{Layout.fillWidth:true} Pill{text:generation.active?(generation.progress_stalled?"日志未更新":"运行中"):({completed:"验收通过",cancelled:"已取消",failed:"生成失败",interrupted:"异常中断",rejected:"验收未通过"})[generation.state]||"未运行"}}
                                 Text{Layout.fillWidth:true;visible:!!generation.progress_stalled;text:"生成进程仍在，但超过 3 分钟没有日志更新。可查看任务日志或停止本次生成；不会误报为已完成。";wrapMode:Text.Wrap;color:"#a44468";font.pixelSize:12}
                                 Text{Layout.fillWidth:true;visible:!!generation.error;text:generation.error||"";wrapMode:Text.Wrap;color:"#a44468";font.pixelSize:13}
@@ -617,7 +663,7 @@ ApplicationWindow {
                                                 FancyButton {text:"浏览";enabled:!generation.active;onClicked:root.pick("source_dir",genMertModel)}
                                             }
                                             Flow{Layout.fillWidth:true;spacing:9
-                                                FancyButton{objectName:"generationStart";text:v5.active&&root.generationEngine==="v5"?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v5.active||root.generationEngine==="v5")&&!root.legacyBusy&&root.generationMertReady&&audioField.text.trim().length>0&&(modeBox.currentIndex===0||chartField.text.trim().length>0)&&(root.generationEngine==="v5-transformer"?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:root.generationEngine==="v5"?!!v5.checkpoint:false);disabledReason:!root.generationMertReady?"请选择此检查点训练时使用的本地 MERT 模型目录":!audioField.text.trim().length?"请选择音频":modeBox.currentIndex===1&&!chartField.text.trim().length?"Fit 模式请选择原谱":v3.active?"请先暂停 V3 任务":v5.active&&root.generationEngine!=="v5"?"训练期间请选择配置规划器基线，或先暂停/停止训练":root.generationEngine==="v5-transformer"?"请选择支持当前组合的训练检查点":"没有可用模型";onClicked:backend.startGenerate(root.generationValues())}
+                                                FancyButton{objectName:"generationStart";text:v5.active&&root.generationEngine==="v5"?"暂停训练并用基线生成":"开始生成";primary:true;enabled:backend.connected&&!backend.actionPending&&!generation.active&&!v3.active&&(!v5.active||root.generationEngine==="v5"||(v5.progress||{}).state==="paused")&&!root.legacyBusy&&root.generationMertReady&&audioField.text.trim().length>0&&(modeBox.currentIndex===0||chartField.text.trim().length>0)&&(root.generationEngine==="v5-transformer"?genWeights.currentIndex>=0&&(genWeights.model[genWeights.currentIndex].capabilities||[]).indexOf((chartTypeBox.currentIndex===0?"dx":"standard")+":"+(modeBox.currentIndex===0?"audio":"fit")+":d"+(difficultyBox.currentIndex+2))>=0:root.generationEngine==="v5"?!!v5.checkpoint:false);disabledReason:!root.generationMertReady?"请选择此检查点训练时使用的本地 MERT 模型目录":!audioField.text.trim().length?"请选择音频":modeBox.currentIndex===1&&!chartField.text.trim().length?"Fit 模式请选择原谱":v3.active?"请先暂停 V3 任务":v5.active&&(v5.progress||{}).state!=="paused"&&root.generationEngine!=="v5"?"训练期间请选择配置规划器基线，或先暂停/停止训练":root.generationEngine==="v5-transformer"?"请选择支持当前组合的训练检查点":"没有可用模型";onClicked:backend.startGenerate(root.generationValues())}
                                                 FancyButton{text:"停止生成";danger:true;enabled:!!generation.active;disabledReason:"没有运行中的生成任务";onClicked:backend.stopGenerate()}
                                             }
                                         }
@@ -726,6 +772,7 @@ ApplicationWindow {
         function onStatusChanged() {
             root.loadGameVersions()
             root.syncGenerationOptions()
+            if (root.compareRequested && root.savedPair.album) root.loadComparison()
             if (!root.formLoaded || (!root.formDirty && !root.v3.active)) root.loadV3Form()
         }
     }

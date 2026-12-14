@@ -18,7 +18,8 @@ class TinyDataset:
     def sample_weights(self):return [1.]
     def prepare_hand_flow(self):
         self.hand_flow = True
-    def prepare_hand_reach(self):
+    def prepare_hand_reach(self, *, tempo=False):
+        self.tempo=tempo
         return dict(windows=0,pairs=0,cross_window_pairs=0)
     def prepare_fixed_clock(self):
         return dict(negatives=0, skipped_charts=0)
@@ -36,6 +37,8 @@ class TinyDataset:
                     target_prefix=1 if self.split=='train' else 0)
         if getattr(self,'hand_flow',False):
             item.update(hand_flow_positions=[1],hand_flow_boundary=[2])
+        if getattr(self,'tempo',False):
+            item['tempo_examples']=[(2,'1',1.,0)]
         return item
 
 @unittest.skipUnless(torch.cuda.is_available(),'CUDA unavailable')
@@ -158,6 +161,8 @@ class TrainTests(unittest.TestCase):
                 self.assertIn('phrase_articulation',progress['loss_parts'])
                 self.assertIn('articulation_allocation',progress['loss_parts'])
                 self.assertGreater(progress['loss_parts']['hand_geometry'],0)
+                self.assertGreater(progress['loss_parts']['tempo_hand'],0)
+                self.assertGreater(progress['validation_tempo_loss'],0)
                 self.assertIn('validation_token_loss',progress)
                 best=json.loads((first/'best.json').read_text(encoding='utf-8'))
                 self.assertEqual(Path(best['checkpoint']),latest(first))

@@ -60,12 +60,17 @@ def find_miacode(extra=()):
     return None
 
 
+def miaview_ready(player):
+    required = ('sdk/index.mjs', 'renderer/index.html', 'renderer/build-identity.json',
+                'renderer/artifact-manifest.json', 'renderer/miacode-preview.js',
+                'renderer/miacode-preview.wasm')
+    return all((player / name).is_file() for name in required)
+
+
 def tool_status(extra=()):
     mia = find_miacode(extra)
     renderer = MIAVIEW_PLAYER / 'renderer'
-    player_ready = (MIAVIEW_PLAYER / 'sdk' / 'index.mjs').is_file() and \
-                   (renderer / 'miacode-preview.js').is_file() and \
-                   (renderer / 'miacode-preview.wasm').is_file()
+    player_ready = miaview_ready(MIAVIEW_PLAYER)
     player_version = None
     try:
         identity = json.loads((renderer / 'build-identity.json').read_text(encoding='utf-8'))

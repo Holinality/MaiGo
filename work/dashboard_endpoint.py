@@ -25,7 +25,8 @@ def local_url(port: int) -> str:
 def identity_payload(root: Path, *, training_version=VERSION) -> dict:
     return {'release_root': str(root), 'app_name': APP_NAME,
             'release_name': RELEASE_NAME, 'release_version': VERSION,
-            'training_release': training_version, 'core_version': CORE_VERSION}
+            'training_release': training_version, 'core_version': CORE_VERSION,
+            'comparison_preview': True}
 
 
 def _same_root(payload: dict, root: Path) -> bool:
@@ -100,7 +101,7 @@ def _task_active(payload: dict) -> bool:
     )
 
 
-def select_endpoint(root: Path, preferred: int | None = None) -> tuple[int, bool]:
+def select_endpoint(root: Path, preferred: int | None = None, *, require_comparison=False) -> tuple[int, bool]:
     """Reuse this release's listener or return the first usable nearby port."""
     preferred = preferred_port() if preferred is None else preferred
     if not 1 <= preferred <= 65535:
@@ -124,6 +125,10 @@ def select_endpoint(root: Path, preferred: int | None = None) -> tuple[int, bool
                 if _task_active(state):
                     raise DashboardIdentityError('旧版后台仍有任务，结束或停止任务后再启动新版')
         else:
+            # Same-version dashboards can predate verified paired previews.
+            # Keep the old process untouched and prefer a compatible listener.
+            if require_comparison and state.get('comparison_preview') is not True:
+                continue
             return port, True
     if available is None:
         raise DashboardIdentityError('没有可用的本地服务端口，可设置 MCT_PORT 后重试')

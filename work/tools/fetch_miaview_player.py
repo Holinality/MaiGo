@@ -61,11 +61,12 @@ def download(relative: str, destination: Path) -> tuple[int, str]:
 
 def main() -> None:
     DEST.mkdir(parents=True, exist_ok=True)
-    manifest_path = DEST / "renderer" / "artifact-manifest.json"
-    download("renderer/artifact-manifest.json", manifest_path)
+    manifest_name = "renderer/artifact-manifest.json"
+    manifest_path = DEST / manifest_name
+    size, digest = download(manifest_name, manifest_path)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    entries = []
+    entries = [{"path": manifest_name, "byteSize": size, "sha256": digest}]
     for item in manifest["files"]:
         name = item.get("path")
         if not isinstance(name, str) or name.endswith((".br", ".gz")):

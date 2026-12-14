@@ -71,13 +71,14 @@ class ExportChainRegressions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'MP3 转码改变了音频时间轴'):
                 _verify_timing(audio,rate,target)
 
-    def test_mp3_export_recovers_when_default_encoding_fails_timing_check(self):
+    def test_mp3_verification_keeps_reservoir_across_read_blocks(self):
+        from unittest.mock import patch
         import numpy as np
         import soundfile as sf
         from track_audio import write_track_mp3
 
-        # This pulse train at this exact length reproduces an unreadable
-        # frame in the default libsndfile 1.2.2 MP3 encoder output.
+        # On this pulse train, a seek after every read resets the MPEG bit
+        # reservoir and makes a valid encoding appear to lose alignment.
         rate=22050;frames=275074
         time=np.arange(frames)/rate
         signal=.012*np.sin(2*np.pi*338*time)
@@ -94,7 +95,9 @@ class ExportChainRegressions(unittest.TestCase):
             source=Path(tmp)/'source.wav';target=Path(tmp)/'track.mp3'
             sf.write(source,pcm,rate,subtype='PCM_16')
             original=source.read_bytes()
-            write_track_mp3(source,target)
+            with patch('track_audio.sf.write',wraps=sf.write) as encode:
+                write_track_mp3(source,target)
+                self.assertEqual(encode.call_count,1)
             decoded,decoded_rate=sf.read(target)
             self.assertEqual((len(decoded),decoded_rate),(frames,rate))
             self.assertEqual(source.read_bytes(),original)

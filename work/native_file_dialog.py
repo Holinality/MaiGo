@@ -1,4 +1,4 @@
-"""Run a Web file picker on a disposable process's main Tk thread."""
+"""Run a Web file picker on a disposable process's main GUI thread."""
 from __future__ import annotations
 import argparse
 import json
@@ -6,7 +6,14 @@ from pathlib import Path
 import subprocess
 import threading
 
-KINDS=('audio','chart','sections','output','miacode')
+_PICKERS = {
+    'audio': ('选择音频', (('音频文件', '*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma'),)),
+    'chart': ('选择谱面', (('maimai 谱面', 'maidata.txt *.simai *.txt'),)),
+    'sections': ('选择段落标注', (('段落标注', '*.json *.csv *.lab'),)),
+    'output': ('选择生成结果目录', ()),
+    'miacode': ('选择 MiaCode.exe', (('MiaCode', 'MiaCode.exe'), ('可执行文件', '*.exe'))),
+}
+KINDS=tuple(_PICKERS)
 _PICKER_LOCK=threading.Lock()
 
 
@@ -57,22 +64,24 @@ def choose(kind):
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError('文件选择窗口必须在独立进程的主线程运行')
     if kind not in KINDS:raise ValueError('未知的选择器类型')
-    import tkinter as tk
-    from tkinter import filedialog
+    title, filters = _PICKERS[kind]
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError:
+        from PySide6.QtWidgets import QApplication, QFileDialog
+        # Keep the application alive while the native modal dialog runs.
+        app = QApplication.instance() or QApplication([])
+        if kind == 'output':
+            return QFileDialog.getExistingDirectory(None, title)
+        qt_filter = ';;'.join([f'{label} ({patterns})' for label, patterns in filters] + ['所有文件 (*)'])
+        path, _ = QFileDialog.getOpenFileName(None, title, '', qt_filter)
+        return path
     root=tk.Tk();root.withdraw();root.attributes('-topmost',True)
     try:
-        if kind=='audio':
-            return filedialog.askopenfilename(title='选择音频',parent=root,filetypes=[
-                ('音频文件','*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma'),('所有文件','*.*')])
-        if kind=='chart':
-            return filedialog.askopenfilename(title='选择谱面',parent=root,filetypes=[
-                ('maimai 谱面','maidata.txt *.simai *.txt'),('所有文件','*.*')])
-        if kind=='sections':
-            return filedialog.askopenfilename(title='选择段落标注',parent=root,filetypes=[
-                ('段落标注','*.json *.csv *.lab'),('所有文件','*.*')])
-        if kind=='output':return filedialog.askdirectory(title='选择生成结果目录',parent=root)
-        return filedialog.askopenfilename(title='选择 MiaCode.exe',parent=root,filetypes=[
-            ('MiaCode','MiaCode.exe'),('可执行文件','*.exe'),('所有文件','*.*')])
+        if kind == 'output':
+            return filedialog.askdirectory(title=title, parent=root)
+        return filedialog.askopenfilename(title=title, parent=root, filetypes=(*filters, ('所有文件','*.*')))
     finally:
         root.destroy()
 

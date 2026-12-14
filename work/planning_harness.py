@@ -20,6 +20,9 @@ class PlanningExhausted(ValueError):
     pass
 
 
+class CheckBudgetExhausted(PlanningExhausted):
+    """Unchecked candidates have no verdict and cannot justify a reflection."""
+
 
 def pack_prefix_requests(requests, indices):
     """Share the first chart's verbatim text within one pipe transaction."""
@@ -64,7 +67,7 @@ class CheckerSession:
         digest=hashlib.sha256(text.encode('utf8')).hexdigest();key=(mode,through_seconds,digest)
         if key in self.cache:
             self.hits+=1;self.cache.move_to_end(key);return self.cache[key]
-        if self.calls>=self.limit:raise PlanningExhausted(f'Harness reached its {self.limit} candidate-check budget; no chart published')
+        if self.calls>=self.limit:raise CheckBudgetExhausted(f'Harness reached its {self.limit} candidate-check budget; no chart published')
         self.calls+=1;self.request_id+=1;started=time.perf_counter()
         request=dict(id=self.request_id,text=text,mode=mode,difficulty=self.difficulty,through_seconds=through_seconds)
         def exchange():
@@ -117,7 +120,7 @@ class CheckerSession:
                 self.hits+=1;self.cache.move_to_end(key);answers[i]=dict(self.cache[key],reused_result=True)
             else:pending.append(i)
         if not pending:return answers
-        if self.calls+len(pending)>self.limit:raise PlanningExhausted(f'Harness reached its {self.limit} new-rule-evaluation budget; no chart published')
+        if self.calls+len(pending)>self.limit:raise CheckBudgetExhausted(f'Harness reached its {self.limit} new-rule-evaluation budget; no chart published')
         self.calls+=len(pending);started=time.perf_counter()
         try:
             prepared=self._batch_request(dict(op='prepare_masks',difficulty=self.difficulty,
@@ -215,7 +218,7 @@ class CheckerPool:
         for key,request in zip(keys,requests):
             if key in self.cache or key in pending:self.hits+=1
             else:pending[key]=request
-        if self.calls+len(pending)>self.limit:raise PlanningExhausted(f'Harness reached its {self.limit} candidate-check budget; no chart published')
+        if self.calls+len(pending)>self.limit:raise CheckBudgetExhausted(f'Harness reached its {self.limit} candidate-check budget; no chart published')
         started=time.perf_counter();groups=[[] for _ in self.workers]
         for i,item in enumerate(pending.items()):groups[i%len(groups)].append(item)
         def evaluate(worker,items):
@@ -296,7 +299,14 @@ class PlanningHarness:
                 active.append(state)
                 requests.append((text,'prefix' if self.frontier else 'static',
                                  self.frontier(state[1])-2. if self.frontier else None))
-            reports=(self.checker.check_many(requests) if hasattr(self.checker,'check_many') else [self.checker.check(*r) for r in requests])
+            try:
+                reports=(self.checker.check_many(requests) if hasattr(self.checker,'check_many') else [self.checker.check(*r) for r in requests])
+            except CheckBudgetExhausted:
+                # Replenishment is optional. Never discard a verified prefix
+                # because the next batch would exceed the shared limit.
+                if accepted:
+                    break
+                raise
             passed={id(s):r['passed'] for s,r in zip(active,reports)}
             for state,report in zip(active,reports):
                 if report['passed'] and report.get('dynamic_evaluated') is True:self.verified_paths.add(self.path_key(state[1]))

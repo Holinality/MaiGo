@@ -39,7 +39,8 @@ def ensure_api() -> str:
     """Connect to this release; leave older and unrelated listeners alone."""
     from release_runtime import initialize
     initialize()
-    port, existing = select_endpoint(ROOT)
+    pinned = (ROOT / 'output-mct-v4' / 'preview-pair.json').is_file()
+    port, existing = select_endpoint(ROOT, require_comparison=pinned)
     url = local_url(port)
     if existing:
         return url
@@ -291,19 +292,60 @@ class DashboardBackend(QObject):
     def stopGenerate(self) -> None:
         self._submit_post("/api/generate/stop")
 
+    def _show_preview(self, dialog) -> None:
+        def forget(_):
+            if getattr(self, "_chart_preview", None) is dialog:
+                self._chart_preview = None
+        dialog.finished.connect(forget)
+        self._chart_preview = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _native_preview(self, url, document, background, *, failed=None, reason="") -> None:
+        # A late WebEngine event must never replace a newer preview or reopen
+        # the dialog the user just dismissed.
+        if failed is not None and getattr(self, "_chart_preview", None) is not failed:
+            return
+        try:
+            from native_chart_preview import ChartPreviewDialog
+            dialog = ChartPreviewDialog(document, url + 'audio', background)
+        except ImportError:
+            if failed is None:
+                QDesktopServices.openUrl(QUrl(url))
+            else:
+                self.toast.emit("MiaView Web 和本机预览均不可用", True)
+            return
+        except Exception as exc:
+            self.toast.emit(f"本机预览启动失败：{exc}", True)
+            return
+        if failed is not None:
+            failed.close()
+            self.toast.emit(f"{reason}，已切换到本机预览", False)
+        self._show_preview(dialog)
+
     @Slot()
     def openChartPreview(self) -> None:
+        self._open_verified_preview("")
+
+    @Slot(str)
+    def openSavedPreview(self, mode: str) -> None:
+        if mode in ("Fit", "Audio"):
+            self._open_verified_preview(mode)
+
+    def _open_verified_preview(self, mode: str) -> None:
         if not self._begin_action():
             return
         def load_preview():
-            path = self._post("/api/generate/preview", {})["url"]
+            path = (self._post("/api/generate/compare-preview", {"mode": mode}) if mode
+                    else self._post("/api/generate/preview", {}))["url"]
             if not path.startswith('/preview/'):
                 raise ValueError('预览地址无效')
             document = self._get(path + 'data')
             image = None
             if document.get('background'):
                 try:
-                    with urllib.request.urlopen(API_ROOT + path + 'background', timeout=8) as response:
+                    with open_local(API_ROOT + path + 'background', timeout=8) as response:
                         image = response.read(16 * 1024 * 1024 + 1)
                         if len(image) > 16 * 1024 * 1024:
                             image = None
@@ -319,28 +361,16 @@ class DashboardBackend(QObject):
                 old = getattr(self, '_chart_preview', None)
                 if old is not None:
                     old.close()
+                url = API_ROOT + path
                 try:
                     from miaview_web_preview import MiaViewWebDialog
-                    dialog = MiaViewWebDialog(API_ROOT + path)
-                    dialog.finished.connect(lambda _: setattr(self, '_chart_preview', None))
-                    self._chart_preview = dialog
-                    dialog.show()
-                    dialog.raise_()
-                    dialog.activateWindow()
-                    return
+                    dialog = MiaViewWebDialog(url)
                 except (ImportError, RuntimeError):
-                    pass
-                try:
-                    from native_chart_preview import ChartPreviewDialog
-                except ImportError:
-                    QDesktopServices.openUrl(QUrl(API_ROOT + path))
+                    self._native_preview(url, document, background)
                     return
-                dialog = ChartPreviewDialog(document, API_ROOT + path + 'audio', background)
-                dialog.finished.connect(lambda _: setattr(self, '_chart_preview', None))
-                self._chart_preview = dialog
-                dialog.show()
-                dialog.raise_()
-                dialog.activateWindow()
+                dialog.fallbackRequested.connect(
+                    lambda reason: self._native_preview(url, document, background, failed=dialog, reason=reason))
+                self._show_preview(dialog)
             except Exception as exc:
                 self.toast.emit(str(exc), True)
             finally:

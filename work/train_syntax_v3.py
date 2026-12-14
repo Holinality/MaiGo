@@ -27,13 +27,34 @@ class IssueLog(list):
     """Persist reasons immediately; a stopped cache still has a diagnosis."""
     def __init__(self,cache):
         super().__init__();self.path=cache/'issues.jsonl';self.errors=0;self.excluded=0
+        self.skipped_empty_tail=0
     def append(self,item):
         item=dict(item)
         if item.get('category')=='excluded':self.excluded+=1
+        elif item.get('category')=='skipped_empty_tail':self.skipped_empty_tail+=1
         else:item['category']='error';self.errors+=1
         with self.path.open('a',encoding='utf-8',newline='\n') as log:
             log.write(json.dumps(item,ensure_ascii=False)+'\n')
-        super().append(item)
+        if item['category']!='skipped_empty_tail':
+            super().append(item)
+
+
+def _empty_chart_tail(cells, start):
+    """Only trailing rests qualify, never a later attack or an unfinished hold/slide."""
+    from mct_v4_core import object_tail
+    boundary = Fraction(start)
+    for cell in reversed(cells):
+        if not cell['objects']:
+            continue
+        onset = Fraction(cell['start'])
+        if onset >= boundary:
+            return False
+        for obj in cell['objects']:
+            if obj['kind'] in ('hold', 'touch_hold', 'slide'):
+                end = onset + object_tail(obj, cell['bpm']) * 60 / Fraction(str(cell['bpm']))
+                if end > boundary:
+                    return False
+    return True
 
 def dump(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -70,11 +91,18 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
          max_tokens=max_tokens,semantic_structure=ANALYZER if semantic_structure else None,
          bar_audio_schema=MULTISCALE_AUDIO_SCHEMA if multiscale_audio else 'bar-mean80-v1',
          **mert_contract))
-    for number, chart in enumerate(paths):
-        if control: control()
+    def report_boundary(completed, next_chart=None):
         if progress:
-            progress(dict(stage='cache',batch=number,batches=len(paths),elapsed_seconds=time.time()-began,
-                          samples=len(records),failures=failures.errors,excluded=failures.excluded,current=str(chart)))
+            progress(dict(stage='cache',batch=completed,batches=len(paths),elapsed_seconds=time.time()-began,
+                          samples=len(records),failures=failures.errors,excluded=failures.excluded,
+                          skipped_empty_tail=failures.skipped_empty_tail,current=str(next_chart or ''),
+                          message='正在解析谱面与音频' if next_chart else '已扫描全部曲目，正在保存切片索引'))
+
+    for number, chart in enumerate(paths):
+        # Control may block indefinitely on pause. Publish the previous song's
+        # counts first, including skipped charts that used an early continue.
+        report_boundary(number, chart)
+        if control: control()
         text = read_text(chart)
         if '宴' in chart.parent.name or field(text,'catcode') == '宴':
             failures.append(dict(chart=str(chart), category='excluded',reason='Excluded banquet chart'))
@@ -175,7 +203,8 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
             profile.update(split=split,audio_sha256=identity)
         if semantic_structure and sections is None:
             try:
-                if progress:progress(dict(stage='structure',batch=number,batches=len(paths),current=str(track)))
+                if progress:progress(dict(stage='structure',batch=number,batches=len(paths),current=str(track),
+                                          message='正在识别音乐段落'))
                 from structure_analyzer_v041 import analyze
                 structure_root=Path(__file__).parents[1]/'output-mct-v4'/'structure-cache'
                 structure=analyze(track,structure_root,device='cuda' if torch.cuda.is_available() else 'cpu')
@@ -197,20 +226,27 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
         for window in windows:
             start, end = float(Fraction(window['start'])), float(Fraction(window['end']))
             if end <= 0 or start >= len(audio)*HOP/SR:
-                failures.append(dict(chart=str(chart),difficulty=window['difficulty'],reason='Window outside audio',start=start,end=end))
+                issue=dict(chart=str(chart),difficulty=window['difficulty'],reason='Window outside audio',start=start,end=end)
+                if start >= len(audio)*HOP/SR and _empty_chart_tail(musical_by_diff[window['difficulty']],window['start']):
+                    issue.update(category='skipped_empty_tail',reason='Trailing rests outside audio')
+                failures.append(issue)
                 continue
             records.append(dict(window, chart=str(chart), audio_file=audio_file, split=split,
                                 plan_file=plan_files[window['difficulty']],
                                 manual_structure=manual_structure,
                                 structure_file=structure_file,audio_sha256=identity, audio_frames=len(audio),
                                 mert_file=mert_file,mert_global_file=mert_global_file))
-        print(f'cache songs={number+1}/{len(paths)} windows={len(records)} errors={failures.errors} excluded={failures.excluded}',flush=True)
+        print(f'cache songs={number+1}/{len(paths)} windows={len(records)} errors={failures.errors} '
+              f'excluded={failures.excluded} skipped_empty_tail={failures.skipped_empty_tail}',flush=True)
+    report_boundary(len(paths))
     (cache/'index.jsonl').write_text(''.join(json.dumps(r,ensure_ascii=False)+'\n' for r in records),encoding='utf-8')
     dump(cache/'failures.json',failures)
-    dump(cache/'issue_summary.json',dict(errors=failures.errors,excluded=failures.excluded))
+    dump(cache/'issue_summary.json',dict(errors=failures.errors,excluded=failures.excluded,
+                                          skipped_empty_tail=failures.skipped_empty_tail))
     dump(cache/'official_profiles.json',profiles)
     dump(cache/'train_profiles.json',[p for p in profiles if p.get('split')=='train'])
     summary=dict(schema=SCHEMA,alphabet=ALPHABET,complete=True,max_tokens=max_tokens,windows=len(records),
+                 skipped_empty_tail=failures.skipped_empty_tail,
                  manual_section_songs=manual_sections,
                  constraint_policy='counterfactual-hold-overlap-and-route-v1',
                  forbidden_tokens=sum(len(r['forbidden_tokens']) for r in records),

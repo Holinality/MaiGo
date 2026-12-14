@@ -19,8 +19,11 @@ class ExternalToolTests(unittest.TestCase):
             (player / 'sdk' / 'index.mjs').write_text('export {}', encoding='utf-8')
             (player / 'renderer' / 'miacode-preview.js').write_bytes(b'js')
             (player / 'renderer' / 'miacode-preview.wasm').write_bytes(b'wasm')
+            (player / 'renderer' / 'index.html').write_text('<html></html>', encoding='utf-8')
             (player / 'renderer' / 'build-identity.json').write_text(
                 '{"version":"fixture-build"}', encoding='utf-8')
+            self.assertFalse(external_tools.miaview_ready(player))
+            (player / 'renderer' / 'artifact-manifest.json').write_text('{"files":[]}', encoding='utf-8')
             with patch.object(external_tools.Path, 'home', return_value=root), \
                  patch.object(external_tools, 'CONFIG', root / 'external_tools.json'), \
                  patch.object(external_tools, 'MIAVIEW_PLAYER', player):

@@ -138,12 +138,14 @@ def prepare_structure_models():
 
 
 def prepare_mert(numpy):
-    from mert_audio import FEATURE_LAYER, HIDDEN_SIZE, MERTExtractor, SAMPLE_RATE
+    from mert_audio import FEATURE_LAYER, GLOBAL_FRAMES, HIDDEN_SIZE, MERTExtractor, SAMPLE_RATE
 
     timeline = numpy.arange(SAMPLE_RATE, dtype=numpy.float32) / SAMPLE_RATE
     tone = numpy.sin(2 * numpy.pi * 440 * timeline) * .08
-    features = MERTExtractor("cpu").extract_signal(tone, SAMPLE_RATE)
-    if features.ndim != 2 or features.shape[1] != HIDDEN_SIZE or not numpy.isfinite(features).all():
+    local, global_features = MERTExtractor("cpu").extract_signal(tone, SAMPLE_RATE)
+    if (local.ndim != 2 or not len(local) or local.shape[1] != HIDDEN_SIZE
+            or global_features.shape != (GLOBAL_FRAMES, HIDDEN_SIZE)
+            or not numpy.isfinite(local).all() or not numpy.isfinite(global_features).all()):
         raise RuntimeError(f"MERT 第 {FEATURE_LAYER} 层的音频特征检测失败。")
 
 

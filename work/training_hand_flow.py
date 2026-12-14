@@ -119,7 +119,67 @@ def _source_gap_occupations(chart, difficulty, starts):
             for start in later}
 
 
-def annotate_reach_pairs(records, *, check_source_gaps=False):
+class TempoExamples:
+    """Rank safe choices on the actual cached clock, without changing authored notes."""
+    def __init__(self):
+        self.last = None
+        self.recent = {}
+
+    def start(self, record, continued):
+        from tempo_playability import recovery_seconds
+        if not continued:
+            self.last = None
+            self.recent = {}
+        self.text = record['text']
+        self.limit = recovery_seconds(record.get('level',13.5))
+        self.marks = {}
+
+    def mark(self, position, alternative, weight, prior=0):
+        if position < 0 or position >= len(self.text) or self.text[position] == alternative:
+            return
+        # At most one label per decision, even inside a long stream.
+        old = self.marks.get((position,alternative))
+        if old is None or old[0] < weight or (old[0] == weight and old[1] > prior):
+            self.marks[position,alternative] = weight,prior
+
+    def visit(self, now, notes, number, previous_tokens):
+        current = notes[0] if len(notes)==1 and notes[0][0]=='tap' else None
+        comma = self.text.find(',',current[3]) if current else -1
+        pads = {note[1]: note[3] for note in notes if note[0] in ('tap','hold')}
+        if self.last is not None:
+            at, window, previous_comma, start = self.last
+            dt = float(now-at)
+            if dt <= 0 or dt > .35 or window < number-1:
+                self.recent = {}
+            else:
+                prior = previous_tokens-start if number != window else 0
+                # Fast single Tap -> comma is preferred to introducing an
+                # extra simultaneous object. Ignore true authored doubles.
+                if dt <= self.limit*1.35:
+                    weight = min(1.5, max(.1, (1.35-dt/self.limit)*2))
+                    if current:
+                        self.mark(comma,'/',weight,prior)
+                    if window == number and previous_comma >= 0:
+                        self.mark(previous_comma,'/',weight)
+                if current:
+                    for key,(run,origin,position) in self.recent.items():
+                        # Penalise a counterfactual jack only where the human
+                        # chart actually moved. Crossing a slice needs its keys.
+                        if key == current[1] or origin < number-1:
+                            continue
+                        if dt <= self.limit*1.35 or run >= 2:
+                            needed = previous_tokens-position if origin < number else 0
+                            weight = min(1.5,max(.2,1.45-dt/self.limit+.35*min(2,run)))
+                            self.mark(current[3],str(key),weight,needed)
+        self.recent = {key:(n+1,origin,p) for key,pos in pads.items()
+                       for n,origin,p in (self.recent.get(key,(0,number,pos)),)}
+        self.last = now,number,comma,notes[0][3]
+
+    def finish(self, record):
+        record['tempo_examples'] = [(p,c,w,n) for (p,c),(w,n) in self.marks.items()]
+
+
+def annotate_reach_pairs(records, *, check_source_gaps=False, tempo=False):
     """Conservative, D8-invariant negatives on the authored attack clock.
 
     The evidence is local and optional. Ambiguous ownership, unmatched prior
@@ -129,6 +189,7 @@ def annotate_reach_pairs(records, *, check_source_gaps=False):
     for record in records:
         groups[record['chart'],record['difficulty']].append(record)
     for (chart,difficulty),group in groups.items():
+        clock = TempoExamples() if tempo else None
         ordered=sorted(group,key=lambda item:Fraction(item['start']))
         starts=[Fraction(record['start']) for record in ordered]
         ends=[Fraction(record['end']) for record in ordered]
@@ -149,7 +210,11 @@ def annotate_reach_pairs(records, *, check_source_gaps=False):
                 holds = []
                 previous_tokens = 0
             pairs = []
+            if clock is not None:
+                clock.start(record,start == previous_end)
             for now,notes in _timed_contacts(record['text'],start):
+                if clock is not None:
+                    clock.visit(now,notes,number,previous_tokens)
                 holds = [entry for entry in holds if entry[0] > now]
                 complex_lengths = [length for kind,_,length,_ in notes if kind == 'unknown']
                 if complex_lengths:
@@ -166,6 +231,8 @@ def annotate_reach_pairs(records, *, check_source_gaps=False):
                 holds.extend((now+length,key,number,pos) for kind,key,length,pos in notes if kind=='hold')
                 previous = (now,number,notes) if enough_hands and not complex_lengths else None
             record['hand_reach_pairs'] = pairs
+            if clock is not None:
+                clock.finish(record)
             previous_end = window_end
             previous_tokens = len(record['text'])+1  # Encoded chart characters plus EOS.
 

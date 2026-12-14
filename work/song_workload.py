@@ -71,6 +71,24 @@ def allocate_extras(attacks, raw, pool, total):
     return allocate(attacks * per_attack, total)
 
 
+def density_budget(predicted, field, band, beats):
+    """Stay inside the exportable count range before freezing the beat grid."""
+    if not band:
+        return round(predicted)
+    # The renderer closes the last cell with a whole-beat gap. Depending on
+    # its phase that can add less than one beat to the full song, including
+    # rests. Never compress this denominator to just the audible sections.
+    low=math.expm1(band['q05'][field])
+    high=math.expm1(band['q95'][field])
+    upper=math.floor(high*beats+1e-9)
+    lower=math.ceil(low*(beats+1)-1e-9)
+    if lower>upper:
+        lower=math.ceil(low*beats-1e-9)
+    if lower>upper:
+        return round(predicted)
+    return min(upper,max(lower,round(predicted)))
+
+
 def build(composer, audio, segments, bpm):
     db = sqlite3.connect((composer.bank/'phrases.sqlite').resolve().as_uri()+'?mode=ro', uri=True)
     try:
@@ -110,10 +128,12 @@ def build(composer, audio, segments, bpm):
     if expression:
         evidence += np.array([.12 * expression.bias_for(s['start_seconds'], s['end_seconds']) for s in segments])
     quantile = ranks(evidence,active)
+    full_beats = math.ceil((segments[-1]['end_seconds']-segments[0]['start_seconds'])*bpm/60)
     def budget(field):
         raw_total = np.maximum(0,np.expm1(raw[:,field])) @ widths
         reference = np.expm1(center[field]) * widths.sum()
-        return math.sqrt(max(1,raw_total) * max(1,reference))
+        predicted = math.sqrt(max(1,raw_total) * max(1,reference))
+        return density_budget(predicted,field,getattr(composer,'band',None),full_beats)
     # Map the music's within-song rank onto the exact-level empirical phrase
     # distribution, then normalize so audio contrast cannot inflate the budget.
     shape = np.expm1(np.quantile([r['y'][0] for r in pool],.1+.8*quantile))

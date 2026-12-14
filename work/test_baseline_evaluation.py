@@ -27,7 +27,7 @@ class EvaluationGateTests(unittest.TestCase):
                        hand_flow=.1, hand_geometry=1., chorus_delta_mae=.1,
                        articulation_allocation=.1, articulation_transition=.1,
                        articulation_role_contrast=.1,
-                       hand_reach=.1, hand_reach_win_rate=.8,
+                       hand_reach=.1, hand_reach_win_rate=.8,tempo_hand=.1,
                        audio_alignment_gain=.02, mert_alignment_gain=.02,
                        cross_song_diversity_ratio=.5)
         return dict(schema=EVALUATION_SCHEMA, complete=True, full_split=True,
@@ -101,7 +101,8 @@ class EvaluationGateTests(unittest.TestCase):
             self.assertIs(compare_heldout(old, new)['passed'], False)
 
     def test_hand_reach_supervision_and_win_rate_cannot_regress(self):
-        for key, value in (('hand_reach', .2), ('hand_reach', None), ('hand_reach_win_rate', .7)):
+        for key, value in (('hand_reach', .2), ('hand_reach', None), ('hand_reach_win_rate', .7),
+                           ('tempo_hand', .2), ('tempo_hand', None)):
             old, new = self.improved_pair()
             new['metrics'][key] = value
             self.assertIs(compare_heldout(old, new)['passed'], False)

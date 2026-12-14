@@ -14,12 +14,20 @@ FRAMES_PER_SECOND = SR / HOP
 
 
 @lru_cache(maxsize=65536)
-def note_role(token, bpm):
+def _articulation(token, bpm):
     obj = parse_object(token, bpm)
     # A zero-duration Hold has no independent audio release.
     hold = float(object_tail(obj, bpm)) if obj['kind'] in ('hold', 'touch_hold') else 0.
     star = obj['kind'] == 'slide'
-    return hold, star or 'b' in obj['text'].split('[',1)[0]
+    # Distinct branch endings, each with only one initial wait. A shared
+    # landing (including WiFi) is one musical cue.
+    tails = tuple(sorted({float(object_tail(dict(obj, branches=[branch]), bpm))
+                          for branch in obj.get('branches', ())}))
+    return hold, star or 'b' in obj['text'].split('[',1)[0], tails
+
+
+def note_role(token, bpm):
+    return _articulation(token, bpm)[:2]
 
 
 class AccentProfile:
@@ -36,6 +44,11 @@ class AccentProfile:
         self.peaks = ()
         self.quiet = np.zeros(0, dtype=bool)
         self.grid_cache = {}
+        self._accent_cache = {}
+        self._release_cache = {}
+        self._energy = audio[:, 77]
+        self._onsets = evidence
+        self._raw = audio[:, 76]
         self.match_radius = max(1, round(min(.032, self.seconds_per_beat / 12) * FRAMES_PER_SECOND))
         if stop <= self.first:
             return
@@ -49,17 +62,44 @@ class AccentProfile:
         if high-floor <= 1e-5:
             return
         self.strength = np.clip((raw-floor)/(high-floor), 0, 1)
+        # Keep the 90th percentile for timing tolerance, but distinguish
+        # cymbal/kick accents from the quieter pulses in a continuous fill.
+        self._floor, self._high, self._peak = float(floor), float(high), float(raw.max())
         # A quick fill can contain several distinct attacks within a beat.
         # Pick local peaks by salience instead of suppressing the entire fill.
         budget = max(1, round(2.5 * (end-start) / self.seconds_per_beat))
         peaks = onset_peaks(self.strength, FRAMES_PER_SECOND)
-        peaks = sorted(peaks, key=lambda index: self.strength[index], reverse=True)[:budget]
+        peaks = sorted(peaks, key=lambda index: raw[index], reverse=True)[:budget]
         self.peaks = tuple(sorted(int(i)+self.first for i in peaks))
 
     def strength_at(self, frame):
-        left = max(0,frame-self.first-2)
-        right = min(len(self.strength),frame-self.first+3)
-        return float(self.strength[left:right].max()) if left<right else 0.
+        if frame in self._accent_cache:
+            return self._accent_cache[frame]
+        if not self.peaks or not 0 <= frame < len(self._raw):
+            return 0.
+        # Tails can be in a later phrase. Read its actual audio on the
+        # shared clock without adding another WHEN or modifying its notes.
+        window = slice(max(0, frame-2), frame+3)
+        raw = (float(self._onsets[window].max()) if self._onsets is not None
+               else float(np.expm1(max(0., float(self._raw[window].max())))))
+        delta = max(0., raw-self._floor)
+        value = (.6 * min(1., delta/(self._high-self._floor))
+                 + .4 * min(1., delta/(self._peak-self._floor)))
+        self._accent_cache[frame] = value
+        return value
+
+    def release_support(self, frame):
+        """A note can resolve at an onset or at the end of a sustained sound."""
+        if frame not in self._release_cache:
+            value = self.strength_at(frame)
+            width = round(.06 * FRAMES_PER_SECOND)
+            if width <= frame <= len(self._energy)-width:
+                before = float(self._energy[frame-width:frame].mean())
+                after = float(self._energy[frame:frame+width].mean())
+                # log1p(RMS * 100) difference, with a floor for quiet noise.
+                value = max(value, min(1., (before-after-.15)/.70))
+            self._release_cache[frame] = value
+        return self._release_cache[frame]
 
     def heads(self, events):
         if self.source_clock is not None:
@@ -106,28 +146,41 @@ class AccentProfile:
         return 3. * self.missed(frames) + unsupported / len(frames)
 
     def configuration_cost(self, events):
-        if not self.peaks:
+        if self.last <= self.first:
             return 0.
         clock = self.heads(events)
         if len(clock)!=len(events):
             raise ValueError('音频重音候选与锁定采音数不一致')
         audible = []
         releases = []
+        landings = []
         emphasis = []
         for event,(seconds, target_bpm) in zip(events,clock):
             head = round(seconds*FRAMES_PER_SECOND)
             audible.append(head)
             emphasized = len(event['objects'])>1
             for token in event['objects']:
-                hold, marked = note_role(token,event['bpm'])
+                hold, marked, tails = _articulation(token,event['bpm'])
                 emphasized |= marked
                 if hold > 0:
                     tail = round((seconds+hold*60/target_bpm)*FRAMES_PER_SECOND)
                     if self.first<=tail<self.last:
                         audible.append(tail)
-                        releases.append(1.-self.strength_at(tail))
-            if emphasized:
+                    if 0 <= tail < len(self._energy):
+                        releases.append(self.release_support(tail))
+                for beats in tails:
+                    tail = round((seconds+beats*60/target_bpm)*FRAMES_PER_SECOND)
+                    if 0 <= tail < len(self._energy):
+                        landings.append(self.release_support(tail))
+            if emphasized and self.peaks:
                 emphasis.append(1.-self.strength_at(head))
-        tail_penalty = sum(releases)/len(releases) if releases else 0.
+        if not self.peaks:
+            # A legato phrase may have no attack peaks at all. A measured
+            # decay still supports a release, while flat audio stays neutral.
+            return -.20 * max(landings + releases, default=0.)
+        tail_penalty = 1.-sum(releases)/len(releases) if releases else 0.
         emphasis_penalty = sum(emphasis)/len(emphasis) if emphasis else 0.
-        return 2.5*self.missed(audible)+.75*tail_penalty+.65*emphasis_penalty
+        # Slide landings are gestures, not additional attacks. Keep their
+        # effect below a single strong head accent and independent of count.
+        landing_cost = .30 * (.5 - sum(landings)/len(landings)) if landings else 0.
+        return 2.5*self.missed(audible)+.75*tail_penalty+.65*emphasis_penalty+landing_cost

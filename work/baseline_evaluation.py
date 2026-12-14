@@ -81,7 +81,7 @@ def _input_identity(cache, catalog_audit):
     code = hashlib.sha256()
     for name in ('context_training_loss.py','context_objective_version.py','context_dataset_v4.py',
                  'context_transformer_v4.py','musical_model.py','model_v2.py','audio_padding_v4.py',
-                 'training_hand_flow.py','training_fixed_clock.py'):
+                 'training_hand_flow.py','training_fixed_clock.py','tempo_playability.py'):
         code.update(name.encode('utf-8')+b'\0'+sha256(Path(__file__).with_name(name)).encode('ascii'))
     return dict(cache=str(cache), index_sha256=sha256(cache / 'index.jsonl'),
                 schema_sha256=sha256(cache / 'schema.json'),
@@ -113,7 +113,7 @@ def evaluation_targets(batch, device):
     batch.pop('quality_weights', None)
     targets = {key: batch.pop(key).to(device, non_blocking=True) for key in
                ('plan_target', 'rhythm_target', 'plan_valid', 'forbidden_tokens')}
-    for key in ('hand_flow_weights', 'hand_reach_pairs'):
+    for key in ('hand_flow_weights', 'hand_reach_pairs', 'tempo_examples'):
         if key in batch:
             targets[key] = batch.pop(key).to(device, non_blocking=True)
     targets['bar_lengths'] = batch['bar_lengths'].tolist()
@@ -129,12 +129,15 @@ class WindowLossTotals:
         self.hand_reach_windows = 0
         self.hand_reach_pairs = 0
         self.hand_reach_wins = 0
+        self.tempo_windows = 0
 
-    def add(self, loss, parts, target, pairs=None, logits=None):
+    def add(self, loss, parts, target, pairs=None, logits=None, tempo_examples=None):
         count = len(target)
         if count < 1 or not _finite(float(loss)) or any(not _finite(float(v)) for v in parts.values()):
             raise ValueError('Held-out evaluation produced empty or non-finite losses')
         self.windows += count
+        if tempo_examples is not None:
+            self.tempo_windows += int(tempo_examples[...,2].gt(0).any(1).sum())
         self.tokens += int(target.ne(0).sum())
         self.values['loss'] += float(loss) * count
         for key, value in parts.items():
@@ -164,6 +167,9 @@ class WindowLossTotals:
         result['selection_score'] = result['token'] + .10 * result['plan'] + .02 * result['configuration_tokens']
         if result['hand_reach'] is not None:
             result['selection_score'] += .02 * result['hand_reach']
+        if self.tempo_windows:
+            result['tempo_hand'] = self.values['tempo_hand'] / self.tempo_windows
+            result['selection_score'] += .03 * result['tempo_hand']
         return result
 
 
@@ -249,7 +255,7 @@ def evaluate_checkpoint(checkpoint, cache, catalog_audit, output=None, *, split=
         dataset.records = dataset.records[:max_windows]
     if hand_flow:
         dataset.prepare_hand_flow()
-    reach = dataset.prepare_hand_reach() if hand_reach else None
+    reach = dataset.prepare_hand_reach(tempo=True) if hand_reach else None
     clock = dataset.prepare_fixed_clock() if fixed_clock else None
     records_digest = _records_identity(dataset.records)
     songs = sorted({row['audio_sha256'] for row in dataset.records})
@@ -291,7 +297,8 @@ def evaluate_checkpoint(checkpoint, cache, catalog_audit, output=None, *, split=
                 loss, parts = context_loss(predictions, target, **targets)
                 if not torch.isfinite(loss) or any(not math.isfinite(float(v)) for v in parts.values()):
                     raise ValueError('Held-out evaluation produced non-finite losses')
-                totals.add(loss, parts, target, targets.get('hand_reach_pairs'), predictions['token'])
+                totals.add(loss, parts, target, targets.get('hand_reach_pairs'), predictions['token'],
+                           targets.get('tempo_examples'))
                 error, amount = semantic_role_delta_error(
                     predictions['plan'], targets['plan_target'], batch['section_roles'], targets['plan_valid'])
                 role_error_sum += float(error)
@@ -347,6 +354,7 @@ def evaluate_checkpoint(checkpoint, cache, catalog_audit, output=None, *, split=
                   annotations=dict(hand_flow=bool(hand_flow), fixed_clock=bool(fixed_clock), hand_reach=bool(hand_reach)),
                   fixed_clock=clock, hand_reach=reach, quality_weighting=False,
                   hand_reach_windows=totals.hand_reach_windows, hand_reach_pairs=totals.hand_reach_pairs,
+                  tempo_windows=totals.tempo_windows,
                   audio_probe_policy='evenly-spaced-v1', audio_probe_batches=len(probe_indices),
                   audio_probe_bars=native_gain_count, mert_probe_bars=mert_gain_count,
                   chorus_delta_windows=role_count, diversity_pairs=diversity['pairs'],
@@ -405,7 +413,7 @@ def compare_heldout(initial_report, candidate_report, *, min_relative_improvemen
                 'batch_size', 'audio_padding_policy', 'audio_policy_override', 'plan_context_policy',
                 'audio_probe_policy', 'audio_probe_batches', 'audio_probe_bars', 'mert_probe_bars',
                 'chorus_delta_windows', 'diversity_pairs', 'heldout_audio_sha256',
-                'hand_reach_windows', 'hand_reach_pairs', 'loss_basis'):
+                'hand_reach_windows', 'hand_reach_pairs', 'tempo_windows', 'loss_basis'):
         if initial.get(key) != candidate.get(key):
             issues.append('Evaluation contract differs: ' + key)
     if not initial.get('checkpoint_sha256') or initial.get('checkpoint_sha256') == candidate.get('checkpoint_sha256'):
@@ -426,7 +434,7 @@ def compare_heldout(initial_report, candidate_report, *, min_relative_improvemen
             ('configuration_tokens', .03, .001), ('rhythm', .05, .001),
             ('constraint', .05, .0005), ('hand_flow', .05, .0005),
             ('hand_geometry', .03, .001), ('chorus_delta_mae', .05, .001),
-            ('hand_reach', .05, .001),
+            ('hand_reach', .05, .001), ('tempo_hand', .05, .001),
             ('articulation_allocation', .05, .001),
             ('articulation_transition', .05, .001), ('articulation_role_contrast', .05, .001)):
         old, new = before.get(key), after.get(key)
