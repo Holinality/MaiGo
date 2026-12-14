@@ -9,6 +9,13 @@ import soundfile as sf
 _MP3_SAMPLE_RATES = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
 
 
+class _SequentialMP3Reader(sf.SoundFile):
+    def seekable(self):
+        # SoundFile otherwise seeks to synchronize its read/write cursors
+        # after every read, discarding mpg123's frame history at block edges.
+        return False
+
+
 def _read_source(source):
     try:
         return sf.read(source,dtype='float32',always_2d=True)
@@ -26,7 +33,7 @@ def _verify_timing(audio,rate,destination):
     search=min(max(1,rate//200),width//4)
     starts=sorted({0,(frames-width)//2,frames-width}) if search else []
     segments={start:np.empty_like(audio[start:start+width]) for start in starts}
-    with sf.SoundFile(destination) as encoded:
+    with _SequentialMP3Reader(destination, mode='r') as encoded:
         if encoded.samplerate!=rate or encoded.frames!=frames:
             raise ValueError('MP3 解码时长与输入音频不一致')
         if encoded.channels!=audio.shape[1]:

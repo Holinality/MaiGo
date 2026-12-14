@@ -9,6 +9,41 @@ from chart_schema_v2 import SHAPES
 from generation_contracts import slide_routes
 
 class GeometryTests(unittest.TestCase):
+    def test_short_arcs_stay_short_across_half_changes(self):
+        from chart_schema_v2 import short_arc_shape
+        for start in range(1,9):
+            for end in range(1,9):
+                if (end-start)%4==0:continue
+                symbol=short_arc_shape(start,end)
+                for mirror in (False,True):
+                    for rotation in range(8):
+                        a=map_key(start,rotation,mirror)
+                        b=map_key(end,rotation,mirror)
+                        expected=short_arc_shape(a,b)
+                        self.assertEqual(transform_text(f'{start}{symbol}{end}',rotation,mirror),
+                                         f'{a}{expected}{b}')
+
+    def test_arc_starts_track_chains_and_reset_on_star_branches(self):
+        chart='(156){4}2>4[8:1]<6[8:1]*<1[4:1],7>8[4:1]/4<5[4:1],'
+        expected='(156){4}3<5[8:1]<7[8:1]*>2[4:1],8>1[4:1]/5<6[4:1],'
+        self.assertEqual(transform_text(chart,1),expected)
+        self.assertEqual(decode(transform_tokens(encode(chart),1)),expected)
+        self.assertEqual(transform_text('1>2[8:1]',4),'5<6[8:1]')
+        self.assertEqual(transform_text('1>2[8:1]',4,True),'5>4[8:1]')
+
+    def test_exact_resume_can_replay_v1_augmentation(self):
+        from chart_geometry_v4 import V1_GEOMETRY
+        item=dict(tokens=encode('1>2[8:1],'),prior_phrase=encode('1<4[4:1],'),
+                  reference_phrase=encode('2>3[8:1],'),forbidden_tokens=[])
+        old=augment_item(item,4,False,policy=V1_GEOMETRY)
+        new=augment_item(item,4,False)
+        for key,v1,v2 in [('tokens','5>6[8:1],','5<6[8:1],'),
+                          ('prior_phrase','5<8[4:1],','5>8[4:1],'),
+                          ('reference_phrase','6>7[8:1],','6<7[8:1],')]:
+            self.assertEqual(decode(old[key]),v1)
+            self.assertEqual(decode(new[key]),v2)
+            self.assertEqual(len(old[key]),len(new[key]))
+
     def test_all_routes_closed_under_all_16_transforms(self):
         for start,shape,end,via in slide_routes():
             text=str(start)+SHAPES[shape]+(str(via) if via else '')+str(end)+'b[8:1]'

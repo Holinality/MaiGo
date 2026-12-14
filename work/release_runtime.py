@@ -20,6 +20,7 @@ def atomic(path,value):
 
 def initialize():
     os.environ['TORCH_HOME']=str(ROOT/'.runtime/torch')
+    os.environ.setdefault('HF_HOME',str(ROOT/'.runtime/huggingface'))
     tools=str(ROOT/'.runtime/tools')
     if tools not in os.environ.get('PATH','').split(os.pathsep):os.environ['PATH']=tools+os.pathsep+os.environ.get('PATH','')
     config=ROOT/'work/muri-checker.json'

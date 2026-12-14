@@ -14,6 +14,24 @@ import mert_audio
 
 
 class MERTAudioTests(unittest.TestCase):
+    def test_complete_pinned_snapshot_prevents_optional_network_lookups(self):
+        with tempfile.TemporaryDirectory() as raw:
+            cache = Path(raw)
+            snapshot = cache / 'models--m-a-p--MERT-v1-330M' / 'snapshots' / mert_audio.MODEL_REVISION
+            snapshot.mkdir(parents=True)
+            for name in ('config.json', 'preprocessor_config.json', 'configuration_MERT.py', 'modeling_MERT.py'):
+                (snapshot / name).touch()
+            extractor = mert_audio.MERTExtractor(device='cpu')
+            with patch.object(mert_audio, 'MODEL_CACHE', cache), patch(
+                    'transformers.Wav2Vec2FeatureExtractor.from_pretrained',
+                    side_effect=RuntimeError('processor reached')) as load:
+                for complete in (False, True):
+                    if complete:
+                        (snapshot / 'pytorch_model.bin').touch()
+                    with self.assertRaisesRegex(RuntimeError, 'processor reached'):
+                        extractor._encoder()
+                    self.assertEqual(load.call_args.kwargs.get('local_files_only', False), complete)
+
     def test_feature_geometry_and_window_alignment(self):
         local = np.arange(8 * mert_audio.HIDDEN_SIZE, dtype=np.float16).reshape(
             8, mert_audio.HIDDEN_SIZE)
@@ -108,6 +126,16 @@ class MERTAudioTests(unittest.TestCase):
             self.assertEqual(len(set(stream_paths)), 2)
             np.testing.assert_array_equal(mert_audio._load_cached_features(cache)[0], local)
             self.assertEqual(list(cache.parent.iterdir()), [cache])
+
+    def test_feature_cache_read_retries_transient_permission_error(self):
+        with tempfile.TemporaryDirectory() as raw:
+            cache = Path(raw) / 'features.npz'
+            local = np.ones((4, mert_audio.HIDDEN_SIZE), np.float16)
+            np.savez(cache, local=local, global_features=mert_audio.pool_global(local))
+            with patch.object(Path, 'open', side_effect=(PermissionError('replacing'), cache.open('rb'))) as open_cache:
+                read_local, _ = mert_audio._load_cached_features(cache)
+            self.assertEqual(open_cache.call_count, 2)
+            np.testing.assert_array_equal(read_local, local)
 
     def test_corrupt_feature_cache_is_rewritten(self):
         with tempfile.TemporaryDirectory() as raw:

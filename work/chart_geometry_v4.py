@@ -9,7 +9,8 @@ from dataclasses import replace
 import numpy as np
 from chart_schema_v3 import ALPHABET
 
-GEOMETRY_POLICY='d8-coherent-context-v1'
+GEOMETRY_POLICY='d8-physical-arcs-v2'
+V1_GEOMETRY='d8-coherent-context-v1'
 LEGACY_GEOMETRY='unaugmented-v1'
 MIRROR={'<':'>','>':'<','p':'q','q':'p','s':'z','z':'s'}
 
@@ -19,31 +20,45 @@ def map_key(key,rotation=0,mirror=False,zone=''):
     z=(-z+(1 if zone in ('D','E') else 0)) if mirror else z
     return (z+rotation)%8+1
 
-def transform_text(text,rotation=0,mirror=False):
+def transform_text(text,rotation=0,mirror=False,*,physical_arcs=True):
     """Length-preserving canonical token transform, including full contexts."""
     chars=list(text);closing=None
+    head=current=None
     for i,char in enumerate(text):
         if closing:
             if char==closing:closing=None
             continue
         if char in '([{':
             closing={'(':')','[':']','{':'}'}[char];continue
-        if char in '12345678':
+        if char in ',/\0':
+            head=current=None
+        elif char=='*':
+            current=head
+        elif char in '12345678':
             zone=text[i-1] if i and text[i-1] in 'ABDE' else ''
             chars[i]=str(map_key(char,rotation,mirror,zone))
+            current=i
+            if head is None:head=i
+        elif char in '<>' and physical_arcs and current is not None:
+            # Simai swaps clockwise aliases on the lower half. Each chain
+            # segment starts at the previous endpoint, each branch at the star.
+            changed_half=(text[current] in '1278') != (chars[current] in '1278')
+            if bool(mirror) != changed_half:
+                chars[i]=MIRROR[char]
         elif mirror:chars[i]=MIRROR.get(char,char)
     return ''.join(chars)
 
-def transform_tokens(tokens,rotation=0,mirror=False):
+def transform_tokens(tokens,rotation=0,mirror=False,*,physical_arcs=True):
     # Special tokens retain their positions. All actual tokens are characters.
     text=''.join(ALPHABET[t-3] if t>=3 else '\0' for t in tokens)
-    result=transform_text(text,rotation,mirror)
+    result=transform_text(text,rotation,mirror,physical_arcs=physical_arcs)
     return [ALPHABET.index(c)+3 if t>=3 else t for c,t in zip(result,tokens)]
 
-def augment_item(item,rotation,mirror):
+def augment_item(item,rotation,mirror,*,policy=GEOMETRY_POLICY):
+    if policy not in (GEOMETRY_POLICY,V1_GEOMETRY):raise ValueError('Unknown D8 augmentation policy')
     result=dict(item)
     for key in ('tokens','prior_phrase','reference_phrase'):
-        result[key]=transform_tokens(item[key],rotation,mirror)
+        result[key]=transform_tokens(item[key],rotation,mirror,physical_arcs=policy==GEOMETRY_POLICY)
     marks=[]
     for pos,token in item['forbidden_tokens']:
         char=ALPHABET[token-3]
@@ -52,6 +67,9 @@ def augment_item(item,rotation,mirror):
         if result['tokens'][pos]==mapped:raise ValueError('D8 constraint contradicts label')
         marks.append([pos,mapped])
     result['forbidden_tokens']=marks
+    if 'tempo_examples' in item:
+        result['tempo_examples']=[(pos,c if c=='/' else str(map_key(int(c),rotation,mirror)),w,n)
+                                  for pos,c,w,n in item['tempo_examples']]
     if 'hand_reach_pairs' in item:
         result['hand_reach_pairs']=[replace(pair,authored=map_key(pair.authored,rotation,mirror),
             alternative=map_key(pair.alternative,rotation,mirror),

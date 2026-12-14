@@ -64,11 +64,18 @@ def _local_model_sha256(folder):
 
 
 def _load_cached_features(path):
-    try:
-        with path.open('rb') as stream, np.load(stream, allow_pickle=False) as value:
-            local, global_features = value['local'], value['global_features']
-    except (FileNotFoundError, KeyError, TypeError, ValueError, EOFError, zipfile.BadZipFile):
-        return None
+    for attempt in range(7):
+        try:
+            with path.open('rb') as stream, np.load(stream, allow_pickle=False) as value:
+                local, global_features = value['local'], value['global_features']
+            break
+        except (FileNotFoundError, KeyError, TypeError, ValueError, EOFError, zipfile.BadZipFile):
+            return None
+        except PermissionError:
+            # Windows can briefly deny reads while another worker replaces the cache.
+            if attempt == 6:
+                raise
+            time.sleep(min(.025 * 2 ** attempt, .2))
     if (local.ndim != 2 or not len(local) or local.shape[1] != HIDDEN_SIZE
             or global_features.shape != (GLOBAL_FRAMES, HIDDEN_SIZE)
             or local.dtype != np.float16 or global_features.dtype != np.float16
@@ -222,7 +229,8 @@ class MERTExtractor:
         if self.model_path is None:
             from huggingface_hub import hf_hub_download
             path = hf_hub_download(MODEL_ID, 'pytorch_model.bin', revision=MODEL_REVISION,
-                                   cache_dir=str(MODEL_CACHE))
+                                   cache_dir=str(MODEL_CACHE),
+                                   local_files_only=kwargs.get('local_files_only', False))
         else:
             path = self.model_path / 'pytorch_model.bin'
             if not path.is_file():
@@ -232,7 +240,8 @@ class MERTExtractor:
         model_class = None
         if 'AutoModel' in mapping:
             from transformers.dynamic_module_utils import get_class_from_dynamic_module
-            code_kwargs = {key: value for key, value in kwargs.items() if key in ('revision', 'cache_dir')}
+            code_kwargs = {key: value for key, value in kwargs.items()
+                           if key in ('revision', 'cache_dir', 'local_files_only')}
             model_class = get_class_from_dynamic_module(mapping['AutoModel'], source, **code_kwargs)
         with torch.device('meta'):
             model = model_class(config) if model_class is not None else \
@@ -268,6 +277,13 @@ class MERTExtractor:
         source = str(self.model_path) if self.model_path else MODEL_ID
         if self.model_path is None:
             kwargs.update(revision=MODEL_REVISION, cache_dir=str(MODEL_CACHE))
+            # Transformers also probes optional files this pinned model never shipped.
+            # Keep a complete installation usable on a disconnected computer.
+            snapshot = MODEL_CACHE / ('models--' + MODEL_ID.replace('/', '--')) / 'snapshots' / MODEL_REVISION
+            required = ('config.json', 'preprocessor_config.json', 'configuration_MERT.py',
+                        'modeling_MERT.py', 'pytorch_model.bin')
+            if all((snapshot / name).is_file() for name in required):
+                kwargs['local_files_only'] = True
         processor = Wav2Vec2FeatureExtractor.from_pretrained(source, **kwargs)
         load_kwargs = dict(kwargs, attn_implementation='eager')
         model = self._load_first_eight(source, load_kwargs)
@@ -287,7 +303,7 @@ class MERTExtractor:
                     from huggingface_hub import hf_hub_download
                     weight_path = hf_hub_download(
                         MODEL_ID, 'pytorch_model.bin', revision=MODEL_REVISION,
-                        cache_dir=str(MODEL_CACHE))
+                        cache_dir=str(MODEL_CACHE), local_files_only=kwargs.get('local_files_only', False))
                 else:
                     weight_path = self.model_path / 'pytorch_model.bin'
                 state = torch.load(weight_path, map_location='cpu', weights_only=True)

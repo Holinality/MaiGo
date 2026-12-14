@@ -26,8 +26,8 @@ class ContextDataset(SyntaxDataset):
         if bar_audio_schema and schema.get('bar_audio_schema','bar-mean80-v1')!=bar_audio_schema:
             raise ValueError('小节音频特征版本不匹配；0.4.3 必须使用多尺度缓存，旧检查点只能使用旧缓存')
         self.split=split
-        from chart_geometry_v4 import GEOMETRY_POLICY,LEGACY_GEOMETRY
-        if geometry_policy not in (GEOMETRY_POLICY,LEGACY_GEOMETRY):raise ValueError('Unknown D8 policy')
+        from chart_geometry_v4 import GEOMETRY_POLICY,V1_GEOMETRY,LEGACY_GEOMETRY
+        if geometry_policy not in (GEOMETRY_POLICY,V1_GEOMETRY,LEGACY_GEOMETRY):raise ValueError('Unknown D8 policy')
         self.geometry_policy=geometry_policy;self.epoch=0
         from reference_context_v4 import LEGACY_POLICY, COMMUNITY_POLICIES, has_touch_notes
         if reference_policy not in (LEGACY_POLICY, *COMMUNITY_POLICIES):
@@ -114,12 +114,17 @@ class ContextDataset(SyntaxDataset):
         from training_hand_flow import annotate_windows
         annotate_windows(self.records)
 
-    def prepare_hand_reach(self):
+    def prepare_hand_reach(self, *, tempo=False):
         from training_hand_flow import annotate_reach_pairs
-        annotate_reach_pairs(self.records,check_source_gaps=True)
+        annotate_reach_pairs(self.records,check_source_gaps=True,tempo=tempo)
         pairs=[record['hand_reach_pairs'] for record in self.records]
-        return dict(windows=sum(bool(row) for row in pairs),pairs=sum(map(len,pairs)),
-                    cross_window_pairs=sum(pair.prior_tokens>0 for row in pairs for pair in row))
+        info=dict(windows=sum(bool(row) for row in pairs),pairs=sum(map(len,pairs)),
+                  cross_window_pairs=sum(pair.prior_tokens>0 for row in pairs for pair in row))
+        if tempo:
+            examples=[r['tempo_examples'] for r in self.records]
+            info.update(tempo_windows=sum(map(bool,examples)), tempo_examples=sum(map(len,examples)),
+                        tempo_chord_choices=sum(c=='/' for row in examples for _,c,_,_ in row))
+        return info
 
     def prepare_score_training(self, feedback_root=None, feedback=None, *, score_cache=None,
                                progress=None, legacy_hand_flow=False):
@@ -199,13 +204,15 @@ class ContextDataset(SyntaxDataset):
             item.update(sustain_state=r['sustain_state'],sustain_length=r['sustain_length'])
         if 'hand_reach_pairs' in r:
             item['hand_reach_pairs']=r['hand_reach_pairs']
-        from chart_geometry_v4 import GEOMETRY_POLICY,augment_item
+        if 'tempo_examples' in r:
+            item['tempo_examples']=r['tempo_examples']
+        from chart_geometry_v4 import GEOMETRY_POLICY,V1_GEOMETRY,augment_item
         digest=hashlib.sha256(f"{r['audio_sha256']}:{r['difficulty']}:{r['start']}:{self.epoch}".encode()).digest()
-        if self.split=='train' and self.geometry_policy==GEOMETRY_POLICY:
+        if self.split=='train' and self.geometry_policy in (GEOMETRY_POLICY,V1_GEOMETRY):
             # Reproducible across workers and skipped-batch exact resumes.
             # Half original; 3/8 rotations; 1/8 reflections. Never augment held-out songs.
             choice=digest[0]%8
-            if choice>=4:item=augment_item(item,digest[1]%8,choice==7)
+            if choice>=4:item=augment_item(item,digest[1]%8,choice==7,policy=self.geometry_policy)
         # Transform full context BEFORE cropping; a cropped prefix may begin
         # inside a duration bracket, which must never be mistaken for a key.
         item['prior_phrase']=item['prior_phrase'][-512:]
@@ -232,6 +239,9 @@ class ContextDataset(SyntaxDataset):
         if 'hand_reach_pairs' in item:
             item['hand_reach_pairs']=[pair for pair in item['hand_reach_pairs']
                                      if pair.prior_tokens<=len(item['prior_phrase'])]
+        if 'tempo_examples' in item:
+            item['tempo_examples']=[mark for mark in item['tempo_examples']
+                                    if mark[3]<=len(item['prior_phrase'])]
         return item
 
 
@@ -327,6 +337,28 @@ def collate(batch):
             for index,pairs in enumerate(reach_rows):
                 if pairs:reach[index,:len(pairs)]=torch.tensor(pairs,dtype=torch.long)
             result['hand_reach_pairs']=reach
+    if any(item.get('tempo_examples') for item in batch):
+        from chart_schema_v3 import ALPHABET
+        examples=[]
+        for item in batch:
+            row=[]
+            forbidden=set(map(tuple,item.get('forbidden_tokens',())))
+            for pos,char,weight,_ in item.get('tempo_examples',()):
+                other=ALPHABET.index(char)+3
+                if pos<item.get('target_prefix',0) or (pos,other) in forbidden:
+                    continue
+                token=item['tokens'][pos]
+                if (token==other or (char=='/' and token!=ALPHABET.index(',')+3)
+                        or (char!='/' and not ALPHABET.index('1')+3<=token<=ALPHABET.index('8')+3)):
+                    raise ValueError('速度监督与目标谱面不一致')
+                row.append((pos,other,weight))
+            examples.append(row)
+        width=max(map(len,examples))
+        if width:
+            marks=torch.zeros(len(batch),width,3,dtype=torch.float32)
+            for i,row in enumerate(examples):
+                if row:marks[i,:len(row)]=torch.tensor(row,dtype=torch.float32)
+            result['tempo_examples']=marks
     result['chart_type']=torch.tensor([r['chart_type'] for r in batch],dtype=torch.long)
     weights=[r.get('quality_weight',1.) for r in batch]
     if any(weight!=1. for weight in weights):result['quality_weights']=torch.tensor(weights,dtype=torch.float32)

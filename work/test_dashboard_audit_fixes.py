@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import threading
 from tempfile import TemporaryDirectory
 import unittest
@@ -15,6 +16,31 @@ import training_dashboard as dashboard
 class PickerTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(picker._PICKER_LOCK.locked())
+
+    def test_missing_tk_uses_qt_native_filters_and_preserves_cancel(self):
+        qt = Mock()
+        qt.QApplication.instance.return_value = None
+        dialog = qt.QFileDialog
+        with patch.dict(sys.modules, {'tkinter': None, 'PySide6.QtWidgets': qt}):
+            for kind, expected in (('audio', '*.opus'), ('chart', 'maidata.txt'),
+                                   ('sections', '*.lab'), ('miacode', 'MiaCode.exe')):
+                with self.subTest(kind=kind):
+                    dialog.getOpenFileName.return_value = ('D:/谱面/测试', '')
+                    self.assertEqual(picker.choose(kind), 'D:/谱面/测试')
+                    self.assertIn(expected, dialog.getOpenFileName.call_args.args[3])
+            dialog.getExistingDirectory.return_value = ''
+            self.assertEqual(picker.choose('output'), '')
+            dialog.getExistingDirectory.assert_called_once_with(None, '选择生成结果目录')
+            self.assertEqual(qt.QApplication.call_count, 5)
+
+    def test_tk_picker_keeps_its_filters_and_closes_parent_on_cancel(self):
+        tk = Mock()
+        tk.filedialog.askopenfilename.return_value = ''
+        with patch.dict(sys.modules, {'tkinter': tk}):
+            self.assertEqual(picker.choose('sections'), '')
+        self.assertEqual(tk.filedialog.askopenfilename.call_args.kwargs['filetypes'],
+                         (('段落标注', '*.json *.csv *.lab'), ('所有文件', '*.*')))
+        tk.Tk.return_value.destroy.assert_called_once()
 
     def test_unicode_paths_and_cancel_are_returned_by_child_protocol(self):
         for value in ('F:/制谱/狐雨/track.mp3',''):

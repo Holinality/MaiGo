@@ -46,3 +46,13 @@ class DashboardEndpointTests(TestCase):
         state.pop('v5', None)
         state['v4'] = {'version': VERSION}
         validate_identity(state, self.root)
+
+    def test_pinned_previews_do_not_attach_to_a_pre_feature_listener(self):
+        old = identity_payload(self.root)
+        old.pop('comparison_preview')
+        listeners = {5070: old}
+        with patch('dashboard_endpoint.probe', side_effect=listeners.get):
+            self.assertEqual(select_endpoint(self.root, 5070), (5070, True))
+            self.assertEqual(select_endpoint(self.root, 5070, require_comparison=True), (5071, False))
+            listeners[5072] = identity_payload(self.root)
+            self.assertEqual(select_endpoint(self.root, 5070, require_comparison=True), (5072, True))

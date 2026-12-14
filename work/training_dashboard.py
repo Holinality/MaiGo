@@ -26,7 +26,8 @@ from core_version import (BASELINE_ENGINE, CORE_VERSION, TRANSFORMER_ENGINE,
 from dashboard_endpoint import identity_payload, preferred_port, select_endpoint
 from runtime_python import python_executable
 from chart_preview import PreviewRegistry, open_miacode, send_media
-from external_tools import save_miacode, tool_status
+from external_tools import miaview_ready, save_miacode, tool_status
+from generation_worker import control_lock, control_request, resume_generation_pause
 from release_runtime import initialize
 initialize()
 import v3_dashboard
@@ -53,9 +54,7 @@ GPU_CACHE = {}
 
 
 def miaview_available():
-    return (MIAVIEW_WEB / 'sdk' / 'index.mjs').is_file() and \
-           (MIAVIEW_WEB / 'renderer' / 'miacode-preview.js').is_file() and \
-           (MIAVIEW_WEB / 'renderer' / 'miacode-preview.wasm').is_file()
+    return miaview_ready(MIAVIEW_WEB)
 
 
 def local_asset(root, relative):
@@ -538,6 +537,54 @@ def pick_path(kind: str) -> str:
     return isolated_picker(kind)
 
 
+def preview_pause(state):
+    """Only take ownership of a new pause on a running Transformer."""
+    path = Path(state['job_folder']) / 'control.json'
+    paused = state.get('progress', {}).get('state') == 'paused'
+    with control_lock(path):
+        action, _ = control_request(path)
+        if action == 'unknown':
+            raise RuntimeError('无法读取训练控制状态，请稍后重试')
+        if action == 'stop' or (paused and action == 'run') or (not paused and action == 'pause'):
+            raise RuntimeError('训练控制请求尚未生效，请等待训练状态更新后再生成')
+        if paused:
+            return None, None
+        mct_v4_dashboard.action('pause', {})
+        action, revision = control_request(path)
+        if action != 'pause':
+            raise RuntimeError('无法确认本次自动暂停，请检查训练状态')
+        return path, revision
+
+
+def preview_pair():
+    """Resolve only locally pinned, exported charts. The HTTP client supplies no path."""
+    base = ROOT / 'output-mct-v4'
+    data = read_json(base / 'preview-pair.json', {})
+    if not isinstance(data, dict) or not data:
+        return {}
+    try:
+        album = (base / data['album']).resolve()
+        if not album.is_relative_to((base / 'generated').resolve()):
+            return {}
+        for mode in ('Fit', 'Audio'):
+            chart = album / mode / 'maidata.txt'
+            if not chart.is_file() or not chart.resolve().is_relative_to(album):
+                return {}
+            if not (chart.parent / 'publication-receipt.json').is_file():
+                return {}
+        return dict(data, album=str(album))
+    except (KeyError, OSError, ValueError, TypeError):
+        return {}
+
+
+def manually_paused_transformer(state):
+    progress = state.get('progress') or {}
+    folder = state.get('job_folder')
+    return bool(folder and progress.get('state') == 'paused' and
+                progress.get('operation') in ('transformer', 'transformer-both', 'transformer-upgrade') and
+                control_request(Path(folder) / 'control.json')[0] == 'pause')
+
+
 def start_generation(options: dict) -> dict:
     engine = normalize_engine(options.get('engine', BASELINE_ENGINE))
     if not is_current_engine(engine):
@@ -581,7 +628,7 @@ def start_generation(options: dict) -> dict:
         if engine==TRANSFORMER_ENGINE:
             raise ValueError('没有当前版本可用的 Transformer 检查点；请先在训练工作台完成训练')
         raise ValueError(f'{CORE_VERSION} 配置规划器未就绪；请导入完整配置数据库')
-    if v4_state['active'] and engine!=BASELINE_ENGINE:
+    if v4_state['active'] and engine!=BASELINE_ENGINE and not manually_paused_transformer(v4_state):
         raise RuntimeError(f'Transformer 训练中；如需边训练边预览，请选择“{CORE_VERSION} 配置规划器 · 基线”')
     if v3_state['active']:
         raise RuntimeError('v3 任务仍占用资源，请先停止 v3 任务再生成')
@@ -641,13 +688,11 @@ def start_generation(options: dict) -> dict:
             raise ValueError('段落标注必须是存在的 JSON/CSV/LAB 文件')
         sections_path=sections_path.resolve()
     baseline_during_training=bool(v4_state['active'] and engine==BASELINE_ENGINE)
-    auto_resume_control=None
+    auto_resume_control=resume_revision=None
     if baseline_during_training:
         operation=v4_state.get('progress',{}).get('operation')
         if operation not in ('transformer','transformer-both','transformer-upgrade'):
             raise RuntimeError('当前运行的不是 Transformer 训练，不能并发使用同一配置库')
-        if v4_state.get('progress',{}).get('state')!='paused':
-            auto_resume_control=Path(v4_state['job_folder'])/'control.json'
     output_base = Path(str(options.get("output", ""))).expanduser() if options.get("output") else \
         (ROOT/'output-mct-v4') / "generated"
     output_dir = output_base / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -679,42 +724,43 @@ def start_generation(options: dict) -> dict:
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     job_log=output_dir/'generation.log'
     wrapper=[command[0],'-X','utf8','-u',str(ROOT/'work/generation_worker.py'),'--output',str(output_file)]
-    if auto_resume_control:wrapper.extend(['--resume-control',str(auto_resume_control)])
-    command=[*wrapper,'--',*command]
+    if baseline_during_training:
+        auto_resume_control, resume_revision = preview_pause(v4_state)
     if auto_resume_control:
-        mct_v4_dashboard.action('pause',{})
+        wrapper.extend(['--resume-control',str(auto_resume_control),'--resume-revision',resume_revision])
         try:
             deadline=time.monotonic()+30
             while time.monotonic()<deadline:
                 current=mct_v4_dashboard.status()
-                if not current['active']:
+                if not current['active'] or current.get('job_folder') != v4_state['job_folder']:
                     raise RuntimeError('Transformer 在等待暂停时已经退出，请检查训练日志')
+                if control_request(auto_resume_control) != ('pause', resume_revision):
+                    raise RuntimeError('等待自动暂停时训练控制请求已更改，已取消本次生成')
                 if current.get('progress',{}).get('state')=='paused':break
                 time.sleep(.1)
             else:raise RuntimeError('Transformer 未在 30 秒内到达安全暂停边界，未启动基线生成')
         except Exception:
-            if read_json(auto_resume_control,{}).get('action')=='pause':
-                atomic_json(auto_resume_control,{'action':'run','reason':'baseline_generation_pause_failed','updated':time.time()})
+            resume_generation_pause(auto_resume_control, resume_revision, 'baseline_generation_pause_failed')
             raise
+    command=[*wrapper,'--',*command]
     try:
         with job_log.open("w", encoding="utf-8", newline="\n") as log:
             log.write(f"\n[{datetime.now():%Y-%m-%d %H:%M:%S}] 开始生成：{audio}\n")
             process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, creationflags=flags)
     except Exception:
-        if auto_resume_control and read_json(auto_resume_control,{}).get('action')=='pause':
-            atomic_json(auto_resume_control,{'action':'run','reason':'baseline_generation_launch_failed','updated':time.time()})
+        resume_generation_pause(auto_resume_control, resume_revision, 'baseline_generation_launch_failed')
         raise
     try:
         created = psutil.Process(process.pid).create_time()
         atomic_json(GEN_PROCESS_PATH, {"pid": process.pid, "created": created,
                                        "output": str(output_file), "started": time.time(),"log":str(job_log),"engine":engine,
-                                       "auto_paused_training":baseline_during_training,
+                                       "auto_paused_training":bool(auto_resume_control),
+                                       "resume_revision":resume_revision,
                                        "resume_control":str(auto_resume_control) if auto_resume_control else None})
     except Exception:
         process.terminate()
-        if auto_resume_control and read_json(auto_resume_control,{}).get('action')=='pause':
-            atomic_json(auto_resume_control,{'action':'run','reason':'baseline_generation_registration_failed','updated':time.time()})
+        resume_generation_pause(auto_resume_control, resume_revision, 'baseline_generation_registration_failed')
         raise
     return {"ok": True, "state": "running", "pid": process.pid, "output": str(output_file)}
 
@@ -738,11 +784,7 @@ def stop_generation() -> dict:
             item.kill()
         except psutil.Error:
             pass
-    control_path=record.get('resume_control')
-    if control_path:
-        control=read_json(Path(control_path),{})
-        if control.get('action')=='pause':
-            atomic_json(Path(control_path),{'action':'run','reason':'baseline_generation_stopped','updated':time.time()})
+    resume_generation_pause(record.get('resume_control'),record.get('resume_revision'),'baseline_generation_stopped')
     return {"ok": True, "state": "stopped"}
 
 
@@ -883,6 +925,7 @@ def payload() -> dict:
         "config": editable_config(),
         "log": recent_log(),
         "generation": generation_info(),
+        "preview_pair": preview_pair(),
         "tools": tool_status(MIACODE_CANDIDATES),
         "v3": v3_dashboard.status(),
         "core_version": CORE_VERSION,
@@ -1049,7 +1092,14 @@ class Handler(BaseHTTPRequestHandler):
                     action = path.rsplit('/',1)[-1]
                     if action in ('build','train','both','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune') and (training_process() or generation_process() or v3_dashboard.status()['active']):
                         raise RuntimeError('训练或生成任务仍存在，请先停止以释放资源')
-                    result = mct_v4_dashboard.action(action,data)
+                    if action in ('pause','resume','stop'):
+                        folder = mct_v4_dashboard.read(mct_v4_dashboard.RECORD).get('folder')
+                        if not folder:
+                            raise ValueError('没有运行中的 MCT 任务')
+                        with control_lock(Path(folder) / 'control.json'):
+                            result = mct_v4_dashboard.action(action,data)
+                    else:
+                        result = mct_v4_dashboard.action(action,data)
                 elif path.startswith('/api/v3/'):
                     action = path.rsplit('/',1)[-1]
                     if action in ('cache','train','both','benchmark','checkpoint_resume') and (training_process() or generation_process() or mct_v4_dashboard.status()['active']):
@@ -1075,6 +1125,13 @@ class Handler(BaseHTTPRequestHandler):
                     result = start_generation(data)
                 elif path == "/api/generate/stop":
                     result = stop_generation()
+                elif path == "/api/generate/compare-preview":
+                    pair = preview_pair()
+                    mode = data.get('mode')
+                    if not pair or mode not in ('Fit', 'Audio') or set(data) != {'mode'}:
+                        raise ValueError('未找到已保存的对照谱面')
+                    output = Path(pair['album']) / mode / 'maidata.txt'
+                    result = {'ok': True, 'url': PREVIEWS.register(output)}
                 elif path in ("/api/generate/preview", "/api/generate/miacode"):
                     if data:
                         raise ValueError('预览仅打开最近一次通过验收的导出')

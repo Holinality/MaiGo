@@ -37,7 +37,7 @@
     <span class="badge">本地内建 · WebAssembly · WebGL 2</span>
   </header>
   <div id="player"></div>
-  <p id="status" role="status">正在准备 MiaView Web…</p>
+  <p id="status" role="status" data-player-state="loading">正在准备 MiaView Web…</p>
   <button id="retry" type="button">重新加载播放器</button>
 </main>
 <script type="module">
@@ -46,7 +46,11 @@
   const status=document.getElementById('status')
   const retry=document.getElementById('retry')
   let preview=null
-  const say=(text,error=false)=>{status.textContent=text;status.classList.toggle('error',error)}
+  function say(text,state='loading'){
+    status.textContent=text
+    status.dataset.playerState=state
+    status.classList.toggle('error',state==='error')
+  }
 
   function destroy(){
     preview?.destroy()
@@ -71,8 +75,10 @@
         pvTimeoutMs:30000,
         diagnostics:false,
       })
-      preview.on('error',event=>say(event.message||'MiaView 加载失败',true))
-      preview.on('progress',event=>say(event.stage||'正在加载…'))
+      preview.on('error',event=>say(event.message||'MiaView 加载失败','error'))
+      preview.on('progress',event=>{
+        if(status.dataset.playerState==='loading')say(event.stage||'正在加载…')
+      })
       await preview.ready
       await preview.load({
         maidata:documentData.maidata,
@@ -80,9 +86,9 @@
         cover:documentData.background?'background':undefined,
         difficulty:Number(documentData.difficulty),
       })
-      say('谱面已载入，点击播放器中的“播放”开始预览。')
+      if(status.dataset.playerState!=='error')say('谱面已载入，点击播放器中的“播放”开始预览。','ready')
     }catch(error){
-      say(error.message||String(error),true)
+      say(error.message||String(error),'error')
       retry.style.display='block'
     }
   }

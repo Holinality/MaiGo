@@ -58,11 +58,20 @@ def audit_training_source(source, catalog_dir):
     they are never represented as verified constants or guessed DX charts.
     """
     from chart_catalog import audit as build_audit
-    snapshot_file=Path(catalog_dir)/'snapshot.json'
-    if not snapshot_file.is_file():
-        raise ValueError('定数目录缺少 snapshot.json，无法核对当前训练集')
-    snapshot=json.loads(snapshot_file.read_text(encoding='utf-8'))
+    if catalog_dir is None:
+        if Path(source).resolve() != (ROOT/'examples'/'training-demo').resolve():
+            raise ValueError('缺少标准/DX 与真实定数核对报告，请按 docs/INSTALLATION.md 准备训练定数目录')
+        # The bundled, synthetic demo has no official chart identities.
+        # Resolve nothing as verified, and retain only explicit local labels.
+        snapshot=dict(charts=[],retrieved_at=None)
+    else:
+        snapshot_file=Path(catalog_dir)/'snapshot.json'
+        if not snapshot_file.is_file():
+            raise ValueError('定数目录缺少 snapshot.json，无法核对当前训练集')
+        snapshot=json.loads(snapshot_file.read_text(encoding='utf-8'))
     report=build_audit(source,snapshot)
+    if catalog_dir is None:
+        report['local_demo_only']=True
     if not report['charts']:
         raise ValueError('训练目录中没有可识别的谱面，未开始切片')
     weak=0
@@ -436,9 +445,6 @@ def action(name,data):
         atomic(SETTINGS,config);return dict(ok=True,message='已保存 MCT 参数，下一次启动生效')
     if name in ('transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):
         from context_objective_version import LEGACY_OBJECTIVE_VERSION, OBJECTIVE_VERSION
-        audits=sorted(BASE.glob('catalog-*/audit.json'),key=lambda p:p.stat().st_mtime,reverse=True)
-        if not audits:raise ValueError('缺少标准/DX 与真实定数核对报告，不能启动 Transformer')
-        audit=audits[0]
         source_audit=None
         if selected:
             if str(Path(config['cache']).resolve()).casefold()!=str(Path(selected['cache']).resolve()).casefold():
@@ -447,7 +453,8 @@ def action(name,data):
             if not audit.is_file():raise ValueError('续训所需原定数核对快照缺失')
             if config['epochs']<selected['next_epoch']:raise ValueError('所填总轮数已完成，请增加总轮数')
         else:
-            source_audit=audit_training_source(config['source'],audit.parent)
+            audits=sorted(BASE.glob('catalog-*/audit.json'),key=lambda p:p.stat().st_mtime,reverse=True)
+            source_audit=audit_training_source(config['source'],audits[0].parent if audits else None)
         stamp=time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%1000000)
         folder=BASE/stamp
         previous_cache=config.get('cache','')
@@ -512,6 +519,8 @@ def action(name,data):
             f'已开始 {VERSION} 多尺度重切片，校验通过后自动训练 Transformer' if name=='transformer-both' else
             f'已开始升级缓存，校验通过后自动训练 {VERSION} Transformer' if name=='transformer-upgrade'
             else f'已从零启动 {VERSION} Transformer 训练')
+        if source_audit and source_audit.get('local_demo_only'):
+            message+='（合成示例仅使用本地难度弱标签）'
         return dict(ok=True,pid=child.pid,folder=str(folder),cache=config['cache'],message=message)
     bank,_=artifacts(source=config['source'],cache=config['cache'])
     bank_meta=read(Path(bank)/'manifest.json') if bank else {}

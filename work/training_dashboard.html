@@ -390,9 +390,15 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
     engineSelect.dataset.signature=engineSignature;
   }
   if(engineSelect.dataset.userSelected!=='true'&&!genRunning&&engines.some(([value])=>value===core.default_generation_engine))engineSelect.value=core.default_generation_engine;
-  const transformer=$('genEngine').value==='v5-transformer',choice=$('genCheckpoint'),oldChoice=choice.value;
-  const items=transformer?(core.generation_checkpoints||[]):[],sig=JSON.stringify(items.map(x=>[x.path,x.label,x.capabilities]));
-  if(choice.dataset.signature!==sig){choice.replaceChildren(new Option('请选择训练检查点',''));for(const item of items)choice.add(new Option(item.label,item.path));choice.value=transformer?oldChoice:'';choice.dataset.signature=sig}
+  updateEngineInfo(engineSelect.value);
+  const transformer=engineSelect.value==='v5-transformer',choice=$('genCheckpoint'),oldChoice=choice.value;
+  const items=core.generation_checkpoints||[],sig=JSON.stringify(items.map(x=>[x.path,x.label,x.capabilities]));
+  if(choice.dataset.signature!==sig){
+    choice.replaceChildren(new Option('请选择训练检查点',''));
+    for(const item of items)choice.add(new Option(item.label,item.path));
+    if(items.some(item=>item.path===oldChoice))choice.value=oldChoice;
+    choice.dataset.signature=sig;
+  }
   if(transformer&&choice.dataset.userSelected!=='true'&&!genRunning&&items.some(item=>item.path===core.default_generation_checkpoint))choice.value=core.default_generation_checkpoint;
   $('genCheckpointField').hidden=!transformer;
   const isV4=['v5','v5-transformer'].includes($('genEngine').value);
@@ -406,7 +412,7 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
     arc.disabled=$('genMode').value!=='audio';
     if(arc.disabled&&arc.selected)$('genPlanningMode').value='accent-first';
   }
-  const selectedItem=items.find(x=>x.path===choice.value),requestedCapability=`${$('genChartType').value}:${$('genMode').value}:d${$('genDifficulty').value}`;
+  const selectedItem=transformer?items.find(x=>x.path===choice.value):null,requestedCapability=`${$('genChartType').value}:${$('genMode').value}:d${$('genDifficulty').value}`;
   $('genMertField').hidden=!selectedItem?.mert_local_model_sha256;
   $('genMertModel').disabled=genRunning;
   const mertReady=$('genMertField').hidden||!!$('genMertModel').value.trim();
@@ -443,7 +449,11 @@ function render(d){const t=d.training,g=d.gpu,s=d.system,m=d.model,data=d.data||
   $('cacheTotal').textContent='V5 · 独立检查点';
   $('checkpoints').textContent=(vm.checkpoint||'尚无 V5 Transformer 训练检查点')+'\n'+(vm.generation_note||'等待 V5 信息');
 }
-function selectEngine(){const engine=$('genEngine').value;$('genV4Options').hidden=!['v5','v5-transformer'].includes(engine);$('engineNote').textContent=engine==='v5-transformer'?'V5 使用当前版本已完成训练的权重，并保留整谱独立验收。':engine==='v5'?'V5 配置规划器基线：生成完整配置并进行独立规则验收。':'当前没有可运行的谱面模型，请先导入配置数据库或完成训练。';$('genStartBtn').disabled=true;refresh()}
+function updateEngineInfo(engine){
+  $('genV4Options').hidden=!['v5','v5-transformer'].includes(engine);
+  $('engineNote').textContent=engine==='v5-transformer'?'V5 使用当前版本已完成训练的权重，并保留整谱独立验收。':engine==='v5'?'V5 配置规划器基线：生成完整配置并进行独立规则验收。':'当前没有可运行的谱面模型，请先导入配置数据库或完成训练。';
+}
+function selectEngine(){updateEngineInfo($('genEngine').value);$('genStartBtn').disabled=true;refresh()}
 let v4Loaded=false,v4LearningSupported=false,v4SavedSource='',v4SavedCache='',v4TrainingStatus=null;
 const v4Fields={v4Epochs:'epochs',v4Batch:'batch_size',v4Accum:'gradient_accumulation',v4Workers:'num_workers',v4Lr:'learning_rate',v4Hours:'hours',v4Patience:'early_stopping_patience',v4Warmup:'warmup_fraction',v4MinLR:'min_lr_ratio',v4Decay:'weight_decay',v4Clip:'grad_clip',v4WindowSeconds:'window_seconds',v4MaxTokens:'max_tokens'};
 function updateV5CacheControls(){
@@ -492,9 +502,11 @@ function renderV4(d){
  const taskState=busy?(p.state==='paused'?'已暂停':'运行中'):({complete:'已完成',failed:'失败',stopped:'已停止',interrupted:'异常中断'})[p.state]||'未运行';
  $('v4State').textContent=taskState==='未运行'?taskState:`${busy?'本次任务':'上次任务'}${p.training_version?' · '+p.training_version:''} · ${taskState}`;
  ['v4Build','v4Both','v4TransformerBoth'].forEach(id=>$(id).disabled=busy||other);$('v4TransformerUpgrade').disabled=true;$('v4TransformerUpgrade').title=v.upgrade_cache_reason||'0.6 MERT 必须重新切片';$('v4Save').disabled=busy;$('v4Train').disabled=busy||other||!v.bank;$('v4Pause').disabled=!busy||p.state==='paused';$('v4Resume').disabled=!busy||p.state!=='paused';$('v4Stop').disabled=!busy;
- $('v4ProgressText').textContent=p.error||`总训练进度 ${Math.round((detail.total||0)*100)}% · Epoch ${p.epoch||0}/${p.epochs||$('v4Epochs').value}`;
- setBar('v4Bar',100*(detail.total||0));$('v4PhaseText').textContent=detail.message||`${detail.stage||'等待'} · ${p.batch||0}/${p.batches||0} · 当前阶段 ${Math.round((detail.batch||0)*100)}%`;
- const metrics=$('v4Metrics');metrics.replaceChildren();for(const item of detail.metrics||[]){const card=document.createElement('div');card.style.cssText='padding:16px;border-radius:18px;background:#ffffff70;border:1px solid #d8e8f788';const label=document.createElement('div'),value=document.createElement('strong');label.textContent=item.label;value.textContent=item.value;value.style.cssText='display:block;margin-top:8px;font-size:20px';card.append(label,value);metrics.append(card)}
+ $('v4ProgressText').textContent=p.error||detail.progress_label||`总训练进度 ${Math.round((detail.total||0)*100)}% · Epoch ${p.epoch||0}/${p.epochs||$('v4Epochs').value}`;
+ setBar('v4Bar',100*(detail.progress_fraction??detail.total??0));
+ const phase=detail.message||`${detail.stage||'等待'} · ${p.batch||0}/${p.batches||0}`;
+ $('v4PhaseText').textContent=[phase,detail.progress_note??`当前阶段 ${Math.round((detail.batch||0)*100)}%`].filter(Boolean).join(' · ');
+ const metrics=$('v4Metrics');metrics.replaceChildren();for(const item of detail.metrics||[]){const card=document.createElement('div');card.style.cssText='padding:16px;border-radius:18px;background:var(--panel2);border:1px solid var(--line)';const label=document.createElement('div'),value=document.createElement('strong');label.textContent=item.label;value.textContent=item.value;value.style.cssText='display:block;margin-top:8px;font-size:20px';card.append(label,value);metrics.append(card)}
  $('v4Ready').textContent=`生成检查点：${v.checkpoint||'未就绪'} · 当前任务：${v.job_folder||'—'}。风险验证不等于整谱可玩性；BF16/FP16 AMP、TF32、Fused AdamW。`;
  const log=$('v4Log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<35,text=v.log||JSON.stringify(p,null,2);if(log.textContent!==text){log.textContent=text;if(bottom)log.scrollTop=log.scrollHeight}
 }

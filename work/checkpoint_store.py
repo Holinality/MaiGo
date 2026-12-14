@@ -94,8 +94,8 @@ def finish_validation(checkpoint, epoch, state):
 def hand_reach_validation(path, checkpoint):
     """Expose only measurements made on these exact epoch-end weights."""
     import math
-    from context_objective_version import HAND_REACH_MARGIN, HAND_REACH_OBJECTIVE
-    if checkpoint.get('objective_version') != HAND_REACH_OBJECTIVE:
+    from context_objective_version import HAND_REACH_MARGIN, HAND_REACH_OBJECTIVES
+    if checkpoint.get('objective_version') not in HAND_REACH_OBJECTIVES:
         return {}
     epoch = (checkpoint.get('pending_validation') or {}).get('epoch')
     if epoch is None:
@@ -105,7 +105,7 @@ def hand_reach_validation(path, checkpoint):
     if (not isinstance(info, dict) or info.get('complete') is not True or
             info.get('file') != path.name or info.get('size') != path.stat().st_size or
             info.get('updates') != checkpoint.get('updates') or info.get('validated_epoch') != epoch or
-            info.get('objective_version') != HAND_REACH_OBJECTIVE):
+            info.get('objective_version') != checkpoint['objective_version']):
         return {}
     state = info.get('validation_state')
     reach = state.get('hand_reach') if isinstance(state, dict) else None

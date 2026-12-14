@@ -12,7 +12,8 @@ from torch.nn import functional as F
 from musical_model import musical_loss
 from context_objective_version import (ARTICULATION_DISTRIBUTION_OBJECTIVES,
                                        ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
-                                       HAND_FLOW_OBJECTIVES, HAND_REACH_OBJECTIVE, SAMPLEWISE_OBJECTIVES,
+                                       HAND_FLOW_OBJECTIVES, HAND_REACH_OBJECTIVES, SAMPLEWISE_OBJECTIVES,
+                                       TEMPO_HAND_OBJECTIVE,
                                        ROLE_OBJECTIVE_VERSION, SUPPORTED_OBJECTIVES,
                                        TOUCH_ZONE_OBJECTIVES, uses_audio_objective)
 
@@ -153,6 +154,21 @@ def hand_reach_loss(logits,target,pairs):
     harder=logits[rows,positions,alternatives].float()
     error=F.softplus(harder-chosen+HAND_REACH_MARGIN).masked_fill(weights.eq(0),0)
     return (error*weights).sum()/weights.sum().clamp_min(1)
+
+
+def tempo_hand_loss(logits, target, examples):
+    """Contrast continuation with EACH, and moves with rapid repeated pads."""
+    pos, other, pressure = examples.unbind(-1)
+    rows = torch.arange(len(target),device=target.device)[:,None]
+    pos, other = pos.long(), other.long()
+    authored = target[rows,pos]
+    pressure = pressure.float().masked_fill(authored.eq(0),0.)
+    preferred = logits[rows,pos,authored].float()
+    negative = logits[rows,pos,other].float()
+    error = F.softplus(negative-preferred+.45*pressure).masked_fill(pressure.eq(0),0.)
+    # Normalise by evidence count, so an 80 ms gap carries more weight
+    # than a 125 ms gap even in a window with only one supervised pair.
+    return (pressure*error).sum()/pressure.gt(0).sum().clamp_min(1)
 
 
 def role_expression_loss(predicted,expected,roles,valid):
@@ -432,7 +448,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
                  section_roles=None,bar_audio=None,counterfactual_plan=None,counterfactual_different=None,
                  counterfactual_mert_plan=None,counterfactual_mert_different=None,
                  objective_version=OBJECTIVE_VERSION,quality_weights=None,hand_flow_weights=None,*,
-                 bar_lengths=None,hand_reach_pairs=None):
+                 bar_lengths=None,hand_reach_pairs=None,tempo_examples=None):
     """Scale each chart window's loss by its quality, then average the windows.
 
     The window count stays independent of quality and of microbatch size.
@@ -450,7 +466,8 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
     if quality_weights is None and (not samplewise or unpadded_single):
         return _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
             section_roles,bar_audio,counterfactual_plan,counterfactual_different,
-            counterfactual_mert_plan,counterfactual_mert_different,objective_version,hand_flow_weights,hand_reach_pairs)
+            counterfactual_mert_plan,counterfactual_mert_different,objective_version,hand_flow_weights,hand_reach_pairs,
+            tempo_examples)
 
     if samplewise:
         count=len(target)
@@ -485,7 +502,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
             bars(plan_target),bars(rhythm_target),bars(plan_valid),at(forbidden_tokens,index),
             bars(section_roles),bars(bar_audio),bars(counterfactual_plan),at(counterfactual_different,index),
             bars(counterfactual_mert_plan),at(counterfactual_mert_different,index),
-            objective_version,at(hand_flow_weights,index),at(hand_reach_pairs,index))
+            objective_version,at(hand_flow_weights,index),at(hand_reach_pairs,index),at(tempo_examples,index))
         total=total+loss*weight
         metric_weight=float(weight)
         for key,value in detail.items():parts[key]=parts.get(key,0.)+value*metric_weight
@@ -496,7 +513,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
 def _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
                         section_roles,bar_audio,counterfactual_plan,counterfactual_different,
                         counterfactual_mert_plan,counterfactual_mert_different,
-                        objective_version,hand_flow_weights,hand_reach_pairs):
+                        objective_version,hand_flow_weights,hand_reach_pairs,tempo_examples=None):
     # Full-chart hold occupancy and impossible slide endpoints are proven
     # negatives from the cache. Strengthen that signal in hand-flow training.
     constraint_weight = .22 if objective_version in HAND_FLOW_OBJECTIVES else .1
@@ -560,12 +577,16 @@ def _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,
                                           predictions['token'], target, hand_flow_weights)
         parts.update(hand_flow=float(flow.detach()), hand_geometry=float(geometry.detach()))
         total = total + .15 * flow + .10 * geometry
-    if objective_version == HAND_REACH_OBJECTIVE:
+    if objective_version in HAND_REACH_OBJECTIVES:
         parts['hand_reach']=0.
         if hand_reach_pairs is not None:
             reach=hand_reach_loss(predictions['token'],target,hand_reach_pairs)
             parts['hand_reach']=float(reach.detach())
             total=total+.12*reach
+    if objective_version == TEMPO_HAND_OBJECTIVE and tempo_examples is not None:
+        recovery = tempo_hand_loss(predictions['token'],target,tempo_examples)
+        parts['tempo_hand']=float(recovery.detach())
+        total=total+.14*recovery
     if objective_version in ARTICULATION_DISTRIBUTION_OBJECTIVES:
         allocation, transition, contrast = articulation_distribution_loss(
             predictions['plan'], plan_target, section_roles, plan_valid)

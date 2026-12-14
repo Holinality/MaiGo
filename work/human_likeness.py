@@ -35,13 +35,42 @@ def _cell_phrases(cells, width=PHRASE_BEATS):
     return [(Fraction(begin), groups[begin]) for begin in sorted(groups)]
 
 
+def _opening_grid_offset(cells, beats):
+    """Recognize a short empty timing adjustment before a sustained grid.
+
+    A Fit chart may have a single {64}, after several whole bars of rest.
+    Use that rest's length, never the first attack, as the shift. A pickup
+    can then remain a pickup. Leave ambiguous and changing grids alone.
+    """
+    if len(beats) < 8 or beats[-1] - beats[0] < 4:
+        return Fraction(0)
+    for index, cell in enumerate(cells):
+        if cell['objects']:
+            break
+        start = Fraction(cell['beat'])
+        shift = Fraction(cell.get('end_beat', start)) - start
+        if not 0 < shift <= Fraction(1, 16) or (start * 8).denominator != 1:
+            continue
+        # A run of fine subdivisions can be an intentional syncopation.
+        following = cells[index + 1]
+        following_start = Fraction(following['beat'])
+        duration = Fraction(following.get('end_beat', following_start)) - following_start
+        if duration >= Fraction(1, 8) and all(
+                ((beat - shift) * 8).denominator == 1 for beat in beats):
+            return shift
+        break
+    return Fraction(0)
+
+
 def _pulse_score(cells):
     attacks = [cell for cell in cells if cell['objects']]
     if not attacks:
         return dict(score=0., attacks=0, reason='no attacks')
+    beats = sorted({Fraction(cell['beat']) for cell in attacks})
+    shift = _opening_grid_offset(cells, beats)
     family = Counter()
     for cell in attacks:
-        phase = Fraction(cell['beat']) % 1
+        phase = (Fraction(cell['beat']) - shift) % 1
         if phase == 0:
             family['strong'] += 1
         elif phase == Fraction(1, 2):
@@ -58,7 +87,6 @@ def _pulse_score(cells):
         + .24 * family['eighth'] + .08 * family['complex']
     ) / count
     gaps = []
-    beats = sorted({Fraction(cell['beat']) for cell in attacks})
     for left, right in zip(beats, beats[1:]):
         gap = right - left
         divisor = math.gcd(4 * gap.denominator, gap.numerator)
@@ -76,6 +104,7 @@ def _pulse_score(cells):
     return dict(
         score=round(_clip(score), 2),
         attacks=count,
+        phase_offset_beats=float(shift),
         phase_families=dict(family),
         pulse_strength=round(strength, 4),
         allowed_gap_ratio=round(gap_score, 4),
@@ -150,7 +179,7 @@ def _phrase_flow_score(cells):
 
 def _hand_score(cells, supplied=None):
     rows = _phrase_rows(cells)
-    flow = HandFlow()
+    flow = HandFlow(performance=True)
     segments = [row['segment'] for row in rows]
     phrase_costs = [flow.phrase(index, segment, row)[1]
                     for index, (segment, row) in enumerate(zip(segments, rows))]
@@ -178,7 +207,8 @@ def _hand_score(cells, supplied=None):
     )
 
 
-def _motif_signature(row):
+def _motif_signature(row, *, canonical_each=False):
+    """Keep historical training signatures unless the chart scorer opts in."""
     slots = []
     keys = []
     shapes = []
@@ -187,19 +217,23 @@ def _motif_signature(row):
         slots.append(int((offset * 4) % 16))
         parsed = [parse_object(text, event['bpm']) for text in event['objects']]
         shapes.append(tuple(sorted(obj['kind'] for obj in parsed)))
-        outer = [int(obj['text'][0]) - 1 for obj in parsed
+        outer = [(obj['kind'], int(obj['text'][0]) - 1) for obj in parsed
                  if obj['kind'] in ('tap', 'hold', 'slide')]
         if outer:
             keys.append(tuple(outer))
     variants = []
     for mirror in (False, True):
+        direction = -1 if mirror else 1
         for rotation in range(8):
             moved = []
             for group in keys:
-                if mirror:
-                    moved.append(tuple((-(key - rotation)) % 8 for key in group))
+                if canonical_each:
+                    # Written order of an EACH is immaterial. Sort after
+                    # mapping, keeping the Hold/Slide attached to its pad.
+                    moved.append(tuple(sorted((kind, direction * (key - rotation) % 8)
+                                              for kind, key in group)))
                 else:
-                    moved.append(tuple((key - rotation) % 8 for key in group))
+                    moved.append(tuple(direction * (key - rotation) % 8 for _, key in group))
             variants.append(tuple(moved))
     key_grammar = min(variants) if variants else ()
     return tuple(slots), key_grammar, tuple(shapes)
@@ -209,7 +243,7 @@ def _motif_score(cells):
     rows = _phrase_rows(cells, width=4)
     if not rows:
         return dict(score=0., phrases=0, reason='no phrases')
-    motifs = [_motif_signature(row) for row in rows]
+    motifs = [_motif_signature(row, canonical_each=True) for row in rows]
     counts = Counter(motifs)
     unique = len(counts)
     reuse = 1. - unique / len(motifs)
@@ -229,6 +263,7 @@ def _motif_score(cells):
     return dict(
         score=round(_clip(score), 2),
         phrases=len(motifs),
+        signature_policy='unordered_each_with_outer_kind_v2',
         unit_beats=4,
         unique_motifs=unique,
         reuse_ratio=round(reuse, 4),
@@ -239,11 +274,29 @@ def _motif_score(cells):
 
 def _rank(values):
     values = np.asarray(values, dtype=float)
-    order = np.argsort(values, kind='stable')
-    ranks = np.empty(len(values), dtype=float)
-    if len(values):
-        ranks[order] = np.arange(len(values), dtype=float)
-    return ranks
+    # Stable sorting still assigns tied sections different ranks in time
+    # order, which makes flat audio look like a rising arrangement.
+    _, inverse, counts = np.unique(values, return_inverse=True, return_counts=True)
+    return (np.cumsum(counts) - .5*(counts+1))[inverse]
+
+
+def _beat_clock(cells):
+    """Integrate the authored tempo, including partial cells and empty spans."""
+    starts, beats, rates = [], [], []
+    for cell in cells:
+        rate = float(cell['bpm']) / 60
+        if rates and rate == rates[-1]:
+            continue
+        starts.append(float(Fraction(cell['start'])))
+        beats.append(float(Fraction(cell['beat'])))
+        rates.append(rate)
+    starts = np.asarray(starts)
+
+    def at(seconds):
+        i = max(0, int(np.searchsorted(starts, seconds, side='right'))-1)
+        return beats[i] + (seconds-starts[i])*rates[i]
+
+    return at
 
 
 def _correlation(left, right):
@@ -254,12 +307,14 @@ def _correlation(left, right):
 
 
 def _emotion_score(cells, audio=None, sections=None):
-    if audio is None or not sections:
+    if audio is None or not sections or not cells:
         return None
     audio = np.asarray(audio)
     if audio.ndim != 2 or audio.shape[1] < 78 or not len(audio):
         return None
     rate = SR / HOP
+    beat_at = _beat_clock(cells)
+    attack_times = np.array([float(Fraction(c['start'])) for c in cells if c['objects']])
     expected, actual, rows = [], [], []
     for section in sections:
         begin = max(0., float(section.get('start_seconds', 0.)))
@@ -268,12 +323,14 @@ def _emotion_score(cells, audio=None, sections=None):
             continue
         left, right = round(begin * rate), round(end * rate)
         frames = audio[left:right]
-        attacks = sum(
-            begin <= float(Fraction(cell['start'])) < end and bool(cell['objects'])
-            for cell in cells
-        )
-        beats = max(.001, (end - begin) * 120. / 60.)
-        actual.append(math.log1p(attacks / beats))
+        if not len(frames) or not np.isfinite(frames).all():
+            continue
+        lo, hi = np.searchsorted(attack_times, [begin, end])
+        attacks = int(hi - lo)
+        beats = beat_at(end) - beat_at(begin)
+        if beats <= 0:
+            continue
+        actual.append(round(math.log1p(attacks / beats), 8))
         onset = float(np.quantile(np.maximum(frames[:, 76], 0), .75))
         energy = float(np.median(np.maximum(frames[:, 77], 0)))
         spectrum = frames[:, :64].mean(0)
@@ -287,6 +344,9 @@ def _emotion_score(cells, audio=None, sections=None):
             end_seconds=end,
             label=section.get('label'),
             attacks=attacks,
+            beats=round(beats, 5),
+            mean_bpm=round(60*beats/(end-begin), 4),
+            attacks_per_second=round(attacks/(end-begin), 5),
             attack_rate=round(attacks / beats, 5),
             onset=round(onset, 6),
             energy=round(energy, 6),
