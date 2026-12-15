@@ -262,6 +262,16 @@ class ContextChartTransformer060(ContextChartTransformer043):
             global_mert, global_mert_lengths, mert_bar, mert_bar_lengths)
         return self._mert_plan_terms(summary, aligned_bars)
 
+    def prepare_mert_heads(self, global_mert, global_mert_lengths, mert_bar, mert_bar_lengths):
+        """Share one song encoder pass across both heads and all local windows."""
+        _, _, summary, aligned_bars, _ = self._encode_song_mert(
+            global_mert, global_mert_lengths, mert_bar, mert_bar_lengths)
+        phase = torch.arange(aligned_bars.size(1), device=aligned_bars.device) % 8
+        rhythm_terms = (self.mert_rhythm_probe(aligned_bars),
+                        self.phrase_rhythm_embedding(phase)[None],
+                        self.mert_rhythm_bias(summary)[:, None, :])
+        return self._mert_plan_terms(summary, aligned_bars), rhythm_terms
+
     def predict_mert_probe(self, global_mert, global_mert_lengths, mert_bar, mert_bar_lengths):
         """Score a shifted bar sequence using only the two streams that feed this probe."""
         _, _, summary, aligned_bars, _ = self._encode_song_mert(
@@ -299,6 +309,42 @@ class ContextChartTransformer060(ContextChartTransformer043):
         """Read a local plan window without building its MERT event memory."""
         _, _, plan, _ = super().encode_context(**inputs)
         return self._apply_mert_plan(plan, mert_plan)
+
+    def _read_head(self, native, terms, guidance, name):
+        batch, bars, width = native.shape
+        expected = ((batch,bars,width), (1,bars,width), (batch,1,width))
+        if (not isinstance(terms, tuple) or len(terms) != 3 or
+                any(not isinstance(t, torch.Tensor) or t.shape != size or t.device != native.device
+                    for t,size in zip(terms,expected))):
+            raise ValueError(f'MERT terms do not match the {width}-channel head and its bar clock')
+        # Both heads use the same trained local gate and add the phase and
+        # song biases in this order. The rhythm head still contains logits.
+        fused = self._apply_mert_plan(native, terms)
+        if guidance is None:
+            return fused
+        try:
+            bias = torch.as_tensor(guidance, device=fused.device)
+        except (TypeError, ValueError, RuntimeError) as exc:
+            raise ValueError(f'{name} must be a floating-point tensor') from exc
+        if (batch != 1 or bias.shape != fused.shape or bias.layout != torch.strided or
+                not bias.is_floating_point()):
+            raise ValueError(f'{name} must have floating-point shape [1, {bars}, {width}]')
+        bias = bias.to(dtype=fused.dtype)
+        if not torch.isfinite(bias).all():
+            raise ValueError(f'{name} must be finite at model precision')
+        return fused + bias
+
+    def predict_heads(self, terms, *, bar_guidance=None, rhythm_guidance=None, **inputs):
+        """Read the fused plan and rhythm logits without building event-only MERT memory.
+
+        Use terms from prepare_mert_heads on the same song and bar clock in
+        evaluation mode. Guidance applies to this window only, after fusion.
+        """
+        if not isinstance(terms, tuple) or len(terms) != 2:
+            raise ValueError('Expected paired plan and rhythm MERT terms')
+        _, _, plan, rhythm = super().encode_context(**inputs)
+        return (self._read_head(plan, terms[0], bar_guidance, 'bar_guidance'),
+                self._read_head(rhythm, terms[1], rhythm_guidance, 'rhythm_guidance'))
 
     def encode_context(self, audio, audio_lengths, global_audio, metadata, bar_audio,
                        bar_lengths, chart_type, prior_phrase, reference_phrase, section_roles,

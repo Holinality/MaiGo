@@ -36,7 +36,7 @@ INSTANCE_NAME = "maigo-" + hashlib.sha256(os.path.normcase(str(ROOT)).encode()).
 
 
 def music_label_args(values: dict[str, Any]) -> tuple[list[str], Path]:
-    """Build an inspection-only job, independent of chart engine and weights."""
+    """Build an analysis job. The optional dual model only reads its two bar heads."""
     def field(name):
         value = values.get(name)
         return "" if value is None else str(value).strip()
@@ -60,6 +60,11 @@ def music_label_args(values: dict[str, Any]) -> tuple[list[str], Path]:
         for name in ("bpm", "offset"):
             if field(name):
                 args.extend(["--" + name, field(name)])
+    if values.get("use_dual"):
+        args.extend(["--transformer-checkpoint", input_file("checkpoint", "双流检查点"),
+                     "--chart-type", field("chart_type") or "dx"])
+        if field("mert_model"):
+            args.extend(["--mert-model", field("mert_model")])
     if field("sections"):
         args.extend(["--sections", input_file("sections", "段落标注")])
     parent = (Path(field("output")).expanduser().resolve() if field("output")
@@ -122,6 +127,9 @@ class DashboardBackend(QObject):
         self._label_process: QProcess | None = None
         self._label_cancelled = False
         self._label_report: Path | None = None
+        self._music_studio = None
+        self._studio_pending = None
+        self._closing = False
         self._label_message = ""
 
         self.status_timer = QTimer(self)
@@ -331,6 +339,61 @@ class DashboardBackend(QObject):
     def stopGenerate(self) -> None:
         self._submit_post("/api/generate/stop")
 
+    @Slot("QVariantMap")
+    def openMusicStudio(self, values: dict[str, Any]) -> None:
+        """Reuse an exact local match, otherwise run only the label worker."""
+        if self._music_studio is not None:
+            self._music_studio.raise_()
+            self._music_studio.activateWindow()
+            return
+        if self.musicLabelsActive or self._closing or not self._begin_action():
+            return
+        from music_review import find_report
+        params = dict(values)
+        self._label_message = "正在核对音频和采音来源…"
+        self.musicLabelsChanged.emit()
+        future = self._pool.submit(find_report, params, ROOT, self._label_report)
+
+        def done():
+            self._end_action()
+            if self._closing:
+                return
+            try:
+                match = future.result()
+                if match is not None:
+                    self._show_music_studio(params, *match)
+                    return
+                self.startMusicLabels(params)
+                if self.musicLabelsActive:
+                    self._studio_pending = params
+            except Exception as exc:
+                self._studio_failure(exc)
+
+        future.add_done_callback(lambda _f: QTimer.singleShot(0, self, done))
+
+    def _studio_failure(self, exc):
+        self._label_message = f"听谱助手无法打开。{exc}"
+        self.musicLabelsChanged.emit()
+        self.toast.emit(self._label_message, True)
+
+    def _show_music_studio(self, values, path, report):
+        from music_studio import MusicStudio
+        from PySide6.QtCore import Qt
+        dialog = MusicStudio(values['audio'],report)
+        self._music_studio = dialog
+        self._label_report = path.with_suffix('.html') if path.with_suffix('.html').is_file() else None
+        self._label_message = "听谱助手已载入本地分析。保存的指示将在这首歌下次编谱时生效。"
+        self.musicLabelsChanged.emit()
+
+        def release(_result):
+            if self._music_studio is dialog:
+                self._music_studio = None
+            dialog.deleteLater()
+
+        dialog.finished.connect(release)
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.show()
+
     @Property(bool, notify=musicLabelsChanged)
     def musicLabelsActive(self) -> bool:
         return self._label_process is not None
@@ -365,6 +428,9 @@ class DashboardBackend(QObject):
             self._label_process = process
             self._label_message = "正在分析音乐与原谱采音，沿用原谱偏移和变速。" if values["mode"] == "fit" else "正在分析音乐与节拍。"
             self.musicLabelsChanged.emit()
+            if values.get("use_dual"):
+                self._label_message = "正在对齐原生音频与 MERT，读取双流配置和节奏预测。"
+                self.musicLabelsChanged.emit()
             process.start(program, args)
         except Exception as exc:
             if self._label_process is not None:
@@ -392,6 +458,17 @@ class DashboardBackend(QObject):
         self.musicLabelsChanged.emit()
         self._end_action()
         self.toast.emit(self._label_message, not self._label_cancelled and self._label_report is None)
+        pending,self._studio_pending = self._studio_pending,None
+        if pending and self._label_report and not self._closing:
+            try:
+                from music_review import analysis_key, _matches
+                path = report.with_suffix('.json')
+                data = json.loads(path.read_bytes())
+                if not _matches(data,analysis_key(pending)):
+                    raise ValueError('素材与分析结果不一致，请重新选择。')
+                self._show_music_studio(pending,path,data)
+            except Exception as exc:
+                self._studio_failure(exc)
 
     @Slot()
     def stopMusicLabels(self) -> None:
@@ -520,6 +597,9 @@ class DashboardBackend(QObject):
 
     @Slot()
     def shutdown(self) -> None:
+        self._closing = True
+        if self._music_studio is not None:
+            self._music_studio.close()
         self.status_timer.stop()
         self.system_timer.stop()
         process = self._label_process

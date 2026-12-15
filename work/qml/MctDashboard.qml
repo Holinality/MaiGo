@@ -46,6 +46,15 @@ ApplicationWindow {
             genWeights.currentIndex = selected
         }
         const input = savedPair.verified_input || savedPair
+        if (input.preferred_checkpoint && !generationEngineExplicit && !generationCheckpointExplicit) {
+            const choice = genWeights.indexOfValue(input.preferred_checkpoint)
+            if (choice >= 0 && engine >= 0) {
+                checkpointBox.currentIndex = engine
+                genWeights.currentIndex = choice
+                generationEngineExplicit = true
+                generationCheckpointExplicit = true
+            }
+        }
         audioField.text = input.audio
         chartField.text = input.source
         outputField.text = ""
@@ -167,6 +176,16 @@ ApplicationWindow {
             values.planning_mode=["accent-first","joint","when-what-where","song-workload","locked-when"][Math.max(0,planningBox.currentIndex)]
             values.seed=seedField.text.trim() || null
             if (gameVersionBox.currentIndex>0) values.game_version=gameVersionBox.currentIndex-1
+        }
+        return values
+    }
+    function musicStudioValues() {
+        const values = musicLabelValues()
+        if (generationEngine === "v5-transformer") {
+            values.use_dual = true
+            values.chart_type = chartTypeBox.currentIndex === 0 ? "dx" : "standard"
+            values.checkpoint = root.generationCheckpoint
+            if (generationNeedsMertDir) values.mert_model = genMertModel.text.trim()
         }
         return values
     }
@@ -585,7 +604,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             spacing: 5
                                             Text {Layout.fillWidth:true; text:root.savedPair.title||""; textFormat:Text.PlainText; elide:Text.ElideRight; font.family:"Microsoft YaHei UI";font.pixelSize:17;font.bold:true;color:Theme.ink}
-                                            Text {Layout.fillWidth:true; text:root.savedPair.description||""; textFormat:Text.PlainText; elide:Text.ElideRight; font.family:"Microsoft YaHei UI";font.pixelSize:12;color:Theme.secondary}
+                                            Text {Layout.fillWidth:true; text:root.savedPair.verified_input?"听谱读取原包，右侧 MiaView 播放历史谱面。":(root.savedPair.description||""); textFormat:Text.PlainText; elide:Text.ElideRight; font.family:"Microsoft YaHei UI";font.pixelSize:12;color:Theme.secondary}
                                         }
                                         FancyButton {text:root.savedPair.verified_input?"载入原包参数":"载入参数"; enabled:!generation.active&&!backend.actionPending;onClicked:root.loadComparison()}
                                         FancyButton {text:"MiaView · Fit"; objectName:"savedFit"; primary:true;enabled:backend.connected&&!backend.actionPending;onClicked:backend.openSavedPreview("Fit")}
@@ -599,6 +618,21 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: 9
                                     FancyButton {
+                                        objectName: "musicStudioOpen"
+                                        text: root.generationEngine === "v5-transformer" ? "听谱助手 · 双流" : "听谱助手"
+                                        primary: true
+                                        enabled: !backend.musicLabelsActive && (labelButton.enabled ||
+                                            (!audioField.text.trim().length && !!root.savedPair.verified_input
+                                             && backend.connected && !backend.actionPending && !root.legacyBusy
+                                             && !v3.active && (!v5.active || (v5.progress || {}).state === "paused")))
+                                        disabledReason: labelButton.disabledReason
+                                        onClicked: {
+                                            if (!audioField.text.trim().length) root.loadComparison()
+                                            backend.openMusicStudio(root.musicStudioValues())
+                                        }
+                                    }
+                                    FancyButton {
+                                        id: labelButton
                                         objectName: "musicLabelsStart"
                                         text: backend.musicLabelsActive ? "取消打标" : "音乐打标"
                                         danger: backend.musicLabelsActive
@@ -684,7 +718,7 @@ ApplicationWindow {
                                             RowLayout{Layout.fillWidth:true;spacing:9
                                                 ParamField{id:levelField;Layout.fillWidth:true;enabled:!generation.active;text:"12.0";label:"谱面定数";helpText:"目标谱面的等级定数，例如 12.0、13.7；用于控制模型生成密度和配置强度。";largeEffect:"通常会生成更密、更复杂的配置。";smallEffect:"通常会生成更疏、更基础的配置。"}
                                                 ParamField{id:bpmField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:modeBox.currentIndex===0?"留空自动分析音频":"留空使用原谱 BPM";label:"BPM · 每分钟节拍";helpText:"Audio 模式留空会分析音频节拍，手填则覆盖检测结果。Fit 必须保留原谱完整时间轴，因此手填值只作提示，不会改写变速段；不一致时自动忽略。";largeEffect:"Audio 的节拍网格更快、更密；填错会造成谱面逐渐脱离音乐。";smallEffect:"Audio 的节拍网格更慢、更疏；半速误判可手动填写双倍 BPM。"}
-                                                ParamField{id:offsetField;Layout.fillWidth:true;enabled:!generation.active;minimum:-3600;maximum:3600;placeholderText:modeBox.currentIndex===0?"留空自动检测首拍":"留空自动读取原谱";label:"乐曲偏移 · first（秒）";helpText:"第一拍相对音频开头的秒数。Audio 模式留空检测首拍；Fit 模式留空读取 &first。";largeEffect:"整张谱面相对音频向后移动。";smallEffect:"整张谱面向前移动；负值表示节拍网格早于音频零点。"}
+                                                ParamField{id:offsetField;Layout.fillWidth:true;enabled:!generation.active;minimum:-3600;maximum:3600;placeholderText:modeBox.currentIndex===0?"留空自动检测首拍":"留空自动读取原谱";label:"乐曲偏移 · first（秒）";helpText:"第一拍相对音频开头的秒数。Audio 模式留空检测首拍；Fit 模式留空读取 &first。听谱助手和音乐打标始终沿用原谱偏移，手填偏移只用于生成。";largeEffect:"整张谱面相对音频向后移动。";smallEffect:"整张谱面向前移动；负值表示节拍网格早于音频零点。"}
                                             }
                                             RowLayout{Layout.fillWidth:true;spacing:9
                                                 ColumnLayout{Layout.fillWidth:true;spacing:3

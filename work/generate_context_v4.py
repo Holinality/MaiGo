@@ -127,16 +127,28 @@ class InferenceTransformer060(InferenceTransformer,ContextChartTransformer060):
             raise ValueError('MERT features were not configured for this song')
         return window(self.mert_local,self.mert_global,start,end)
 
-    def prepare_song_plan(self, bar_count):
+    def _prepare_song_terms(self, bar_count, prepare):
         inputs = self.mert_bar_inputs(bar_count)
         device = inputs['mert_bar'].device
-        return self.prepare_mert_plan(
+        return prepare(
             torch.as_tensor(self.mert_global[None], device=device),
             torch.tensor([len(self.mert_global)], device=device, dtype=torch.long),
             **inputs)
 
+    def prepare_song_plan(self, bar_count):
+        return self._prepare_song_terms(bar_count, self.prepare_mert_plan)
+
+    def prepare_song_heads(self, bar_count):
+        """Prepare reusable plan and rhythm terms for the current song."""
+        return self._prepare_song_terms(bar_count, self.prepare_mert_heads)
+
     def predict_plan(self, mert_plan, **inputs):
         return super().predict_plan(mert_plan, **self._context_inputs(inputs))
+
+    def predict_heads(self, terms, *, bar_guidance=None, rhythm_guidance=None, **inputs):
+        return super().predict_heads(terms, bar_guidance=bar_guidance,
+                                     rhythm_guidance=rhythm_guidance,
+                                     **self._context_inputs(inputs))
 
 
 def references(ck,kind,difficulty,level,source=None,*,audio_path=None):

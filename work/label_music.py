@@ -1,4 +1,4 @@
-"""Inspect a track on its own or at the exact Fit clock, without chart inference."""
+"""Analyze a track and optional dual-stream bar predictions without chart decoding."""
 from __future__ import annotations
 
 import argparse
@@ -36,10 +36,18 @@ def evidence(path, duration, sections, device, *, cache=CACHE):
     return normalize(spans,duration),source,digest,stems
 
 
-def write_labels(plan, mode, digest, timing, structure_source, audio_path, folder, *, require_html=False):
+def build_music_plan(timeline, segments, sections, level, digest):
+    from music_guidance import load_guidance
+    return MusicPlan(timeline,segments,sections,level,guidance=load_guidance(digest))
+
+
+def write_labels(plan, mode, digest, timing, structure_source, audio_path, folder, *,
+                 require_html=False, analysis_key=None):
     from music_label_view import render_label_html
     labels = plan.labels(mode,digest or sha256(audio_path))
     labels.update(timing=timing,structure_source=structure_source)
+    if analysis_key is not None:
+        labels['analysis_key'] = analysis_key
     atomic_json(folder/'music-labels.json',labels)
     try:
         page = render_label_html(labels,audio_path,folder/'music-labels.html')
@@ -69,11 +77,26 @@ def main():
     parser.add_argument('--sections',type=Path)
     parser.add_argument('--device',choices=('cpu','cuda','auto'),default='auto')
     parser.add_argument('--mert',action='store_true',help='额外提取 MERT 音色变化')
+    parser.add_argument('--transformer-checkpoint',type=Path,help='本机已登记的 MERT 双流权重，仅分析两个预测头')
+    parser.add_argument('--chart-type',choices=('dx','standard'),default='dx')
+    parser.add_argument('--mert-model',type=Path)
     args = parser.parse_args()
     if not 0<args.level<=16 or (args.offset is not None and not math.isfinite(args.offset)):
         parser.error('定数或偏移无效')
     if args.source and (args.offset is not None or args.bpm):
         parser.error('Fit 打标沿用原谱的偏移与变速，请省略 --offset、--bpm')
+    if args.mert_model and not args.transformer_checkpoint:
+        parser.error('--mert-model 需要匹配的双流检查点')
+    if args.transformer_checkpoint:
+        import os
+        os.environ['HF_HUB_OFFLINE'] = '1'
+        os.environ['TRANSFORMERS_OFFLINE'] = '1'
+        from music_model_access import validated_checkpoint
+        from generation_preflight import generation_mert_model
+        selected = validated_checkpoint(args.transformer_checkpoint,args.chart_type,args.difficulty,
+                                        'fit' if args.source else 'audio',args.level)
+        args.mert_model = generation_mert_model(selected,str(args.mert_model or ''))
+        args.transformer_checkpoint = Path(selected['path'])
     if any((args.output/name).exists() for name in ('music-labels.json','music-labels.html','composition.json')):
         raise FileExistsError('请选择新的音乐标签输出目录')
     args.output.mkdir(parents=True,exist_ok=True)
@@ -104,7 +127,18 @@ def main():
             seg['bpm'] = timing['bpm']
     from mert_audio import MERTExtractor, FEATURE_RATE, cached_local_features
     digest = digest or sha256(args.audio)
-    if args.mert:
+    profile = None
+    if args.transformer_checkpoint:
+        import torch
+        from generate_mct_v4 import TransformerProfile
+        from music_model_access import offline_mert_ready
+        if not args.mert_model and not offline_mert_ready() and cached_local_features(digest) is None:
+            raise ValueError('未找到本地 MERT 权重或匹配的特征缓存')
+        profile = TransformerProfile(args.transformer_checkpoint,args.chart_type,args.difficulty,
+                                     args.level,torch.device(args.device),source_chart=args.source,
+                                     audio_path=args.audio)
+        profile.load_semantics(args.audio,args.mert_model)
+    elif args.mert:
         extractor = MERTExtractor(device=args.device)
         try:
             features,_ = extractor.extract_file(args.audio)
@@ -112,10 +146,20 @@ def main():
             extractor.close()
     else:
         features = cached_local_features(digest)
-    mert = mert_changes(features,FEATURE_RATE)
+    mert = profile.mert_changes if profile is not None else mert_changes(features,FEATURE_RATE)
     timeline = MusicTimeline(audio,onset,SR/HOP,stems=stems,mert=mert)
-    plan = MusicPlan(timeline,segments,sections,args.level)
-    write_labels(plan,mode,digest,timing,source,args.audio,args.output,require_html=True)
+    from music_review import analysis_key
+    key = analysis_key(dict(vars(args),mode=mode,use_dual=bool(profile),
+                            checkpoint=args.transformer_checkpoint))
+    if key['audio']!=digest or (mode=='fit' and key['source']!=origin['source_sha256']):
+        raise ValueError('分析期间更换了素材，请重新选择文件')
+    plan = build_music_plan(timeline,segments,sections,args.level,digest)
+    if list(plan.guidance)!=key.get('guidance',[]):
+        raise ValueError('歌曲指示在分析期间变更，请重新打开助手')
+    if profile is not None:
+        profile.prepare(audio,timing['bpm'],timing['offset'],sections,
+                        cells if args.source else None,music_plan=plan)
+    write_labels(plan,mode,digest,timing,source,args.audio,args.output,require_html=True,analysis_key=key)
 
 
 if __name__=='__main__':

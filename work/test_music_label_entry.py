@@ -67,6 +67,17 @@ class MusicLabelEntryTests(unittest.TestCase):
         self.backend.openMusicLabels()
         self.assertEqual(Path(self.viewer.openUrl.call_args.args[0].toLocalFile()), report)
 
+    def test_dual_studio_requests_only_the_selected_heads_using_original_clock(self):
+        checkpoint = self.audio.with_suffix('.pt')
+        checkpoint.touch()
+        self.values.update(use_dual=True,chart_type='dx',checkpoint=str(checkpoint))
+        opts = self.start()
+        self.assertEqual(opts['--transformer-checkpoint'],str(checkpoint.resolve()))
+        self.assertEqual(opts['--chart-type'],'dx')
+        self.assertNotIn('--offset',opts)
+        self.assertNotIn('--bpm',opts)
+        self.finish(1)
+
     def test_audio_ignores_stale_fit_source_and_preserves_zero_offset(self):
         self.values.update(mode="audio", source="stale.txt", offset=0, sections="")
         opts = self.start()

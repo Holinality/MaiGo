@@ -417,7 +417,21 @@ class TransformerProfile:
         self.device=device;self.level=level;self.difficulty=difficulty
         self.plan=None;self.offset=0.;self.bpm=120.;self.bar_intervals=None
 
-    def prepare(self,audio,bpm,offset,structure_segments,source_cells=None,audio_path=None,*,mert_model=None):
+    def load_semantics(self,audio_path,mert_model=None):
+        self.mert_changes = None
+        if hasattr(self.model,'set_mert_features'):
+            if audio_path is None:
+                raise ValueError('0.6 MERT 模型需要原始音频路径')
+            from mert_audio import extract_checkpoint_features, FEATURE_RATE
+            from music_labels import mert_changes
+            local,global_features=extract_checkpoint_features(audio_path,str(self.device),self.provenance,mert_model)
+            self.mert_changes=mert_changes(local,FEATURE_RATE)
+            self.model.set_mert_features(local,global_features)
+        elif mert_model is not None:
+            raise ValueError('--mert-model 需要 0.6 MERT 检查点')
+
+    def prepare(self,audio,bpm,offset,structure_segments,source_cells=None,audio_path=None,*,
+                mert_model=None,music_plan=None):
         from chart_schema_v2 import metadata_vector
         from dataset_v2 import global_audio_plan
         from generate_syntax_v3 import audio_bar_features
@@ -436,16 +450,8 @@ class TransformerProfile:
             self.bar_intervals=None
         self.model.set_section_roles(roles)
         duration=len(audio)*HOP/SR
-        if hasattr(self.model,'set_mert_features'):
-            if audio_path is None:
-                raise ValueError('0.6 MERT 模型需要原始音频路径')
-            from mert_audio import extract_checkpoint_features, FEATURE_RATE
-            from music_labels import mert_changes
-            local,global_features=extract_checkpoint_features(audio_path,str(self.device),self.provenance,mert_model)
-            self.mert_changes=mert_changes(local,FEATURE_RATE)
-            self.model.set_mert_features(local,global_features)
-        elif mert_model is not None:
-            raise ValueError('--mert-model 需要 0.6 MERT 检查点')
+        if music_plan is None:
+            self.load_semantics(audio_path,mert_model)
         intervals=self.bar_intervals or [(offset+i*4*60/bpm,offset+(i+1)*4*60/bpm) for i in range(len(bars))]
         from local_audio_plan_v4 import local_plan_windows
         windows=local_plan_windows(intervals,duration)
@@ -457,10 +463,20 @@ class TransformerProfile:
         self.model.reference_identity=hashlib.sha256(np.ascontiguousarray(audio).tobytes()).hexdigest()
         selected=[]
         assembled=np.zeros((len(bars),12),np.float32)
+        fusion = None
+        if music_plan is not None and hasattr(self.model,'prepare_song_heads'):
+            from music_fusion import DualMusic
+            fusion = DualMusic(music_plan,intervals,source_cells)
+            rhythm_logits = np.empty((len(bars),16),np.float32)
+            bias = dict(bar_guidance=torch.as_tensor(fusion.plan_bias,device=self.device),
+                        rhythm_guidance=torch.as_tensor(fusion.rhythm_bias,device=self.device))
         amp=torch.autocast('cuda',dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if self.device.type=='cuda' and torch.cuda.get_device_capability()[0]>=7 else __import__('contextlib').nullcontext()
         with torch.inference_mode(),amp:
-            mert_plan = (self.model.prepare_song_plan(len(bars))
-                         if hasattr(self.model, 'prepare_song_plan') else None)
+            if fusion is not None:
+                heads = self.model.prepare_song_heads(len(bars))
+            else:
+                mert_plan = (self.model.prepare_song_plan(len(bars))
+                             if hasattr(self.model, 'prepare_song_plan') else None)
             for number,(start,end,indices) in enumerate(windows,1):
                 local_bpm=bpm
                 if source_cells:
@@ -474,7 +490,10 @@ class TransformerProfile:
                     audio=torch.tensor(sample[None],device=self.device),
                     audio_lengths=torch.tensor([len(sample)],device=self.device),
                     metadata=torch.tensor([metadata_vector(dict(bpm=local_bpm,level=self.level,difficulty=self.difficulty),start/duration)],device=self.device))
-                if mert_plan is None:
+                if fusion is not None:
+                    plan,rhythm = self.model.predict_heads(heads,**bias,**inputs)
+                    rhythm_logits[indices] = rhythm[0,indices].float().cpu().numpy()
+                elif mert_plan is None:
                     _,_,plan,_=self.model.encode_context(**inputs)
                 else:
                     plan=self.model.predict_plan(mert_plan,**inputs)
@@ -482,6 +501,14 @@ class TransformerProfile:
                 selected.append(dict(start=start,end=end,bars=indices,reference=getattr(self.model,'last_reference',None)))
                 print(json.dumps(dict(stage='transformer_local_plan',window=number,windows=len(windows),start=start,end=end),ensure_ascii=False),flush=True)
         if not np.isfinite(assembled).all():raise ValueError('Transformer 音频规划包含非有限结果')
+        if fusion is not None:
+            from music_fusion import POLICY as fusion_policy
+            fusion.finish(assembled,rhythm_logits)
+            music_plan.bind_model(fusion,self.provenance['updates'])
+            self.provenance.update(music_fusion=dict(policy=fusion_policy,bars=len(bars),
+                guidance_intervals=len(music_plan.guidance),
+                changed_plan_bars=int(np.any(fusion.plan_bias!=0,axis=-1).sum()),
+                changed_rhythm_bins=int(np.count_nonzero(fusion.rhythm_bias))))
         self.plan=assembled;self.song_mean=self.plan.mean(0)
         self.provenance.update(audio_planning='time-aligned-local-windows-v1',local_plan_windows=selected)
         if (self.provenance.get('hand_reach_validation') or {}).get('enabled'):
@@ -2090,7 +2117,7 @@ def main():
         fit_origin=describe_fit_input(a.source,a.audio,a.difficulty,cells)
         print(json.dumps(dict(stage='fit_input',**fit_origin),ensure_ascii=False),flush=True)
     audio=extract_audio(a.audio);duration=len(audio)*HOP/SR
-    from label_music import evidence, write_labels
+    from label_music import evidence, write_labels, build_music_plan
     structure_device='cpu' if a.device=='cpu' else ('cuda' if torch.cuda.is_available() else 'cpu')
     structure_segments,structure_source,digest,stem_tracks=evidence(a.audio,duration,a.sections,structure_device)
     atomic_json(a.output.parent/'section-labels-used.json',structure_segments)
@@ -2149,18 +2176,21 @@ def main():
         anchor_section_repeats(audio, segments, structure_segments, rate=SR / HOP)
     composer.section_expression = build_section_expression(audio, structure_segments, fit=a.mode=='fit',
                                                           phrases=segments, evidence=composer.onset_evidence)
-    if composer.transformer:composer.transformer.prepare(
-        audio,bpm,offset,structure_segments,cells if a.mode=='fit' else None,
-        audio_path=a.audio,mert_model=a.mert_model)
+    if composer.transformer:
+        composer.transformer.load_semantics(a.audio,a.mert_model)
     print(json.dumps(dict(stage='timing',timing=timing),ensure_ascii=False),flush=True)
     if a.mode=='fit':
         composer.fit_audit_source=source;composer.fit_audit_cache={}
         composer.fit_audit_root=a.output.parent/'fit-candidate-audit'
     from music_labels import MusicTimeline
-    from music_arrangement import MusicPlan
+    from generation_permits import sha256
+    digest = digest or sha256(a.audio)
     music=MusicTimeline(audio,composer.onset_evidence,SR/HOP,stems=stem_tracks,
                         mert=getattr(composer.transformer,'mert_changes',None))
-    composer.music_plan=MusicPlan(music,segments,structure_segments,composer.level)
+    composer.music_plan=build_music_plan(music,segments,structure_segments,composer.level,digest)
+    if composer.transformer:
+        composer.transformer.prepare(audio,bpm,offset,structure_segments,cells if a.mode=='fit' else None,
+                                     music_plan=composer.music_plan)
     when_plan_path = None
     if a.planning_mode in ('song-workload','locked-when'):
         from song_workload import build,coverage_mask
@@ -2334,6 +2364,7 @@ def main():
                            phrase_dialogue=composer.phrase_dialogue.report(path),
                            phrase_memory=composer.phrase_memory.report(path),
                            music_labels=label_info,music_alignment=composer.music_plan.report(path),
+                           music_guidance=list(composer.music_plan.guidance),
                            transformer=composer.transformer.provenance if composer.transformer else None,
                            risk_ranking=dict(weight=composer.risk_weight,validation=composer.risk_validation),
                            retrieval_diversity=retrieval_diversity(path),
