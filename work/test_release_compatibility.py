@@ -48,7 +48,7 @@ class ReleaseCompatibilityTests(unittest.TestCase):
 
     def test_desktop_entry_has_version_symbol_for_runtime_lock(self):
         import mct_desktop_qt
-        self.assertEqual(mct_desktop_qt.VERSION, '0.6.0')
+        self.assertEqual(mct_desktop_qt.VERSION, '0.6.1')
 
     def test_v5_core_normalizes_legacy_engine_aliases(self):
         from core_version import normalize_engine

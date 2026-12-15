@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="icon" href="/assets/maigo-wordmark.ico" type="image/x-icon">
-  <title>MaiGo!!!!! v0.6.0</title>
+  <title>MaiGo!!!!! v0.6.1</title>
   <style>
     :root{--bg:#0c0e13;--side:#11141b;--panel:#151923;--panel2:#1a1f2b;--line:#252b39;--text:#f3f5f8;--muted:#8e97a8;--blue:#6388ff;--cyan:#45cbd5;--green:#55d79a;--amber:#f5b85c;--red:#ff7185;--radius:14px}
     *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-size:14px}
@@ -136,7 +136,7 @@
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><img src="/assets/maigo-wordmark.png" alt="MaiGo!!!!!"><small>V5 / v0.6.0</small></div>
+    <div class="brand"><img src="/assets/maigo-wordmark.png" alt="MaiGo!!!!!"><small>V5 / v0.6.1</small></div>
     <nav class="nav"><a class="active" href="#model-overview"><i></i>模型概览</a><a href="#hardware"><i></i>系统资源</a><a href="#syntax-v3"><i></i>训练工作台</a><a href="#generate"><i></i>谱面生成 / 修改</a></nav>
     <div class="side-foot"><div class="side-state"><i id="sideDot" class="dot"></i><span id="sideState">等待数据</span></div><small id="sideDetail">正在连接本地训练服务…</small></div>
   </aside>
@@ -144,12 +144,12 @@
     <header class="topbar"><div class="title"><h1>MaiGo!!!!!</h1><p id="modelName">谱面生成与训练</p></div><div class="sync"><i class="pulse"></i><span id="lastSync">实时数据连接中</span></div></header>
 
     <section id="model-overview">
-      <div class="card release-hero"><div class="release-copy"><h2>MaiGo!!!!! · V5</h2><p>MERT 音乐语义、采音、手顺与跨段配置衔接 · 标准 / DX · v0.6.0</p></div><div class="release-tags"><span id="v4HeroParams">基线参数读取中</span></div></div>
+      <div class="card release-hero"><div class="release-copy"><h2>MaiGo!!!!! · V5</h2><p>MERT 音乐语义、采音、手顺与跨段配置衔接 · 标准 / DX · v0.6.1</p></div><div class="release-tags"><span id="v4HeroParams">基线参数读取中</span></div></div>
     </section>
 
     <section id="syntax-v3">
       <div class="card panel" style="margin-bottom:20px">
-        <div class="panel-title"><b id="v4TrainingTitle">MaiGo!!!!! v0.6.0 · Transformer 训练</b><span id="v4State" class="tag">正在连接</span></div>
+        <div class="panel-title"><b id="v4TrainingTitle">MaiGo!!!!! v0.6.1 · Transformer 训练</b><span id="v4State" class="tag">正在连接</span></div>
         <p class="mode-note">训练使用 All-In-One 主歌/副歌等语义段落、真实切片接缝、手顺几何和独立无理标签，学习全曲密度分配、配置衔接与非法组合。缓存通过校验时可直接复用。</p>
         <div class="gen-field"><label for="v4Source">训练集目录</label><div class="path-row"><input id="v4Source" oninput="updateV5CacheControls()"><button class="btn" onclick="pickFile('output','v4Source')">选择目录</button></div></div>
         <div class="gen-field"><label for="v4Cache">已有音频缓存目录</label><div class="path-row"><input id="v4Cache" oninput="updateV5CacheControls()"><button class="btn" onclick="pickFile('output','v4Cache')">选择缓存</button></div></div>
@@ -172,7 +172,7 @@
         <p id="v4SliceState" class="mode-note">复用时使用现有切片的长度与 token 上限。上方设置用于重切片。</p>
         <div class="control-row" style="margin:16px 0">
           <label class="mode-note"><input id="v4Enhanced" type="checkbox" disabled> 强化配置规划与长音记忆（新增模块需后训练）</label>
-          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">重切片并训练 0.6.0</button>
+          <button class="btn primary" id="v4TransformerBoth" onclick="v4Action('transformer-both')">重切片并训练 0.6.1</button>
           <button class="btn" id="v4TransformerUpgrade" onclick="v4Action('transformer-upgrade')">复用旧缓存升级并训练</button>
           <button class="btn" id="v4Transformer" onclick="v4Action('transformer')">使用现有缓存从零训练</button>
           <button class="btn primary" id="v4Finetune" onclick="v4Action('transformer-finetune')">使用现有缓存微调</button>
@@ -494,7 +494,7 @@ function renderV4(d){
  const picker=$('v4Checkpoint'),selected=picker.value,choices=v.transformer_checkpoints||[],signature=JSON.stringify(choices.map(x=>[x.path,x.label]));
  if(picker.dataset.signature!==signature){picker.replaceChildren(new Option('选择已保存的检查点',''));for(const item of choices)picker.add(new Option(item.label,item.path));picker.value=selected;picker.dataset.signature=signature}
  picker.disabled=busy;$('v4ContinueCheckpoint').disabled=busy||other||!picker.value;
- const trainingVersion=v.version||'0.6.0';
+ const trainingVersion=v.version||'0.6.1';
  $('v4TrainingTitle').textContent=`${v.app_name||'MaiGo!!!!!'} v${trainingVersion} · Transformer 训练`;
  $('v4TransformerBoth').textContent=`重切片并训练 ${trainingVersion}`;
  v4TrainingStatus={v,busy,other};updateV5CacheControls();

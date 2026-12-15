@@ -773,7 +773,10 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
                             shifted,different=displaced_bar_audio(batch['bar_audio'],batch['bar_lengths'])
                             if different.any():
                                 altered=dict(batch,bar_audio=shifted)
-                                _,_,fake_plan,_=model.encode_context(**{k:v for k,v in altered.items() if k!='previous'})
+                                probe_inputs={k:v for k,v in altered.items() if k!='previous'}
+                                fake_plan=(model.predict_native_probe(**probe_inputs)
+                                           if hasattr(model,'predict_native_probe')
+                                           else model.encode_context(**probe_inputs)[2])
                                 fields=(0,1,2,3,4,9,11)
                                 valid=plan_targets['plan_valid'].bool() & different[:,None]
                                 true_error=(predictions['plan'].float()[:,:,fields]-plan_targets['plan_target'].float()[:,:,fields]).abs().mean(-1)

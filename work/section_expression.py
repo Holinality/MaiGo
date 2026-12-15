@@ -259,7 +259,7 @@ def anchor_section_repeats(audio, segments, sections, *, rate):
             continue
         energy = float(np.median(frames[:, 13]))
         profile = np.asarray([part.mean(axis=0) for part in np.array_split(frames, 8)])
-        chroma = profile[:, :12].ravel()
+        chroma = profile[:, :12]
         attacks = np.maximum(profile[:, 12], 0)
         chroma_norm = np.linalg.norm(chroma)
         attack_norm = np.linalg.norm(attacks)
@@ -272,13 +272,21 @@ def anchor_section_repeats(audio, segments, sections, *, rate):
             gap = abs(phase - other_phase) * min(span, other_span)
             if other_occurrence == occurrence or gap > .25 * min(width, other_width):
                 continue
-            similarity = float(chroma @ other_chroma)
-            if similarity < .96 or abs(energy - other_energy) >= .25:
+            if abs(energy - other_energy) >= .25 or (attacks is None) != (other_attacks is None):
                 continue
-            if (attacks is None) != (other_attacks is None):
+            attack_similarity = float(attacks @ other_attacks) if attacks is not None else 1.0
+            if attack_similarity < .80:
                 continue
-            if attacks is not None and float(attacks @ other_attacks) < .80:
-                continue
+            similarity = float(np.vdot(chroma, other_chroma))
+            if similarity < .96:
+                if attacks is None or attack_similarity < .88:
+                    continue
+                similarity = max(
+                    float(np.vdot(np.roll(chroma, shift, axis=1), other_chroma))
+                    for shift in (1, 11, 2, 10)
+                )
+                if similarity < .96:
+                    continue
             matches.append((gap, -similarity, -j))
         if matches:
             segment['repeated_from'] = -min(matches)[2]

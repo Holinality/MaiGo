@@ -34,7 +34,7 @@ def build_actions(cells):
 def state_at(actions,boundary):
     boundary=F(str(boundary))
     # Equality is excluded: notes at the target boundary are future targets.
-    cutoff=bisect_left([a[0] for a in actions],boundary)
+    cutoff=bisect_left(actions,(boundary,))
     active=sorted((a for a in actions[:cutoff] if a[1]>boundary),key=lambda a:a[1])
     selected=active[:MAX_ACTIONS]
     state=np.zeros((max(1,len(selected)),STATE_WIDTH),np.float32)

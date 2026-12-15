@@ -50,17 +50,18 @@ def _ordered_branches(token):
     return head[0] + '*'.join(sorted(token[head.end():].split('*')))
 
 
+@lru_cache(maxsize=8192)
+def _pattern_variants(tokens):
+    return tuple(
+        tuple(sorted(_ordered_branches(transform_text(token, rotation, mirror)) for token in tokens))
+        for rotation, mirror in TRANSFORMS
+    )
+
+
 def _pattern_windows(cells):
     attacks = [cell for cell in cells if cell['objects']]
     patterns = {'timed': Counter(), 'geometry': Counter()}
     locations = defaultdict(list)
-
-    @lru_cache(maxsize=4096)
-    def variants(tokens):
-        return tuple(
-            tuple(sorted(_ordered_branches(transform_text(token, rotation, mirror)) for token in tokens))
-            for rotation, mirror in TRANSFORMS
-        )
 
     points = []
     for cell in attacks:
@@ -69,7 +70,7 @@ def _pattern_windows(cells):
         # Drop cosmetic scoring flags for geometry-only comparison. Retain
         # h, touch zones, branch topology, route shapes and all key positions.
         geometry = tuple(sorted(re.sub('[bxf]', '', DURATION.sub('', obj['text'])) for obj in objects))
-        points.append((Fraction(cell['beat']), float(Fraction(cell['start'])), variants(timed), variants(geometry)))
+        points.append((Fraction(cell['beat']), float(Fraction(cell['start'])), _pattern_variants(timed), _pattern_variants(geometry)))
 
     for index in range(len(points) - WINDOW_ATTACKS + 1):
         window = points[index:index + WINDOW_ATTACKS]

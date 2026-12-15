@@ -9,16 +9,17 @@ from difficulty_v041 import strain
 from mct_v4_core import HOP, SR
 
 
-def pulse_slots(audio,start,bpm,width,gate):
+def pulse_slots(audio,start,bpm,width,gate,*,evidence=None):
     """Strong consecutive half-beat attacks, documented in phrase coordinates."""
     if width<7.999:return ()
     step=30/bpm
+    track=np.asarray(evidence) if evidence is not None and len(evidence)==len(audio) else audio[:,76]
     values=[]
     for i in range(16):
         t=start+i*step
         lo=max(0,round((t-.22*step)*SR/HOP))
-        hi=min(len(audio),round((t+.28*step)*SR/HOP))
-        values.append(float(np.max(audio[lo:hi,76])) if hi>lo else 0.)
+        hi=min(len(track),round((t+.28*step)*SR/HOP))
+        values.append(float(np.max(track[lo:hi])) if hi>lo else 0.)
     return tuple(i/2 for i,x in enumerate(values) if x>=gate)
 
 
@@ -126,7 +127,9 @@ def build(composer, audio, segments, bpm):
     evidence += np.array([bias.get(r,0.) for r in roles])
     expression = getattr(composer, 'section_expression', None)
     if expression:
-        evidence += np.array([.12 * expression.bias_for(s['start_seconds'], s['end_seconds']) for s in segments])
+        # composer.target already applied expression.apply(target); add only a
+        # gentle section-rank nudge so verse/chorus separation stays calibrated.
+        evidence += np.array([.08 * expression.bias_for(s['start_seconds'], s['end_seconds']) for s in segments])
     quantile = ranks(evidence,active)
     full_beats = math.ceil((segments[-1]['end_seconds']-segments[0]['start_seconds'])*bpm/60)
     def budget(field):
@@ -142,17 +145,17 @@ def build(composer, audio, segments, bpm):
                              max(0,round(budget(1))-int(attacks.sum())))
     objects = attacks+extras
     targets = {}; phrases = []
-    onset_gate=max(.06,float(np.quantile(audio[:,76],.8)))
+    onset_gate=max(.06,float(np.quantile(onset_track,.8))) if len(onset_track) else .06
     for i,s in enumerate(segments):
         q=float(quantile[i]);t=raw[i].copy()
         t[:2]=np.log1p([attacks[i]/8,objects[i]/8])
-        t[2:9]=.5*t[2:9]+.5*center[2:9]
+        t[2:9]=.72*t[2:9]+.28*center[2:9]
         # Every simultaneous attack consumes at least one extra object.
         t[5] = min(t[5], extras[i] / max(1, attacks[i]))
         peak,motion=np.quantile(loads,.1+.8*q,axis=0)
         role=('silence' if not active[i] else 'recovery' if q<.2 else
               'late_peak' if q>=.8 and i>=.8*len(segments) else 'peak' if q>=.8 else 'body')
-        slots=pulse_slots(audio,s['start_seconds'],bpm,widths[i],onset_gate) if attacks[i]>=8 and role!='recovery' else ()
+        slots=pulse_slots(audio,s['start_seconds'],bpm,widths[i],onset_gate,evidence=onset_track) if attacks[i]>=8 and role!='recovery' else ()
         slots=slots if len(slots)>=14 else ()
         targets[s['start_seconds']]=(t,peak,motion,slots)
         phrases.append(dict(start=s['start_seconds'],end=s['end_seconds'],music_label=roles[i],

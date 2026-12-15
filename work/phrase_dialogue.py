@@ -170,9 +170,9 @@ def _orientations(group, expected, *, opening=False, allow_mirror=False):
                 yield rotation, mirror
 
 
-def _segments(row, segment):
+def _segments(row, segment, fixed_beats=None):
     """Split on the destination beat grid. Fit exposes times, never its keys."""
-    beats = _fixed_beats(segment)
+    beats = fixed_beats if fixed_beats is not None else _fixed_beats(segment)
     if beats is None:
         beats = [Fraction(item['beat']) for item in row['events']]
     if len(beats) != len(row['events']) or _rhythm(beats) is None:
@@ -183,7 +183,16 @@ def _segments(row, segment):
     return groups
 
 
-def _crosses(group, boundary, segment):
+def _segment_clock_info(segment):
+    if not segment.get('cells'):
+        return None
+    origin = _origin(segment)
+    cells = {Fraction(c['beat'])-origin: c for c in segment['source_events']}
+    grid = _clock(segment)
+    return cells, grid
+
+
+def _crosses(group, boundary, segment, clock_info=None):
     """An action keeps its attack tempo when the Fit clock changes mid-note."""
     timed = [(beat, object_tail(parse_object(token,e['bpm']), e['bpm']))
              for beat,e in group for token in e['objects'] if '[' in token]
@@ -191,9 +200,7 @@ def _crosses(group, boundary, segment):
         return False
     if not segment.get('cells'):
         return any(beat + duration > boundary for beat,duration in timed)
-    origin = _origin(segment)
-    cells = {Fraction(c['beat'])-origin: c for c in segment['source_events']}
-    grid = _clock(segment)
+    cells, grid = clock_info if clock_info is not None else _segment_clock_info(segment)
     if grid is None:
         return True
     return any(float(Fraction(cells[beat]['start'])) + float(duration)*60/cells[beat]['bpm']
@@ -239,8 +246,8 @@ def _tap_echo(a, echo):
     return True
 
 
-def _alignment(row, segment, placement, *, mirror_cadence=False):
-    groups = _segments(row,segment)
+def _alignment(row, segment, placement, *, mirror_cadence=False, fixed_beats=None, clock_info=None):
+    groups = _segments(row,segment,fixed_beats=fixed_beats)
     if groups is None:
         return None
     a,b,echo,c = groups
@@ -252,8 +259,10 @@ def _alignment(row, segment, placement, *, mirror_cadence=False):
     # gesture. Do not award ABAC to A A A' C or A B B C.
     if response in (opening, wanted_a):
         return None
+    if clock_info is None:
+        clock_info = _segment_clock_info(segment)
     # Keep a slide, its release and any simultaneous gesture together.
-    if _crosses(a+b,4,segment):
+    if _crosses(a+b,4,segment,clock_info):
         return None
     align_a = next(_orientations(echo,wanted_a,allow_mirror=placement == LEFT_RIGHT),None)
     # Retain the donor's move when a rigid orientation already works.
@@ -275,7 +284,7 @@ def _alignment(row, segment, placement, *, mirror_cadence=False):
     else:
         options = list(dict.fromkeys([IDENTITY,*options]))
     for align_c in options:
-        if align_c != align_a and _crosses(echo,6,segment):
+        if align_c != align_a and _crosses(echo,6,segment,clock_info):
             continue
         answer = _layout(c,*align_c)
         if answer in (wanted_b, wanted_a, opening) or answer[-1] == wanted_b[-1]:
@@ -284,11 +293,12 @@ def _alignment(row, segment, placement, *, mirror_cadence=False):
     return None
 
 
-def _variant(row, segment, placement, *, mirror_cadence=False):
+def _variant(row, segment, placement, *, mirror_cadence=False, fixed_beats=None, clock_info=None):
     if 'when_beats' in segment and tuple(Fraction(e['beat']) for e in row['events']) != tuple(
             Fraction(beat) for beat in segment['when_beats']):
         return None
-    matched = _alignment(row,segment,placement,mirror_cadence=mirror_cadence)
+    matched = _alignment(row,segment,placement,mirror_cadence=mirror_cadence,
+                         fixed_beats=fixed_beats,clock_info=clock_info)
     if matched is None:
         return None
     (a,b,echo,c),align_a,align_c = matched
@@ -312,19 +322,20 @@ def _variant(row, segment, placement, *, mirror_cadence=False):
                 where_geometry=geometry_key(events))
 
 
-def _allowed(composer, index, segment, original, candidate):
-    source = segment.get('source_events')
-    mapped = None
-    if source is not None:
-        mapped = [(float(Fraction(cell['start'])) - segment['start_seconds'])*segment['bpm']/60
-                  for cell in source]
+def _allowed(composer, index, segment, original, candidate, *, mapped=None, original_cost=None):
+    if mapped is None:
+        source = segment.get('source_events')
+        if source is not None:
+            mapped = [(float(Fraction(cell['start'])) - segment['start_seconds'])*segment['bpm']/60
+                      for cell in source]
     if not within(candidate,segment['bpm'],composer.strain_limits,mapped):
         return False
     if composer.game_version is not None and not phrase_supported(candidate['events'],composer.game_version):
         return False
     flow = composer.hand_flow
     effort = flow.selection_cost(index,segment,candidate)
-    return effort <= flow.selection_cost(index,segment,original)+.02 and effort < .95
+    base = flow.selection_cost(index,segment,original) if original_cost is None else original_cost
+    return effort <= base+.02 and effort < .95
 
 
 def _risk_delta(composer, pairs):
@@ -367,11 +378,14 @@ class PhraseDialogue:
         # A fixed grid is specific to this segment. Only free-clock eligibility
         # can be shared across phrases, never a playability verdict.
         eligible = self._eligible if free_clock else {}
+        fixed_beats = _fixed_beats(segment)
+        clock_info = _segment_clock_info(segment)
         reserved = []
         for index in ordered[:384]:
             if index not in eligible:
-                eligible[index] = any(_alignment(rows[index],segment,p) is not None
-                                      for p in (LEFT_RIGHT,HALF_TURN,IDENTITY))
+                eligible[index] = any(
+                    _alignment(rows[index],segment,p,fixed_beats=fixed_beats,clock_info=clock_info) is not None
+                    for p in (LEFT_RIGHT,HALF_TURN,IDENTITY))
             if eligible[index]:
                 reserved.append(index)
                 if len(reserved) == 8:
@@ -393,6 +407,11 @@ class PhraseDialogue:
         seen = set(banned)
         added = dict.fromkeys(QUOTAS,0)
         native = dict.fromkeys(QUOTAS,0)
+        fixed_beats = _fixed_beats(segment)
+        clock_info = _segment_clock_info(segment)
+        source = segment.get('source_events')
+        mapped = ([(float(Fraction(cell['start'])) - segment['start_seconds'])*segment['bpm']/60
+                   for cell in source] if source is not None else None)
         for pos,(score,row) in enumerate(choices):
             if is_fallback_mirror(row) or row.get('donor_blocks') or row.get('beats') != 8:
                 continue
@@ -400,10 +419,11 @@ class PhraseDialogue:
                 style = _style(placement,mirror_cadence)
                 if added[style] >= QUOTAS[style]:
                     continue
-                candidate = _variant(row, segment, placement,mirror_cadence=mirror_cadence)
+                candidate = _variant(row, segment, placement, mirror_cadence=mirror_cadence,
+                                     fixed_beats=fixed_beats, clock_info=clock_info)
                 if not candidate or candidate['id'] in seen:
                     continue
-                if not _allowed(composer,index,segment,row,candidate):
+                if not _allowed(composer,index,segment,row,candidate,mapped=mapped):
                     continue
                 seen.add(candidate['id'])
                 benefit = bonus + PREFERENCE.get(style,0.)

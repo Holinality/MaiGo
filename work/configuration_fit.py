@@ -50,12 +50,10 @@ def _keys(cell):
     return Counter(keys)
 
 
-def _similarity(source,candidate,rotation,mirror):
+def _similarity(source_keys,candidate_keys,rotation,mirror):
     score=0
-    for left,right in zip(source,candidate):
-        if not left['objects'] or not right['objects']:continue
-        transformed=Counter({map_key(k,rotation,mirror):v for k,v in _keys(left).items()})
-        observed=_keys(right)
+    for left_keys,observed in zip(source_keys,candidate_keys):
+        transformed=Counter({map_key(k,rotation,mirror):v for k,v in left_keys.items()})
         score+=sum((transformed & observed).values())
     return score
 
@@ -63,9 +61,16 @@ def _similarity(source,candidate,rotation,mirror):
 def configuration_preserving_fit(source_text,candidate_text,difficulty,variant=0):
     """Return a model-oriented Fit while retaining every source configuration."""
     source=parse_chart(source_text,difficulty);candidate=parse_chart(candidate_text,difficulty)
-    if [Fraction(c['start']) for c in source if c['objects']] != [Fraction(c['start']) for c in candidate if c['objects']]:
+    if not source:
+        raise ValueError('Fit 源谱面不能为空')
+    # Different subdivisions can place the same attacks at different cell indices.
+    attacks=[c for c in source if c['objects']]
+    observed=[c for c in candidate if c['objects']]
+    if [Fraction(c['start']) for c in attacks] != [Fraction(c['start']) for c in observed]:
         raise ValueError('Fit candidate changed event timing')
-    ranked=sorted((( _similarity(source,candidate,r,m),r,m)
+    source_keys=[_keys(cell) for cell in attacks]
+    candidate_keys=[_keys(cell) for cell in observed]
+    ranked=sorted((( _similarity(source_keys,candidate_keys,r,m),r,m)
                    for m in (False,True) for r in range(8)),reverse=True)
     _,rotation,mirror=ranked[variant%len(ranked)]
     rendered=[]

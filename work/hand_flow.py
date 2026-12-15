@@ -243,9 +243,23 @@ def _arm_pressure(left, right):
     return .30 * max(0., reversed_by - .25) * min(1., remaining / .08)
 
 
+def _relative_timeline(timeline):
+    if not timeline:
+        return timeline
+    t0 = timeline[0].begin
+    if abs(t0) < 1e-9:
+        return timeline
+    return tuple(
+        Contact(round(c.begin - t0, 9), round(c.release - t0, 9), c.start, c.end, c.attack)
+        for c in timeline
+    )
+
+
 def route_effort(timeline, *, legacy=False, performance=False):
     """Try both hand labels and retain ongoing occupation in each route."""
-    return _route_effort(tuple(timeline), legacy, performance)
+    timeline = tuple(timeline)
+    # Preserve the exact floating-point boundaries used by saved training scores.
+    return _route_effort(_relative_timeline(timeline) if performance else timeline, legacy, performance)
 
 
 def _later_contact(previous, current):
@@ -391,7 +405,7 @@ class HandFlow:
         if key not in self.profiles:
             timeline = contacts(row, segment, performance=self.performance)
             if self.performance:
-                effort, self.peak_costs[key] = _phrase_effort(timeline)
+                effort, self.peak_costs[key] = _phrase_effort(_relative_timeline(timeline))
             else:
                 effort = _route_effort(timeline, self.legacy, False)
             cost = min(1.35, 2. * effort / max(1, len(timeline)))
@@ -454,7 +468,7 @@ class HandFlow:
                 if self.performance:
                     # A costly release-to-attack at the join can disappear
                     # when the two phrases are evaluated independently.
-                    full, left, right = map(_phrase_effort,(joined,tail,head))
+                    full, left, right = (_phrase_effort(_relative_timeline(tl)) for tl in (joined, tail, head))
                     added = full[0]-left[0]-right[0]+.65*max(0.,full[1]-left[1]-right[1])
                 else:
                     added=(_route_effort(joined, self.legacy, False)

@@ -23,7 +23,7 @@ GlassCard {
     readonly property string selectedCheckpoint: resumePicker.currentValue || ""
     property bool showPlannerTools: false
     readonly property bool transformerProgress: p.architecture==="context_transformer" || String(p.architecture||"").startsWith("mct-context-event-transformer") || String(p.operation||"").startsWith("transformer")
-    readonly property string trainingVersion: status.version || "0.6.0"
+    readonly property string trainingVersion: status.version || "0.6.1"
     readonly property bool cacheInputsEdited: configLoaded && (source.text!==savedSource || cache.text!==savedCache)
     readonly property bool cacheUsable: cacheInputsEdited ? !!source.text.trim() && !!cache.text.trim()
                                                         : !!status.semantic_cache_ready

@@ -46,7 +46,7 @@ class ContextDataset(SyntaxDataset):
         annotated = audit.get('section_annotations', {})
         labeled={(str(Path(r['chart']).resolve()).casefold(),r['difficulty']):r
                  for r in audit['charts'] if r['status'] in ('verified','weak')}
-        self.records=[]; self.references=defaultdict(list); groups=defaultdict(list)
+        self.records=[]; self.references=defaultdict(list); self._reference_cache={}; groups=defaultdict(list)
         with (self.cache/'index.jsonl').open(encoding='utf-8') as stream:
             for line in stream:
                 r=json.loads(line)
@@ -159,6 +159,18 @@ class ContextDataset(SyntaxDataset):
         return dict(negatives=negatives, skipped_charts=skipped)
 
     def reference(self, r):
+        # Pools are fixed after dataset construction. Cache both hits and misses
+        # per worker for the lifetime of this dataset, including community DX.
+        cache = getattr(self, '_reference_cache', None)
+        if cache is None:
+            return self._select_reference(r)
+        key = (r['audio_sha256'], r['start'], r['chart_type'], r['difficulty'],
+               r['level'], r.get('bpm'), self.reference_policy)
+        if key not in cache:
+            cache[key] = self._select_reference(r)
+        return cache[key]
+
+    def _select_reference(self, r):
         from reference_context_v4 import COMMUNITY_POLICIES, choose_reference
         if getattr(self,'reference_policy','verified-only-v1') in COMMUNITY_POLICIES:
             center=round(r['level']*10)
@@ -338,18 +350,19 @@ def collate(batch):
                 if pairs:reach[index,:len(pairs)]=torch.tensor(pairs,dtype=torch.long)
             result['hand_reach_pairs']=reach
     if any(item.get('tempo_examples') for item in batch):
-        from chart_schema_v3 import ALPHABET
+        from chart_schema_v3 import TOKEN_BY_CHAR
+        comma_token=TOKEN_BY_CHAR[','];key_lo=TOKEN_BY_CHAR['1'];key_hi=TOKEN_BY_CHAR['8']
         examples=[]
         for item in batch:
             row=[]
             forbidden=set(map(tuple,item.get('forbidden_tokens',())))
             for pos,char,weight,_ in item.get('tempo_examples',()):
-                other=ALPHABET.index(char)+3
+                other=TOKEN_BY_CHAR[char]
                 if pos<item.get('target_prefix',0) or (pos,other) in forbidden:
                     continue
                 token=item['tokens'][pos]
-                if (token==other or (char=='/' and token!=ALPHABET.index(',')+3)
-                        or (char!='/' and not ALPHABET.index('1')+3<=token<=ALPHABET.index('8')+3)):
+                if (token==other or (char=='/' and token!=comma_token)
+                        or (char!='/' and not key_lo<=token<=key_hi)):
                     raise ValueError('速度监督与目标谱面不一致')
                 row.append((pos,other,weight))
             examples.append(row)

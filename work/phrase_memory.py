@@ -166,9 +166,16 @@ class PhraseMemory:
         self._comparisons = {}
 
     def _shape(self, index, row):
+        if 'id' in row:
+            key = index, row['id']
+            cached = self._motifs.get(key)
+            if cached is None:
+                cached = _motif(row, self.clocks[index])
+                self._motifs[key] = cached
+            return cached
         key = index, id(row)
         if key not in self._motifs:
-            # Keep the identity alive across retries of the same generation.
+            # Keep fallback dict identity alive only when no logical id is present.
             self._motifs[key] = row, _motif(row, self.clocks[index])
         return self._motifs[key][1]
 
@@ -176,9 +183,10 @@ class PhraseMemory:
         j, affinity, _ = self.links[index]
         if j >= len(path) or not path[j] or not row:
             return None
-        key = index, id(path[j]), id(row)
+        prior = path[j]
+        key = (index, prior['id'], row['id']) if ('id' in prior and 'id' in row) else (index, id(prior), id(row))
         if key not in self._comparisons:
-            left, right = self._shape(j, path[j]), self._shape(index, row)
+            left, right = self._shape(j, prior), self._shape(index, row)
             if min(len(left), len(right)) < 3:
                 return None
             score, kind, delta = _compare(left, right)
@@ -221,15 +229,20 @@ class PhraseMemory:
                 break
         results=[]
         ordered=sorted(choices,key=lambda pair: pair[0]+flow.selection_cost(index,current,pair[1]))
+        from phrase_dialogue import _segment_clock_info
+        prior_clock=_segment_clock_info(prior)
+        current_clock=_segment_clock_info(current)
+        actual=[(float(Fraction(e['start']))-current['start_seconds'])*current['bpm']/60
+                for e in current['source_events']]
         for source in seeds.values():
             first=source['events'][:n]
-            if (_crosses(list(zip(opening,first)),4,prior)
-                    or _crosses(list(zip(opening,first)),4,current)):
+            if (_crosses(list(zip(opening,first)),4,prior,prior_clock)
+                    or _crosses(list(zip(opening,first)),4,current,current_clock)):
                 continue
             inserted=0
             for cost,row in ordered[:24]:
                 if (row.get('abac_style') or row.get('touch_sweep') or row.get('donor_blocks')
-                        or is_fallback_mirror(row) or _crosses(list(zip(opening,row['events'][:n])),4,current)):
+                        or is_fallback_mirror(row) or _crosses(list(zip(opening,row['events'][:n])),4,current,current_clock)):
                     continue
                 tail=row['events'][n:]
                 if (here[n:]==there[n:] and [e['objects'] for e in tail]==
@@ -244,8 +257,6 @@ class PhraseMemory:
                                 depth=1+source.get('bar_return',{}).get('depth',0))
                 candidate=dict(row,id=identity,source_id=row.get('source_id',row['id']),
                                events=events,bar_return=provenance,motif=motif)
-                actual=[(float(Fraction(e['start']))-current['start_seconds'])*current['bpm']/60
-                        for e in current['source_events']]
                 if (not guard.fits(index,candidate,current['bpm']) or
                         not within(candidate,current['bpm'],composer.strain_limits,actual)):
                     continue

@@ -133,15 +133,22 @@ class WindowLossTotals:
 
     def add(self, loss, parts, target, pairs=None, logits=None, tempo_examples=None):
         count = len(target)
-        if count < 1 or not _finite(float(loss)) or any(not _finite(float(v)) for v in parts.values()):
+        loss_value = float(loss)
+        if count < 1 or not _finite(loss_value):
             raise ValueError('Held-out evaluation produced empty or non-finite losses')
+        part_values = {}
+        for key, value in parts.items():
+            scalar = float(value)
+            if not _finite(scalar):
+                raise ValueError('Held-out evaluation produced empty or non-finite losses')
+            part_values[key] = scalar
         self.windows += count
         if tempo_examples is not None:
             self.tempo_windows += int(tempo_examples[...,2].gt(0).any(1).sum())
         self.tokens += int(target.ne(0).sum())
-        self.values['loss'] += float(loss) * count
-        for key, value in parts.items():
-            self.values[key] += float(value) * count
+        self.values['loss'] += loss_value * count
+        for key, scalar in part_values.items():
+            self.values[key] += scalar * count
         if pairs is not None:
             positions, alternatives, distances = pairs.unbind(-1)
             active = distances.gt(0)
@@ -315,16 +322,21 @@ def evaluate_checkpoint(checkpoint, cache, catalog_audit, output=None, *, split=
                                      targets['plan_target'][local][mask].float().mean(0).cpu()))
                 if index in probe_indices:
                     context = {k: v for k, v in batch.items() if k != 'previous'}
+                    use_native_probe = hasattr(model, 'predict_native_probe')
                     shifted, different = displaced_bar_audio(batch['bar_audio'], batch['bar_lengths'])
                     if different.any():
-                        _, _, wrong_plan, _ = model.encode_context(**dict(context, bar_audio=shifted))
+                        probe_inputs = dict(context, bar_audio=shifted)
+                        wrong_plan = (model.predict_native_probe(**probe_inputs) if use_native_probe
+                                      else model.encode_context(**probe_inputs)[2])
                         delta, amount = gain(predictions['plan'], wrong_plan, targets['plan_valid'], different)
                         native_gain_sum += delta
                         native_gain_count += amount
                     if mert:
                         shifted, different = displaced_bar_audio(batch['mert_bar'], batch['mert_bar_lengths'])
                         if different.any():
-                            _, _, wrong_plan, _ = model.encode_context(**dict(context, mert_bar=shifted))
+                            probe_inputs = dict(context, mert_bar=shifted)
+                            wrong_plan = (model.predict_native_probe(**probe_inputs) if use_native_probe
+                                          else model.encode_context(**probe_inputs)[2])
                             delta, amount = gain(predictions['plan'], wrong_plan, targets['plan_valid'], different)
                             mert_gain_sum += delta
                             mert_gain_count += amount

@@ -7,6 +7,7 @@ Existing V3 checkpoints and the default GUI pipeline are not silently changed.
 from dataclasses import dataclass
 import torch
 from torch import nn
+from app_version import VERSION
 from model_v2 import ModelConfig
 from musical_model import MusicalChartTransformer
 from chart_schema_v3 import BOS, VOCAB_SIZE
@@ -159,7 +160,7 @@ class ContextChartTransformer043(ContextChartTransformer):
 class ContextChartTransformer060(ContextChartTransformer043):
     """Dual-stream native + MERT model with aligned semantic memory."""
     architecture = 'mct-context-event-transformer-0.6.0-mert'
-    release_version = '0.6.0'
+    release_version = VERSION
 
     def __init__(self, config, learning_profile='audio-context-v1',
                  audio_padding_policy='batch-padded-v1',

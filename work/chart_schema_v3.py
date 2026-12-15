@@ -13,12 +13,18 @@ SCHEMA = 'simai-musical-v3.5'
 ALPHABET = '0123456789ABCDEFG<>-pqvVwszbhxf[]():#.*{},/'
 PAD, BOS, EOS = 0, 1, 2
 VOCAB_SIZE = len(ALPHABET) + 3
+TOKEN_BY_CHAR = {char: index + 3 for index, char in enumerate(ALPHABET)}
+SHAPE_INDEX = {shape: index for index, shape in enumerate(SHAPES)}
+_SLIDE_ROUTES = frozenset(slide_routes())
 
 class ExcludedSyntax(ValueError):
     pass
 
 def encode(text):
-    return [ALPHABET.index(c) + 3 for c in text] + [EOS]
+    try:
+        return [TOKEN_BY_CHAR[c] for c in text] + [EOS]
+    except KeyError as exc:
+        raise ValueError(f'{exc.args[0]!r} is not in ALPHABET') from None
 
 def decode(ids):
     chars = []
@@ -72,7 +78,7 @@ def parse_track(text, start, bpm):
                 reason='起终点相同' if end==current else '起终点相隔半圈'
                 raise ValueError(f'Invalid caret route: {current}^{end}（{reason}）；Majdata 不支持此写法，需要原谱方向，不能自动猜成 < 或 >')
             shape = short_arc_shape(current, end)
-        if (current, SHAPES.index(shape), end, via) not in slide_routes():
+        if (current, SHAPE_INDEX[shape], end, via) not in _SLIDE_ROUTES:
             raise ValueError(f'Invalid route: {current}{shape}{via or ""}{end}')
         if signature:
             timing(signature, bpm)

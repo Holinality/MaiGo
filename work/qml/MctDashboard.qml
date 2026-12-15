@@ -9,7 +9,7 @@ ApplicationWindow {
     width: 1440; height: 900
     minimumWidth: 1080; minimumHeight: 700
     visible: true
-    title: st.release_name || "MaiGo!!!!! v0.6.0"
+    title: st.release_name || "MaiGo!!!!! v0.6.1"
     color: "#fff8f6"
     property int page: 0
     property bool formLoaded: false
@@ -202,7 +202,7 @@ ApplicationWindow {
                         Accessible.role: Accessible.Graphic
                         Accessible.name: st.app_name || "MaiGo!!!!!"
                     }
-                    Text { text: "V5  /  v"+(root.v5.version||"0.6.0"); color: Theme.secondary; font.family: "Segoe UI"; font.pixelSize: 11; font.letterSpacing: 1 }
+                    Text { text: "V5  /  v"+(root.v5.version||"0.6.1"); color: Theme.secondary; font.family: "Segoe UI"; font.pixelSize: 11; font.letterSpacing: 1 }
                 }
                 Repeater {
                     model: ["概览与资源", "训练工作台", "谱面生成 / 修改", "运行日志"]

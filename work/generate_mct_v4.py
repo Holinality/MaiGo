@@ -350,7 +350,7 @@ class Composer:
                 if not wanted or len(selected)>=limit+10:
                     break
             return sorted(selected,key=lambda entry:entry[0])
-        rhythm=phrase_rhythm_profile(audio,start,end) if source_beats is None else None
+        rhythm=phrase_rhythm_profile(audio,start,end,evidence=getattr(self,'onset_evidence',None)) if source_beats is None else None
         ranked=[]
         for i in chosen:
             row=self.rows[i]
@@ -584,10 +584,13 @@ def slide_heads(row):
 FAMILY_FIELDS=(('slides',2),('holds',3),('touches',4),('each',5),('breaks',8))
 
 
-def phrase_rhythm_profile(audio,start,end,bins=32):
+def phrase_rhythm_profile(audio,start,end,bins=32,*,evidence=None):
     """Local onset accents on a fixed eight-beat phrase, independent of gain."""
     if end<=start or len(audio)==0:return None
-    onset=np.expm1(np.maximum(audio[:,76],0))
+    if evidence is not None and len(evidence)==len(audio):
+        onset=np.maximum(np.asarray(evidence,dtype=np.float32),0.)
+    else:
+        onset=np.expm1(np.maximum(audio[:,76],0))
     values=np.zeros(bins,dtype=np.float32)
     for slot in range(bins):
         when=start+slot*(end-start)/bins
@@ -927,6 +930,20 @@ def prune_with_reserve(states, composer, harness=None, width=16):
     return harness.prune(reflected,select,width=width)
 
 
+def _repeat_reference(segments, index, memory):
+    segment = segments[index]
+    repeat = segment.get('repeated_from')
+    if memory is not None:
+        if index in memory.links:
+            repeat = memory.links[index][0]
+        elif segment.get('repeat_evidence') != 'label_phase_acoustics':
+            return None
+    if not isinstance(repeat, int) or not 0 <= repeat < index or segments[repeat].get('silence'):
+        return None
+    labels = {segment.get('semantic_label'), segments[repeat].get('semantic_label')} - {None, 'unknown'}
+    return repeat if len(labels) <= 1 else None
+
+
 def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_slides=None,*,fit_recovery_choices=None,fit_bias=()):
     # Beam states carry donor history and tail occupancy across phrase edges.
     beam=[(0.,[],Counter(),Counter())];targets=[]
@@ -1066,18 +1083,14 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
         expected_slides=math.ceil(sum(reference_slides[:index+1])*.75) if reference_slides else 0
         score_motifs=count is None
         choice_motifs={id(row):phrase_motifs(row) for _,row in choices} if score_motifs else {}
-        repeat=segment.get('repeated_from')
-        if memory is not None:
-            repeat=memory.links[index][0] if index in memory.links else None
-        if repeat is not None and not 0<=repeat<index:repeat=None
-        if score_motifs and repeat is not None:
-            labels={segment.get('semantic_label'),segments[repeat].get('semantic_label')} - {None,'unknown'}
-            if len(labels)>1:repeat=None
+        repeat = _repeat_reference(segments, index, memory)
+        choice_donors={id(row):donor_id(row) for _,row in choices}
         transition_costs={}
         for score,path,used,songs in beam:
             prefix_profile=profile_counts(path,tracked) if composer.band else ()
             prefix_slides=sum(slide_heads(row) for row in path) if reference_slides else 0
             donor_counts=Counter(donor_id(row) for row in path if row is not None)
+            where_counts=Counter(old['where_geometry'] for old in path if old and 'where_geometry' in old)
             recent_pressure=()
             if hand_flow is not None:
                 carried_contacts,_=hand_flow.frontier(segments,path,index)
@@ -1087,6 +1100,9 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
             designers={row['designer'] for row in path if row and row.get('designer')}
             previous_index=next((j for j in range(len(path)-1,-1,-1) if path[j] is not None),None)
             previous=path[previous_index] if previous_index is not None else None
+            previous_designer=previous.get('designer') if previous else None
+            adjacent_gap=(previous is not None and
+                          segment['start_seconds']-segments[previous_index]['end_seconds'] < 1.5)
             if guard is not None and previous:
                 outgoing_edge=guard.outgoing(segments,path)
             has_reference=repeat is not None and path[repeat] is not None
@@ -1109,7 +1125,7 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                          -F(str(segments[previous_index]['begin_beat']))-F(previous['events'][-1]['beat']))
                     if not audio_grid_supported(gap):continue
                 cost=score+local+.5*used[row['motif']]+.1*songs[row['song']]
-                occurrences=donor_counts[donor_id(row)]
+                occurrences=donor_counts[choice_donors[id(row)]]
                 cost+=2.*occurrences*occurrences
                 cost+=row_costs[row['id']]+join_cost
                 if memory is not None:
@@ -1122,7 +1138,7 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                     cost+=configuration_reuse_cost(choice_motifs[id(row)],recent_motifs,reference_motifs)
                 elif 'where_geometry' in row:
                     # Count complete structures even if their source or D8 placement differs.
-                    cost+=sum(1 for old in path if old and old.get('where_geometry')==row['where_geometry'])
+                    cost+=where_counts[row['where_geometry']]
                 if reference_slides:
                     # Preserve composition during repair, not merely reject a
                     # depleted chart after searching all its phrases.
@@ -1150,27 +1166,28 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                         lower=composer.band['q05'][2]
                         cost+=3.*(lower*row['stats']['objects']-choice_slides[id(row)])
                 if previous:
-                    transition=composer.transition_risk(previous,row)
-                    # The checker-supervised head sees the concatenated timing,
-                    # including slide/hold occupation across this boundary.
-                    # Strongly demote, rather than silently repair, unsafe joins.
-                    cost+=12*transition
+                    if adjacent_gap:
+                        transition=composer.transition_risk(previous,row)
+                        # The checker-supervised head sees the concatenated timing,
+                        # including slide/hold occupation across this boundary.
+                        # Strongly demote, rather than silently repair, unsafe joins.
+                        cost+=12*transition
                     if hand_flow is not None:
                         cost+=2.6*hand_flow.join(carried_contacts,index,segment,row)
-                    else:
+                    elif adjacent_gap:
                         incoming,outgoing=endpoints(row)[0],endpoints(previous)[1]
                         if incoming and outgoing:
                             motion=sum(min(min((a-b)%8,(b-a)%8) for b in outgoing) for a in incoming)/len(incoming)
                             cost+=.12*motion
-                    cost+=max(0,float(previous['y'][-2]))*.6
-                    if row['motif']==previous['motif']:cost+=2
-                    if previous_index==index-1 and targets[previous_index] is not None:
+                    if adjacent_gap:
+                        cost+=max(0,float(previous['y'][-2]))*.6
+                        if row['motif']==previous['motif']:cost+=2
+                    if adjacent_gap and previous_index==index-1 and targets[previous_index] is not None:
                         # D8 variants share the same invariant feature vector.
                         key=(id(previous['y']),id(row['y']))
                         if key not in transition_costs:
                             transition_costs[key]=configuration_transition_cost(previous,row,targets[previous_index],target,composer.ys)
                         cost+=.75*transition_costs[key]
-                    previous_designer=previous.get('designer')
                     current_designer=row.get('designer')
                     if previous_designer and current_designer and previous_designer!=current_designer:
                         cost+=.45

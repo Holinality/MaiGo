@@ -48,10 +48,18 @@ class MusicalChartTransformer(SyntaxTransformer):
         return dict(**logits,plan=plan,rhythm=rhythm)
 
 def constraint_loss(logits,forbidden_tokens):
-    if forbidden_tokens is None or not forbidden_tokens.any():return logits.sum()*0
-    probabilities=logits.float().softmax(-1)
-    mass=(probabilities*forbidden_tokens).sum(-1)
-    return -torch.log1p(-mass.clamp(max=1-1e-6))[forbidden_tokens.any(-1)].mean()
+    if forbidden_tokens is None:return logits.sum()*0
+    active=forbidden_tokens.any(-1)
+    if logits.is_cuda:
+        # Boolean gathers and a Python condition on a CUDA tensor synchronize
+        # each batch. A fixed-size reduction also handles empty constraints.
+        mass=(logits.float().softmax(-1)*forbidden_tokens).sum(-1)
+        penalties=-torch.log1p(-mass.clamp(max=1-1e-6))
+        return penalties.sum()/active.sum().clamp_min(1)
+    if not active.any():return logits.sum()*0
+    probabilities=logits[active].float().softmax(-1)
+    mass=(probabilities*forbidden_tokens[active]).sum(-1)
+    return -torch.log1p(-mass.clamp(max=1-1e-6)).mean()
 
 def musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens=None,*,constraint_weight=.1):
     token=F.cross_entropy(predictions['token'].flatten(0,1),target.flatten(),ignore_index=0)

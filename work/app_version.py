@@ -2,6 +2,6 @@
 from core_version import CORE_VERSION
 
 APP_NAME = 'MaiGo!!!!!'
-VERSION = '0.6.0'
+VERSION = '0.6.1'
 RELEASE_NAME = f'{APP_NAME} v{VERSION}'
 RELEASE_LABEL = f'{CORE_VERSION} · v{VERSION}'

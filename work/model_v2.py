@@ -83,6 +83,7 @@ class ChartTransformerV2(nn.Module):
         self.decoder = nn.TransformerDecoder(dec_layer, config.decoder_layers,
                                              norm=nn.LayerNorm(d))
         self.heads = nn.ModuleDict({name: nn.Linear(d, size) for name, size in FIELD_SIZES.items()})
+        self.register_buffer("_causal_mask", None, persistent=False)
 
     def encode_audio(self, audio: torch.Tensor, audio_lengths: torch.Tensor,
                      global_audio: torch.Tensor, metadata: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -112,7 +113,15 @@ class ChartTransformerV2(nn.Module):
         target = self.event_pos(self.compound_embedding(previous))
         # The additive mask is faster than fused SDPA for this model's small,
         # heavily padded variable-length batches on the RTX 5070 Laptop.
-        causal = nn.Transformer.generate_square_subsequent_mask(target.size(1), device=target.device)
+        length = target.size(1)
+        mask = self._causal_mask
+        if mask is None or mask.device != target.device or mask.size(0) < length:
+            # Grow geometrically. Keep one reusable square, including after evaluation.
+            capacity = 1 << max(0, (length - 1).bit_length())
+            with torch.inference_mode(False):
+                mask = nn.Transformer.generate_square_subsequent_mask(capacity, device=target.device)
+            self._causal_mask = mask
+        causal = mask[:length, :length]
         decoded = self.decoder(target, memory, tgt_mask=causal,
                                tgt_key_padding_mask=previous_padding,
                                memory_key_padding_mask=memory_padding)

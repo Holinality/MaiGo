@@ -7,7 +7,7 @@ import hashlib
 import re
 from dataclasses import replace
 import numpy as np
-from chart_schema_v3 import ALPHABET
+from chart_schema_v3 import ALPHABET, TOKEN_BY_CHAR
 
 GEOMETRY_POLICY='d8-physical-arcs-v2'
 V1_GEOMETRY='d8-coherent-context-v1'
@@ -52,7 +52,7 @@ def transform_tokens(tokens,rotation=0,mirror=False,*,physical_arcs=True):
     # Special tokens retain their positions. All actual tokens are characters.
     text=''.join(ALPHABET[t-3] if t>=3 else '\0' for t in tokens)
     result=transform_text(text,rotation,mirror,physical_arcs=physical_arcs)
-    return [ALPHABET.index(c)+3 if t>=3 else t for c,t in zip(result,tokens)]
+    return [TOKEN_BY_CHAR[c] if t>=3 else t for c,t in zip(result,tokens)]
 
 def augment_item(item,rotation,mirror,*,policy=GEOMETRY_POLICY):
     if policy not in (GEOMETRY_POLICY,V1_GEOMETRY):raise ValueError('Unknown D8 augmentation policy')
@@ -63,7 +63,7 @@ def augment_item(item,rotation,mirror,*,policy=GEOMETRY_POLICY):
     for pos,token in item['forbidden_tokens']:
         char=ALPHABET[token-3]
         if char not in '12345678':raise ValueError('Unknown constraint geometry')
-        mapped=ALPHABET.index(str(map_key(char,rotation,mirror)))+3
+        mapped=TOKEN_BY_CHAR[str(map_key(char,rotation,mirror))]
         if result['tokens'][pos]==mapped:raise ValueError('D8 constraint contradicts label')
         marks.append([pos,mapped])
     result['forbidden_tokens']=marks
@@ -77,9 +77,13 @@ def augment_item(item,rotation,mirror,*,policy=GEOMETRY_POLICY):
             held_key=map_key(pair.held_key,rotation,mirror) if pair.held_key is not None else None)
             for pair in item['hand_reach_pairs']]
     if 'sustain_state' in item:
-        state=np.asarray(item['sustain_state']).copy()
-        for first in (3,11):
-            for key in range(1,9):state[:,first+map_key(key,rotation,mirror)-1]=np.asarray(item['sustain_state'])[:,first+key-1]
+        source_state=np.asarray(item['sustain_state'])
+        state=source_state.copy()
+        source_cols=[0]*8
+        for key in range(1,9):
+            source_cols[map_key(key,rotation,mirror)-1]=key-1
+        state[:,3:11]=source_state[:,[3+col for col in source_cols]]
+        state[:,11:19]=source_state[:,[11+col for col in source_cols]]
         result['sustain_state']=state
     # plan/rhythm targets, audio, section roles and temporal sustain channels
     # are D8-invariant. They are deliberately not recomputed or perturbed.

@@ -6,7 +6,7 @@
 
 舞萌 / maimai 谱面生成与训练工具
 
-v0.6.0 · V5 核心 · Windows x64
+v0.6.1 · V5 核心 · Windows x64
 
 [当前源码](https://github.com/Holinality/MaiGo/archive/refs/heads/main.zip) · [配套配置库](https://github.com/Holinality/MaiGo/releases/download/v0.4.3-baseline-preview/MCT_baseline_assets_0.4.3.zip) · [更新记录](docs/CHANGELOG.md)
 

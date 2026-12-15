@@ -269,6 +269,7 @@ class SyntaxDataset(Dataset):
         self.cache=cache
         self._plans=OrderedDict()
         self._plan_bytes=0
+        self._globals=OrderedDict()
         self.schema=schema=json.loads((cache/'schema.json').read_text(encoding='utf-8'))
         if schema.get('schema') != SCHEMA or schema.get('alphabet') != ALPHABET or not schema.get('complete'):
             raise ValueError('Incomplete or incompatible cache; v2 cannot be used')
@@ -286,20 +287,29 @@ class SyntaxDataset(Dataset):
             with np.load(self.cache/name, allow_pickle=False) as archive:
                 arrays = {key: archive[key] for key in archive.files}
             size = sum(value.nbytes for value in arrays.values())
-            limit = 8 * 1024 * 1024
+            limit = 128 * 1024 * 1024
             if size <= limit:
-                while self._plans and (self._plan_bytes + size > limit or len(self._plans) >= 8):
+                while self._plans and (self._plan_bytes + size > limit or len(self._plans) >= 128):
                     _, (_, evicted) = self._plans.popitem(last=False)
                     self._plan_bytes -= evicted
                 self._plans[name] = arrays, size
                 self._plan_bytes += size
         return {key: value.copy() for key,value in arrays.items()}
+    def _global_audio(self, name):
+        if name in self._globals:
+            self._globals.move_to_end(name)
+            return self._globals[name].copy()
+        array=np.load(self.cache/name,allow_pickle=False)
+        while len(self._globals)>=256:
+            self._globals.popitem(last=False)
+        self._globals[name]=array
+        return array.copy()
     def __len__(self): return len(self.records)
     def __getitem__(self,index):
         r=self.records[index]
         start,end=float(Fraction(r['start'])),float(Fraction(r['end']))
         audio=np.load(self.cache/r['audio_file'],mmap_mode='r',allow_pickle=False)
-        global_audio=np.load(self.cache/(r['audio_sha256']+'.global.npy'),allow_pickle=False)
+        global_audio=self._global_audio(r['audio_sha256']+'.global.npy')
         plan=self._chart_plan(r['plan_file'])
         left=max(0,int((start-2)*SR/HOP));right=min(len(audio),int((end+2)*SR/HOP)+1)
         bpm=float(r['bpm'])

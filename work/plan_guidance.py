@@ -4,9 +4,9 @@ from math import expm1,sqrt
 from fractions import Fraction
 import re
 import numpy as np
-from chart_schema_v3 import ALPHABET,parse_chart,parse_object
+from chart_schema_v3 import ALPHABET, TOKEN_BY_CHAR, parse_chart, parse_object
 
-def token(char):return ALPHABET.index(char)+3
+def token(char):return TOKEN_BY_CHAR[char]
 
 class PlanGuidance:
     def __init__(self,predicted,cells,chart_type):

@@ -132,6 +132,7 @@ class TempoGuard:
         self.enter_single = set()
         self.leave_single = set()
         self.edges = {}
+        self.fixed_ok = {}
         self.audio_ok = {}
         last = None
         for i, s in enumerate(segments):
@@ -156,11 +157,17 @@ class TempoGuard:
     def fits(self, index, row, bpm):
         events = row['events']
         if index in self.fixed:
+            key = index, row['id']
+            cached = self.fixed_ok.get(key)
+            if cached is not None:
+                return cached
             times, indices = self.fixed[index]
-            return (len(events) == len(times) and
-                    (index not in self.enter_single or len(events[0]['objects']) == 1) and
-                    (index not in self.leave_single or len(events[-1]['objects']) == 1) and
-                    _fits(events, indices, times, self.limit))
+            verdict = (len(events) == len(times) and
+                       (index not in self.enter_single or len(events[0]['objects']) == 1) and
+                       (index not in self.leave_single or len(events[-1]['objects']) == 1) and
+                       _fits(events, indices, times, self.limit))
+            self.fixed_ok[key] = verdict
+            return verdict
         key = row['id'], bpm
         if key not in self.audio_ok:
             beats = tuple(_beats(e['beat']) for e in events)

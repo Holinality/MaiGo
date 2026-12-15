@@ -92,6 +92,7 @@ def choose_audio_events(audio,bpm,offset,level,difficulty,plan_logits,rhythm_log
         if not indices:continue
         strength=np.asarray(strength,np.float32)
         strength=(strength-strength.min())/(np.ptp(strength)+1e-6)
+        level_prior=float(np.clip((level-6.0)*.25,.35,3.0))
         predicted=float(np.expm1(np.clip(plan[bar,0],0,2))) if bar<len(plan) else level_prior
         # Level/difficulty are already inputs to the supervised plan head.
         events_per_beat=np.clip(predicted,.15,3.5)
@@ -232,6 +233,10 @@ def fit_candidate(model,audio,source,difficulty,level,device,seed,target_starts=
     generator=torch.Generator(device=device).manual_seed(seed)
     rendered=[];cursor=0;guidance=None
     if hasattr(model,'reset_guidance'):model.reset_guidance(cells)
+    mert_bar_inputs=None
+    if hasattr(model,'mert_window') and hasattr(model,'set_mert_bar_features'):
+        model.set_mert_bar_features(plan['bar_times'])
+        mert_bar_inputs=model.mert_bar_inputs(len(plan['bar_audio']))
     amp=torch.autocast('cuda',dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if device.type=='cuda' and torch.cuda.get_device_capability()[0]>=7 else nullcontext()
     with torch.inference_mode(),amp:
         for window in training_windows(cells,max_tokens=1024,seconds=12):
@@ -251,9 +256,8 @@ def fit_candidate(model,audio,source,difficulty,level,device,seed,target_starts=
                     mert_lengths=torch.tensor([len(mert_local)],device=device,dtype=torch.long),
                     global_mert=torch.tensor(mert_global[None],device=device),
                     global_mert_lengths=torch.tensor([len(mert_global)],device=device,dtype=torch.long))
-                if hasattr(model,'set_mert_bar_features'):
-                    model.set_mert_bar_features(plan['bar_times'])
-                    inputs.update(model.mert_bar_inputs(len(plan['bar_audio'])))
+                if mert_bar_inputs is not None:
+                    inputs.update(mert_bar_inputs)
             if hasattr(model,'set_phrase_context'):
                 model.set_phrase_context(window,rendered)
             memory,padding,predicted_plan,_=model.encode_context(**inputs)

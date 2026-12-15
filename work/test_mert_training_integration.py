@@ -143,7 +143,7 @@ class MERTTrainingIntegrationTests(unittest.TestCase):
                 self.assertEqual(saved['mert_local_model_sha256'], local_digest)
                 sidecar = json.loads(checkpoint.with_suffix('.json').read_text(encoding='utf-8'))
                 self.assertEqual(sidecar['mert_local_model_sha256'], local_digest)
-                self.assertEqual(saved['model_version'], '0.6.0')
+                self.assertEqual(saved['model_version'], '0.6.1')
                 self.assertEqual(saved['learning_profile'], ENHANCED_PROFILE)
                 self.assertIn('best.json', [p.name for p in first.iterdir()])
                 progress = json.loads(
