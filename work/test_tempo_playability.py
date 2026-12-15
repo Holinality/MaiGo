@@ -27,6 +27,69 @@ def example(text, start='0', end='1'):
 
 
 class TempoChecks(unittest.TestCase):
+    def test_rapid_join_only_demotes_severe_reaches_across_a_fast_boundary(self):
+        def penalty(gap, effort):
+            segments = [dict(start_seconds=t,source_events=[dict(start=str(t))]) for t in (0,gap)]
+            return TempoGuard(segments,13.5).rapid_join_penalty(1,effort)
+        self.assertEqual(penalty(.08,.8),0.)
+        self.assertEqual(penalty(.16,2.),0.)
+        self.assertGreater(penalty(.08,2.),penalty(.08,1.5))
+        self.assertGreater(penalty(.08,1.5),0.)
+
+    def test_fit_fast_taps_preserve_clock_lane_counts_and_protected_objects(self):
+        from tempo_playability import alternating_taps
+        import copy
+        taps = row('1h[4:1] 5 6 5 8 7 8 5 3 4 2x 1/3 B2 1-5[4:1]')['events']
+        before = copy.deepcopy(taps)
+        times = [i*60/188/4 for i in range(len(taps))]
+        options = list(alternating_taps(taps,times,.1))
+        self.assertTrue(options)
+        self.assertEqual(taps,before)
+        for revised,start,order in options:
+            self.assertEqual(start,1)
+            self.assertCountEqual(order,'565878534')
+            self.assertEqual(revised[:1],taps[:1])
+            self.assertEqual(revised[10:],taps[10:])
+            self.assertEqual([e['beat'] for e in revised],[e['beat'] for e in taps])
+            self.assertTrue(all(a!=b for a,b in zip(order,order[1:])))
+        self.assertFalse(list(alternating_taps(taps,[i*.2 for i in range(len(taps))],.1)))
+
+    def test_fit_search_only_adds_faster_clock_variants_when_hand_cost_falls(self):
+        from hand_flow import HandFlow
+        from types import SimpleNamespace
+        taps = dict(row('5 6 5 8 7 8 5 3 4'),beats=8)
+        seg = dict(start_seconds=0.,end_seconds=8*60/188,bpm=188,
+                   source_events=[dict(start=str(F(i*15,188)),bpm=188) for i in range(9)])
+        guard = TempoGuard([seg],13.5)
+        flow = HandFlow(performance=True)
+        composer = SimpleNamespace(hand_flow=flow,risk_weight=0.,strain_limits=np.full(2,1000.))
+        original = [(1.,taps)]
+        options = guard.tap_choices(0,original,composer,set())
+        self.assertGreater(len(options),1)
+        self.assertIs(options[0][1],taps)
+        for _,variant in options[1:]:
+            self.assertLess(flow.selection_cost(0,seg,variant),flow.selection_cost(0,seg,taps)-1.)
+            self.assertTrue(guard.fits(0,variant,188))
+            self.assertEqual(variant['source_id'],taps['id'])
+        for protected in ('abac_style','touch_sweep','donor_blocks'):
+            self.assertEqual(len(guard.tap_choices(0,[(1.,dict(taps,**{protected:True}))],composer,set())),1)
+
+    def test_cleaner_burst_cannot_hide_a_forced_reach_after_hold(self):
+        from hand_flow import HandFlow
+        from types import SimpleNamespace
+        taps = dict(row('2/6h[4:1] 8x 8 7 7 1x 2/8 3/7 5 4 5 3 4 3 6 6 3 4 5'),beats=8)
+        grid = [0,2,4,6,8,10,12,14,18,19,20,22,23,24,26,27,28,29,30]
+        seg = dict(start_seconds=0.,end_seconds=8*60/188,bpm=188,
+                   source_events=[dict(start=str(F(i*15,188)),bpm=188) for i in grid])
+        guard = TempoGuard([seg],13.5)
+        flow = HandFlow(performance=True)
+        composer = SimpleNamespace(hand_flow=flow,risk_weight=0.,strain_limits=np.full(2,1000.))
+        original = [(1.,taps)]
+        # The last burst has easier routes but all retain a rushed jump from
+        # 2 to 8 at the beginning while the other hand is holding 6.
+        self.assertGreater(flow.selection_cost(0,seg,taps),10.)
+        self.assertEqual(guard.tap_choices(0,original,composer,set()),original)
+
     def test_touch_arcs_preserve_each_hand_and_event_times(self):
         events=row('D4 D3 D2 D1 D5 D6 D7 D8')['events']
         times=[.08*i for i in range(8)]

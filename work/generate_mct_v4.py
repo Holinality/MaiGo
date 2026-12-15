@@ -224,6 +224,8 @@ class Composer:
                 choices = [(cost, row) for cost,row in choices if guard.fits(segment_index,row,bpm)]
                 if source_clock is not None:
                     choices = guard.sweep_choices(segment_index,choices,self.hand_flow,banned)
+                    if getattr(self.hand_flow,'performance',False):
+                        choices = guard.tap_choices(segment_index,choices,self,banned)
             regular = [item for item in choices if not is_fallback_mirror(item[1])]
             reserve = [item for item in choices if is_fallback_mirror(item[1])]
             if hand_ranking is not None:
@@ -319,7 +321,7 @@ class Composer:
             preliminary=[(rank,self.rows[index]) for rank,index in enumerate(ordered)]
             chosen=[ordered[rank] for rank,_ in select_diverse_candidates(preliminary,required,pool_limit)]
         dialogue = getattr(self,'phrase_dialogue',None)
-        reserved = dialogue.reserve(self.rows,ordered,start) if dialogue else []
+        reserved = dialogue.reserve(self.rows,ordered,start,composer=self) if dialogue else []
         if reserved:
             chosen = list(dict.fromkeys([*chosen,*reserved]))
         def select(ranked, required, limit):
@@ -347,7 +349,7 @@ class Composer:
                 if identifier in wanted:
                     selected.append(item)
                     wanted.remove(identifier)
-                if not wanted or len(selected)>=limit+10:
+                if not wanted:
                     break
             return sorted(selected,key=lambda entry:entry[0])
         rhythm=phrase_rhythm_profile(audio,start,end,evidence=getattr(self,'onset_evidence',None)) if source_beats is None else None
@@ -944,6 +946,41 @@ def _repeat_reference(segments, index, memory):
     return repeat if len(labels) <= 1 else None
 
 
+def _carry_openings(candidates, index, segments, hand_flow, guard):
+    """Preview diverse next attacks only for free-clock Audio with real carry."""
+    if not getattr(hand_flow, 'performance', False) or index + 1 not in candidates:
+        return ()
+    next_index = index + 1
+    boundary = segments[next_index]['start_seconds']
+    # Selection costs are computed for these rows later anyway. Avoid scoring
+    # the next shortlist at all when no contact can reach its downbeat.
+    for _, row in candidates[index][0]:
+        hand_flow.phrase(index, segments[index], row)
+        if hand_flow.last_release[index, row['id']] > boundary + 1e-6:
+            break
+    else:
+        return ()
+    following = segments[next_index]
+    def local(item):
+        cost, row = item
+        cost += hand_flow.selection_cost(next_index, following, row)
+        if guard is not None:
+            cost += guard.boundary(next_index, following, row)[2]
+        return cost
+    regular = [item for item in candidates[next_index][0] if not is_fallback_mirror(item[1])]
+    rows = []
+    seen = set()
+    for _, row in sorted(regular, key=local):
+        donor = donor_id(row)
+        if donor in seen:
+            continue
+        seen.add(donor)
+        rows.append(row)
+        if len(rows) == 6:
+            break
+    return rows
+
+
 def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_slides=None,*,fit_recovery_choices=None,fit_bias=()):
     # Beam states carry donor history and tail occupancy across phrase edges.
     beam=[(0.,[],Counter(),Counter())];targets=[]
@@ -1046,6 +1083,8 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
         row_costs={}
         pressure_by_choice={}
         following=future.get(index)
+        carry_openings = (_carry_openings(audio_candidates,index,segments,hand_flow,guard)
+                          if index in audio_candidates else ())
         if following is not None:
             next_choices,next_target=prepared[following]
             next_choices=[item for item in next_choices if not is_fallback_mirror(item[1])] or next_choices
@@ -1055,6 +1094,10 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 pressure=hand_flow.pressure(index,segment,row)
                 pressure_by_choice[row['id']]=pressure
                 cost=hand_flow.selection_cost(index,segment,row)+pressure.local_cost(float(target[5]))
+                if count and getattr(hand_flow,'performance',False):
+                    cost += hand_flow.fit_peak_penalty(index,segment,row)
+            if carry_openings:
+                cost+=hand_flow.carry_cost(index,segment,row,segments[index+1],carry_openings)
             if guard is not None:
                 cost+=guard.boundary(index,segment,row)[2]
             if following is not None:
@@ -1086,6 +1129,9 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
         repeat = _repeat_reference(segments, index, memory)
         choice_donors={id(row):donor_id(row) for _,row in choices}
         transition_costs={}
+        check_bars = hasattr(memory,'tiling_cost') and 'when_beats' not in segment
+        wants_answer = check_bars and any(row.get('abac_style') and not is_fallback_mirror(row)
+                                           for _,row in choices)
         for score,path,used,songs in beam:
             prefix_profile=profile_counts(path,tracked) if composer.band else ()
             prefix_slides=sum(slide_heads(row) for row in path) if reference_slides else 0
@@ -1130,6 +1176,8 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 cost+=row_costs[row['id']]+join_cost
                 if memory is not None:
                     cost+=memory.cost(index,path,row)
+                    if check_bars:
+                        cost+=memory.tiling_cost(index,path,row,wants_answer=wants_answer)
                 if section_history:
                     cost += .85 * (np.abs(section_error + section_deltas[id(row)]).mean() - current_error)
                 if hand_flow is not None:
@@ -1173,7 +1221,10 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                         # Strongly demote, rather than silently repair, unsafe joins.
                         cost+=12*transition
                     if hand_flow is not None:
-                        cost+=2.6*hand_flow.join(carried_contacts,index,segment,row)
+                        effort = hand_flow.join(carried_contacts,index,segment,row)
+                        cost += 2.6*effort
+                        if count and guard is not None and getattr(hand_flow,'performance',False):
+                            cost += guard.rapid_join_penalty(index,effort)
                     elif adjacent_gap:
                         incoming,outgoing=endpoints(row)[0],endpoints(previous)[1]
                         if incoming and outgoing:
@@ -1228,6 +1279,20 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 if attempt>1:cost+=float(composer.random.uniform(0,.25))
                 u=used.copy();u[row['motif']]+=1;s=songs.copy();s[row['song']]+=1
                 next_beam.append((cost,path+[row],u,s))
+        if index and next_beam and getattr(hand_flow,'performance',False):
+            # Cover the entire beam, plus every path that can enter it
+            # under the maximum four-point surcharge. Prefix and family
+            # checks can still draw on the wider pool during recovery.
+            from heapq import nsmallest
+            threshold = nsmallest(16, (state[0] for state in next_beam))[-1] + 4.
+            pair_costs = {}
+            for pos,(score,path,used,songs) in enumerate(next_beam):
+                if score > threshold or not path[-2]:
+                    continue
+                key = path[-2]['id'], path[-1]['id']
+                if key not in pair_costs:
+                    pair_costs[key] = hand_flow.phrase_pair_cost(index,segments,path[-2],path[-1])
+                next_beam[pos] = (score+pair_costs[key],path,used,songs)
         harness=getattr(composer,'planning_harness',None)
         if harness is None:
             if not next_beam:
@@ -2249,7 +2314,7 @@ def main():
                            mode=a.mode,chart_type=a.chart_type,difficulty=a.difficulty,level=a.level,
                            publication_receipt=str(receipt_path),
                            planner=composer.provenance,
-                           generation_type='transformer_planned_training_phrase_retrieval' if composer.transformer else 'audio_conditioned_phrase_retrieval',copied_geometry=not any(r and (r.get("abac_transform") or r.get("touch_sweep") or r.get("bar_return")) for r in path),
+                           generation_type='transformer_planned_training_phrase_retrieval' if composer.transformer else 'audio_conditioned_phrase_retrieval',copied_geometry=not any(r and (r.get("abac_transform") or r.get("touch_sweep") or r.get("tap_route") or r.get("bar_return")) for r in path),
                            original_composition=False,quality=review,chart_score=chart_score,
                            chart_score_human=chart_score.get('human_score'),
                            chart_score_technical=chart_score.get('technical_score'),
@@ -2271,6 +2336,7 @@ def main():
                                           donor_blocks=row.get('donor_blocks') if row else None,
                                           abac_transform=row.get('abac_transform') if row else None,
                                           touch_sweep=row.get('touch_sweep') if row else None,
+                                          tap_route=row.get('tap_route') if row else None,
                                           bar_return=row.get('bar_return') if row else None,
                                           donor_geometry=row.get('geometry',dict(rotation=0,mirror=False)) if row else None,
                                           donor_source_id=row.get('source_id',row['id']) if row else None,

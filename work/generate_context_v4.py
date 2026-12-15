@@ -149,9 +149,15 @@ def references(ck,kind,difficulty,level,source=None,*,audio_path=None):
     rows=json.loads(audit.read_text(encoding='utf-8'))['charts']
     from reference_context_v4 import COMMUNITY_POLICIES, compatible, has_touch_notes
     policy=ck.get('reference_policy','verified-only-v1')
-    labels={(str(Path(r['chart']).resolve()).casefold(),r['difficulty']):r for r in rows
-            if r['status']=='verified' or (policy in COMMUNITY_POLICIES and r['status']=='weak')}
-    source_key=str(Path(source).resolve()).casefold() if source else None
+    # A single song contributes many windows and difficulty slots. Resolve
+    # each chart once per load, never persist aliases across dataset changes.
+    from reference_context_v4 import chart_key_resolver
+    chart_key = chart_key_resolver()
+
+    labels={chart_key(r['chart']):r for r in rows if r['difficulty']==difficulty
+            and (r['status']=='verified' or (policy in COMMUNITY_POLICIES and r['status']=='weak'))}
+    source_key=chart_key(str(source)) if source else None
+    target=dict(chart_type=kind,difficulty=difficulty,level=level)
     result=[]
     from generation_permits import sha256
     # Training splits identify the original audio bytes, including copies in
@@ -160,14 +166,17 @@ def references(ck,kind,difficulty,level,source=None,*,audio_path=None):
     with cache.open(encoding='utf-8') as stream:
         for line in stream:
             row=json.loads(line)
-            key=str(Path(row['chart']).resolve()).casefold()
-            if key==source_key:excluded_hashes.add(row['audio_sha256'])
-            label=labels.get((key,row['difficulty']))
-            if not label or row['split']!='train':continue
+            # A source copy can be indexed under a different difficulty or
+            # split. Collect all such audio hashes before filtering results.
+            if source_key is not None and chart_key(row['chart'])==source_key:
+                excluded_hashes.add(row['audio_sha256'])
+            if row['split']!='train' or row['difficulty']!=difficulty:continue
+            label=labels.get(chart_key(row['chart']))
+            if not label:continue
             candidate=dict(row,catalog=label,level=label['constant'],chart_type=label['chart_type'],
                            label_status=label['status'],has_touch=has_touch_notes(row['tokens'], policy))
             if policy not in COMMUNITY_POLICIES and candidate['chart_type']!=kind:continue
-            if compatible(candidate,dict(chart_type=kind,difficulty=difficulty,level=level)):
+            if compatible(candidate,target):
                 result.append(candidate)
     result=[r for r in result if r['audio_sha256'] not in excluded_hashes]
     # Cover the entire eligible training pool deterministically. Decoding still

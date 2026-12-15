@@ -216,7 +216,9 @@ IDENTITY = (0, False)
 PLACEMENTS = (LEFT_RIGHT, HALF_TURN, IDENTITY, (1,False), (7,False), (2,False), (6,False))
 OPTIONS = tuple((p, False) for p in PLACEMENTS) + ((LEFT_RIGHT, True),)
 QUOTAS = {'echo_mirror':4, 'rotation_180':3, 'return':2, 'rotation':4, 'mirror':2}
-PREFERENCE = {'echo_mirror':.65, 'rotation_180':.25, 'return':.03}
+# A mirror can offset about half a point of ordinary seam cost (2.6x),
+# but a forced reach still outweighs that preference on the full route.
+PREFERENCE = {'echo_mirror':1.65, 'rotation_180':.35, 'return':.03}
 
 
 def _style(placement, mirror_cadence=False):
@@ -234,10 +236,10 @@ def is_fallback_mirror(row):
     return bool(row and (row.get('geometry',{}).get('mirror') or row.get('abac_style') == 'mirror'))
 
 
-def _tap_echo(a, echo):
-    """Allow a new route only between corresponding untimed outer taps."""
+def _outer_echo(a, echo):
+    """Only replace matching outer gestures. Keep flags and exact hold durations."""
     def accents(event):
-        return sorted(token[1:] if re.fullmatch(r'[1-8][bx]*',token) else '!'
+        return sorted(token[1:] if re.fullmatch(r'[1-8][bx]*(?:h\[\d+:\d+\])?', token) else '!'
                       for token in event['objects'])
     for (_,opening),(_,answer) in zip(a,echo):
         flags = accents(opening)
@@ -266,11 +268,13 @@ def _alignment(row, segment, placement, *, mirror_cadence=False, fixed_beats=Non
         return None
     align_a = next(_orientations(echo,wanted_a,allow_mirror=placement == LEFT_RIGHT),None)
     # Retain the donor's move when a rigid orientation already works.
-    # Otherwise only A's own TAP route may replace the return, and only
-    # with the same clock, chord sizes and score modifiers at every onset.
-    if align_a is None and (mirror_cadence or placement not in (LEFT_RIGHT, HALF_TURN)
-                            or not _tap_echo(a,echo)):
-        return None
+    # A non-rigid echo can borrow only the opening's outer-key positions.
+    # Holds must end inside each A, including on a changing Fit clock.
+    if align_a is None:
+        if (mirror_cadence or placement not in (LEFT_RIGHT, HALF_TURN)
+                or not _outer_echo(a,echo) or _crosses(a,2,segment,clock_info)
+                or _crosses(echo,6,segment,clock_info)):
+            return None
     # A reflected or rotated copy of all of AB is still AB A' B'. Such a
     # donor may play normally, but must not earn the ABAC preference.
     if next(_orientations(c,response,allow_mirror=True),None) is not None:
@@ -313,10 +317,17 @@ def _variant(row, segment, placement, *, mirror_cadence=False, fixed_beats=None,
     events.extend(dict(e,objects=[transform_text(t,*align_c) for t in e['objects']])
                   for _,e in c)
     stats = metrics(events, row['beats'])
+    echo_source = 'donor_echo'
+    if align_a is None:
+        has_hold = any('h' in token for _,e in a for token in e['objects'])
+        echo_source = 'opening_holds' if has_hold else 'opening_taps'
     transforms = dict(placement=placement, echo=transform, cadence=align_c,
-                      echo_source='opening_taps' if align_a is None else 'donor_echo')
-    route_id = f'taps:{placement}' if align_a is None else str(align_a)
-    return dict(row,id=f"abac:{row['id']}:{route_id}:{align_c}",
+                      echo_source=echo_source)
+    # The transition critic caches across segments by row ID. Two Fit
+    # clocks can split the same donor into different A/B/A'/C groups.
+    partition = (len(a),len(b),len(echo))
+    route_id = f'opening:{placement}' if align_a is None else str(align_a)
+    return dict(row,id=f"abac:{row['id']}:{partition}:{route_id}:{align_c}",
                 source_id=row.get('source_id',row['id']), abac_transform=transforms,abac_style=style,
                 events=events, stats=stats, y=np.asarray(stats['vector'],dtype=np.float32),
                 where_geometry=geometry_key(events))
@@ -356,19 +367,28 @@ class PhraseDialogue:
         self.decisions = {}
         self._eligible = {}
         last = -2
+        phase = None
         for i,segment in enumerate(segments):
             evidence = _evidence(audio,segment,sections,onsets,rate)
             if not evidence:
                 continue
             start = segment['start_seconds']
-            draw = variation(seed,start,'abac',i)
-            enabled = i-last >= 2 and draw < evidence['probability']
+            # Systematic sampling keeps isolated eligible returns spread across
+            # the song. The first trial still uses the original seeded draw.
+            if phase is None:
+                phase = variation(seed,start,'abac',i)
+            cooldown = i-last < 2
+            draw = phase
+            enabled = not cooldown and draw < evidence['probability']
+            if not cooldown:
+                phase = (phase - evidence['probability']) % 1.
             if enabled:
                 last = i
             self.decisions[start] = dict(segment=i, start_seconds=start, **evidence,
+                                         draw=round(draw,6), cooldown=cooldown,
                                          sampled=enabled, candidates=0)
 
-    def reserve(self, rows, ordered, start):
+    def reserve(self, rows, ordered, start, *, composer=None):
         """Find related gestures before the diversity cut, inside the legal pool."""
         decision = self.decisions.get(start)
         if not decision or not decision['sampled']:
@@ -380,17 +400,36 @@ class PhraseDialogue:
         eligible = self._eligible if free_clock else {}
         fixed_beats = _fixed_beats(segment)
         clock_info = _segment_clock_info(segment)
-        reserved = []
-        for index in ordered[:384]:
+        reserved, playable = [], []
+        slot = decision['segment']
+        guard = getattr(composer, 'tempo_guard', None)
+        for index in ordered[:768]:
             if index not in eligible:
                 eligible[index] = any(
                     _alignment(rows[index],segment,p,fixed_beats=fixed_beats,clock_info=clock_info) is not None
                     for p in (LEFT_RIGHT,HALF_TURN,IDENTITY))
-            if eligible[index]:
-                reserved.append(index)
-                if len(reserved) == 8:
+            if not eligible[index]:
+                continue
+            reserved.append(index)
+            if composer is None:
+                if len(reserved) >= 12:
                     break
-        return reserved
+                continue
+            # Geometry alone can fill every reserved slot with echoes that are
+            # impossible on the destination clock. Prefer proven orientations,
+            # keeping some other shapes for the later full D8 expansion.
+            row = rows[index]
+            for priority, placement in enumerate((LEFT_RIGHT,HALF_TURN,IDENTITY)):
+                variant = _variant(row,segment,placement,fixed_beats=fixed_beats,clock_info=clock_info)
+                if variant is None or (guard and not guard.fits(slot,variant,segment['bpm'])):
+                    continue
+                if _allowed(composer,slot,segment,row,variant):
+                    playable.append((priority,index))
+                    break
+            if len(playable)>=12:
+                break
+        preferred = [i for _,i in sorted(playable,key=lambda pair:pair[0])[:8]]
+        return list(dict.fromkeys(preferred+reserved))[:12]
 
     def expand(self, composer, choices, start, banned, target, weights):
         decision = self.decisions.get(start)
@@ -401,7 +440,9 @@ class PhraseDialogue:
         # Musical preference only affects eligible, playable echoes. The
         # original pool, learned risk and full-chart checks stay in force.
         originals, variants = list(choices), []
-        bonus = .70 + .65*decision['similarity']
+        # Rank a musically supported reprise alongside the donor's normal
+        # form. Hard clock, strain and hand checks still precede this credit.
+        bonus = .70 + .65*decision['similarity'] + decision['probability']
         def distance(y):
             return float(np.mean(np.square((y-target)/composer.ys)*weights))
         seen = set(banned)
@@ -412,6 +453,8 @@ class PhraseDialogue:
         source = segment.get('source_events')
         mapped = ([(float(Fraction(cell['start'])) - segment['start_seconds'])*segment['bpm']/60
                    for cell in source] if source is not None else None)
+        guard = getattr(composer, 'tempo_guard', None)
+        rejected_tempo = rejected_motion = 0
         for pos,(score,row) in enumerate(choices):
             if is_fallback_mirror(row) or row.get('donor_blocks') or row.get('beats') != 8:
                 continue
@@ -423,7 +466,11 @@ class PhraseDialogue:
                                      fixed_beats=fixed_beats, clock_info=clock_info)
                 if not candidate or candidate['id'] in seen:
                     continue
+                if guard is not None and not guard.fits(index,candidate,segment['bpm']):
+                    rejected_tempo += 1
+                    continue
                 if not _allowed(composer,index,segment,row,candidate,mapped=mapped):
+                    rejected_motion += 1
                     continue
                 seen.add(candidate['id'])
                 benefit = bonus + PREFERENCE.get(style,0.)
@@ -445,6 +492,8 @@ class PhraseDialogue:
                              for (score,_,candidate),risk in zip(variants,risks))
         styles = [row['abac_style'] for _,row in originals
                   if row.get('abac_style') and not is_fallback_mirror(row)]
+        decision['rejected_tempo'] = rejected_tempo
+        decision['rejected_motion_or_limit'] = rejected_motion
         decision['candidates'] = len(styles)
         decision['echo_mirrors'] = styles.count('echo_mirror')
         decision['half_turns'] = styles.count('rotation_180')
@@ -457,8 +506,13 @@ class PhraseDialogue:
         phrases = []
         for decision in self.decisions.values():
             row = path[decision['segment']] or {}
-            phrases.append(dict(decision,selected=bool(row.get('abac_style')),style=row.get('abac_style')))
-        return dict(policy='two-bar-abac-v4', beats_per_bar=4, bars=2,
+            selected = bool(row.get('abac_style'))
+            reason = ('selected' if selected else 'cooldown' if decision.get('cooldown')
+                      else 'not_sampled' if not decision['sampled']
+                      else 'no_eligible_variant' if not decision['candidates']
+                      else 'not_in_final_path')
+            phrases.append(dict(decision, selected=selected, style=row.get('abac_style'), reason=reason))
+        return dict(policy='two-bar-abac-v5', beats_per_bar=4, bars=2,
                     echo_mirror_segments=[p['segment'] for p in phrases if p['style']=='echo_mirror'],
                     half_turn_segments=[p['segment'] for p in phrases if p['style']=='rotation_180'],
                     mirror_fallback_segments=[i for i,row in enumerate(path) if is_fallback_mirror(row)],

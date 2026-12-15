@@ -70,6 +70,22 @@ class PhraseMemoryTests(unittest.TestCase):
         self.assertEqual(mem.report([self.a, mirrored])['phrases'][0]['kind'], 'transformed')
         self.assertLess(mem.cost(1, [self.a], self.response), mem.cost(1, [self.a], mirrored))
 
+    def test_tiling_uses_fit_timing_and_ignores_whole_bar_rotation(self):
+        mem = memory(fit=True)
+        hook = phrase(list('12342345'))
+        repeat = phrase(list('34564321'))
+        answer = phrase(list('34674217'))
+        self.assertLess(mem.tiling_cost(0, [], hook), 0.)
+        self.assertEqual(mem.tiling_cost(0, [], phrase(list('12341234'))), 0.)
+        self.assertGreater(mem.tiling_cost(0, [], hook, wants_answer=True), 0.)
+        self.assertGreater(mem.tiling_cost(1, [hook], repeat), 0.)
+        self.assertEqual(mem.tiling_cost(1, [hook], answer), 0.)
+        self.assertLess(mem.tiling_cost(1, [None], repeat), 0.)
+        self.assertGreater(memory().tiling_cost(1, [hook], repeat), 0.)
+        other = memory(fit=True)
+        other.clocks[1] = (0, .5, 2, 3, 4, 5, 6, 7)
+        self.assertEqual(other.tiling_cost(1, [hook], repeat), 0.)
+
     def test_complete_opening_only_on_identical_fit_clock(self):
         from types import SimpleNamespace
         from tempo_playability import TempoGuard

@@ -121,6 +121,72 @@ def alternating_sweeps(events,times,limit):
         start=stop
 
 
+@lru_cache(maxsize=2048)
+def _tap_orders(pads):
+    """Route two alternating hands along the original multiset of outer pads."""
+    def distance(a,b):
+        gap = abs(int(a)-int(b))
+        return min(gap,8-gap)
+
+    # A strict split into two sorted arcs fails on bursts containing repeated
+    # pads. Keep a bounded set of alternatives with different remaining keys.
+    beam = [(0., (), tuple(sorted(pads)))]
+    for i in range(len(pads)):
+        options = {}
+        for cost, order, remaining in beam:
+            for pos, pad in enumerate(remaining):
+                if pos and pad == remaining[pos-1]:
+                    continue
+                if order and pad == order[-1]:
+                    continue
+                if i >= 4 and order[-4] == order[-2] == pad:
+                    continue
+                step = distance(order[-2],pad) if i >= 2 else 1
+                if step > 2:
+                    continue
+                # Prefer a continuous one-pad motion in each hand. Keep the
+                # entry and exit close to the original phrase where possible.
+                delta = (.85, 0., 4.)[step]
+                if i == 0 or i == len(pads)-1:
+                    delta += .25 * distance(pad,pads[i])
+                if i >= 4 and order[-4] == pad:
+                    delta += .35
+                if order and distance(order[-1],pad)==1:
+                    delta += .12
+                route = order+(pad,)
+                rest = remaining[:pos]+remaining[pos+1:]
+                key = route[-4:], rest
+                proposal = cost+delta,route,rest
+                if key not in options or proposal < options[key]:
+                    options[key] = proposal
+        beam = sorted(options.values())[:32]
+        if not beam:
+            break
+    return tuple(order for _,order,_ in beam if order != pads)[:6]
+
+
+def alternating_taps(events,times,limit):
+    """Only plain outer taps in one uninterrupted rapid burst may exchange lanes."""
+    i = 0
+    def plain(group):
+        return len(group)==1 and re.fullmatch('[1-8]',group[0])
+    while i<len(events):
+        if not plain(events[i]['objects']):
+            i += 1
+            continue
+        stop = i+1
+        while (stop<len(events) and 0 < times[stop]-times[stop-1] <= limit
+               and plain(events[stop]['objects'])):
+            stop += 1
+        if 4 <= stop-i <= 16:
+            pads = tuple(e['objects'][0] for e in events[i:stop])
+            for order in _tap_orders(pads):
+                revised = list(events)
+                revised[i:stop] = [dict(e,objects=[p]) for e,p in zip(events[i:stop],order)]
+                yield revised, i, order
+        i = stop
+
+
 class TempoGuard:
     """Filter before the shortlist, and check actual joins after placement."""
     def __init__(self, segments, level):
@@ -198,6 +264,63 @@ class TempoGuard:
                     added.append((score,variant))
         return choices+added
 
+    def tap_choices(self,index,choices,composer,banned):
+        """Offer a few easier Fit routes, before the independent candidate audit."""
+        if index not in self.fixed or len(self.fixed[index][1]) < 3:
+            return choices
+        import numpy as np
+        from difficulty_v041 import within
+        from mct_v4_core import metrics
+        from phrase_dialogue import _risk_delta, is_fallback_mirror
+        from when_what_where import geometry_key
+        segment = self.segments[index]
+        times = self.fixed[index][0]
+        flow = composer.hand_flow
+        mapped = [(t-segment['start_seconds'])*segment['bpm']/60. for t in times]
+        proposals = []
+        seen = set()
+        for score,row in choices:
+            if (is_fallback_mirror(row) or row.get('abac_style') or row.get('donor_blocks')
+                    or row.get('touch_sweep') or row.get('tap_route')):
+                continue
+            base = flow.selection_cost(index,segment,row)
+            if base < 2.5:
+                continue
+            better = []
+            for events,start,order in alternating_taps(row['events'],times,self.limit):
+                identifier = f"taps:{row['id']}:{start}:{''.join(order)}"
+                if identifier in banned:
+                    continue
+                variant = dict(row,id=identifier,events=events,source_id=row.get('source_id',row['id']),
+                               tap_route=dict(start=start,order=order))
+                if not self.fits(index,variant,segment['bpm']):
+                    continue
+                effort = flow.selection_cost(index,segment,variant)
+                # Reordering one run can move a forced reach into a neighbouring
+                # run. A new placement must clear the whole phrase's major
+                # recovery penalties before competing with official layouts.
+                if effort >= 2.5 or effort + 1. >= base:
+                    continue
+                if not within(variant,segment['bpm'],composer.strain_limits,mapped):
+                    continue
+                better.append((effort,variant))
+            for effort,variant in sorted(better,key=lambda item:item[0])[:2]:
+                geometry = geometry_key(variant['events'])
+                if geometry in seen:
+                    continue
+                seen.add(geometry)
+                proposals.append((score+effort,score,row,variant,geometry))
+        if not proposals:
+            return choices
+        selected = sorted(proposals,key=lambda item:item[0])[:12]
+        risks = _risk_delta(composer,[(row,v) for _,_,row,v,_ in selected])
+        result = list(choices)
+        for (_,score,row,v,geometry),risk in zip(selected,risks):
+            stats = metrics(v['events'],row['beats'])
+            v.update(stats=stats,y=np.asarray(stats['vector'],dtype=np.float32),where_geometry=geometry)
+            result.append((score+max(0.,float(risk)),v))
+        return result
+
     def boundary(self, index, segment, row):
         key = index, row['id']
         if key not in self.edges:
@@ -216,6 +339,14 @@ class TempoGuard:
                 if len(tail) >= 3:
                     break
         return tail[-3:]
+
+    def rapid_join_penalty(self, index, effort):
+        # A fast burst split by a barline has no extra recovery time. Price
+        # severe hand-offs before pruning, retaining a legal fallback if no
+        # easier placement survives. Leave the public hand score unchanged.
+        if index not in self.enter_single:
+            return 0.
+        return 8. * max(0., effort - 1.) ** 2
 
     def join_cost(self, tail, head):
         gap = head[0][0] - tail[-1][0]

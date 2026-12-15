@@ -416,6 +416,15 @@ class HandFlow:
     def selection_cost(self, index, segment, row):
         return self.phrase(index,segment,row)[1] + self.peak_costs.get((index,row['id']),0.)
 
+    def fit_peak_penalty(self, index, segment, row):
+        '''Keep a single improved seam from buying a much harder Fit burst.'''
+        if not self.performance:
+            return 0.
+        self.phrase(index,segment,row)
+        # A single wide reach costs 2.5. Further reaches or using a hand
+        # before its release should outweigh ordinary differences in style.
+        return 2. * max(0., self.peak_costs[index,row['id']] - 2.5)
+
     def pressure(self, index, segment, row):
         key = (index, row['id'])
         if key not in self.pressures:
@@ -429,6 +438,40 @@ class HandFlow:
         end = segment.get('end_seconds', begin) if self.performance else begin
         tail=tuple(c for c in timeline if c.release>=begin-_SEAM_SECONDS and c.begin<=end+_SEAM_SECONDS)
         return self._score_join(tail,index,segment,row,extend=not self.legacy)
+
+    def phrase_pair_cost(self, index, segments, previous, current):
+        """Detect an extra forced reach hidden by the short seam window.
+
+        At the downbeat the route search can otherwise choose a different
+        leading hand for each half. Keep the short seam as a separate feature
+        for older holds, and do not penalize intrinsic phrase costs twice.
+        """
+        if not self.performance or not previous or not current or index < 1:
+            return 0.
+        left = self.phrase(index-1,segments[index-1],previous)[0]
+        right = self.phrase(index,segments[index],current)[0]
+        if not left or not right or self.last_release[index-1,previous['id']] + _SEAM_SECONDS <= right[0].begin:
+            return 0.
+        together = tuple(sorted(left+right, key=lambda c:c.begin))
+        peak = _phrase_effort(_relative_timeline(together))[1]
+        intrinsic = self.peak_costs[index-1,previous['id']] + self.peak_costs[index,current['id']]
+        return min(4., 1.5 * max(0., peak-intrinsic))
+
+    def carry_cost(self, index, segment, row, following, openings):
+        """Price loss of usable continuations before pruning a sustained phrase.
+
+        The final join is scored separately on the actual prefix. Avoid a
+        blanket penalty for holds and slides with several easy continuations.
+        """
+        if not self.performance or not openings:
+            return 0.
+        self.phrase(index, segment, row)
+        if self.last_release[index, row['id']] <= following['start_seconds'] + 1e-6:
+            return 0.
+        costs = sorted(self.seam(index,segment,row,index+1,following,nxt) for nxt in openings)
+        # Ignore ordinary movement and the hardest third of alternatives.
+        usable = costs[:len(costs) - len(costs)//3]
+        return sum(max(0., cost - .55) for cost in usable) / len(usable)
 
     def frontier(self, segments, path, index):
         """Collect all prior contacts that can reach the current phrase."""

@@ -29,7 +29,7 @@ class ContextDataset(SyntaxDataset):
         from chart_geometry_v4 import GEOMETRY_POLICY,V1_GEOMETRY,LEGACY_GEOMETRY
         if geometry_policy not in (GEOMETRY_POLICY,V1_GEOMETRY,LEGACY_GEOMETRY):raise ValueError('Unknown D8 policy')
         self.geometry_policy=geometry_policy;self.epoch=0
-        from reference_context_v4 import LEGACY_POLICY, COMMUNITY_POLICIES, has_touch_notes
+        from reference_context_v4 import LEGACY_POLICY, COMMUNITY_POLICIES, has_touch_notes, chart_key_resolver
         if reference_policy not in (LEGACY_POLICY, *COMMUNITY_POLICIES):
             raise ValueError('未知参考片段策略')
         self.reference_policy=reference_policy
@@ -44,13 +44,14 @@ class ContextDataset(SyntaxDataset):
         audit=json.loads(Path(audit_file).read_text(encoding='utf-8'))
         normalized_sections = {}
         annotated = audit.get('section_annotations', {})
-        labeled={(str(Path(r['chart']).resolve()).casefold(),r['difficulty']):r
+        resolve_chart = chart_key_resolver()
+        labeled={(resolve_chart(r['chart']),r['difficulty']):r
                  for r in audit['charts'] if r['status'] in ('verified','weak')}
         self.records=[]; self.references=defaultdict(list); self._reference_cache={}; groups=defaultdict(list)
         with (self.cache/'index.jsonl').open(encoding='utf-8') as stream:
             for line in stream:
                 r=json.loads(line)
-                chart_key = str(Path(r['chart']).resolve()).casefold()
+                chart_key = resolve_chart(r['chart'])
                 match=labeled.get((chart_key,r['difficulty']))
                 if match is None:
                     continue

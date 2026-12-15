@@ -64,6 +64,47 @@ class TwoBarTests(unittest.TestCase):
         active = [i for i,d in enumerate(plan.decisions.values()) if d['sampled']]
         self.assertTrue(all(j-i>1 for i,j in zip(active,active[1:])))
 
+    def test_systematic_draws_do_not_miss_all_separated_strong_recalls(self):
+        audio,pulse = music(number=3)
+        segments = [dict(self.segment, start_seconds=4*i, end_seconds=4*i+4,
+                         begin_beat=8*i, silence=i==1) for i in range(3)]
+        outcomes = set()
+        for seed in range(32):
+            plan = PhraseDialogue(audio,segments,[section(0,12)],pulse,100,seed)
+            trials = list(plan.decisions.values())
+            self.assertEqual([d['segment'] for d in trials], [0,2])
+            self.assertGreater(sum(d['probability'] for d in trials), 1.)
+            self.assertTrue(any(d['sampled'] for d in trials))
+            outcomes.add(tuple(d['sampled'] for d in trials))
+        self.assertGreater(len(outcomes), 1)
+
+    def test_matched_hold_echo_preserves_modifiers_and_cannot_cross_boundary(self):
+        source = row(['1h[4:1]','2','3','4','2h[4:1]','5','3','6'])
+        original = copy.deepcopy(source['events'])
+        mirror = _variant(source,self.segment,LEFT_RIGHT)
+        self.assertEqual(mirror['abac_transform']['echo_source'], 'opening_holds')
+        self.assertEqual([e['objects'] for e in mirror['events'][4:6]], [['8h[4:1]'],['7']])
+        self.assertEqual(source['events'],original)
+        for token in ('2h[4:2]','2bh[4:1]','2xh[4:1]','2','C'):
+            source['events'][4]['objects'] = [token]
+            self.assertIsNone(_variant(source,self.segment,LEFT_RIGHT))
+        for i in (0,4):
+            source['events'][i]['objects'] = ['1h[4:3]']
+        self.assertIsNone(_variant(source,self.segment,LEFT_RIGHT))
+
+    def test_guard_rejection_does_not_consume_an_echo_slot(self):
+        plan = self.enabled()
+        self.composer.tempo_guard = SimpleNamespace(
+            fits=lambda i,r,bpm: r.get('abac_style')!='echo_mirror')
+        source = row()
+        options = plan.expand(self.composer,[(0.,source)],0,set(),source['y'],np.ones(16))
+        self.assertFalse(any(r.get('abac_style')=='echo_mirror' for _,r in options))
+        report = plan.report([options[0][1]])['phrases'][0]
+        self.assertGreater(report['rejected_tempo'],0)
+        self.assertEqual(report['echo_mirrors'],0)
+        self.assertEqual(report['style'],'rotation_180')
+        self.assertEqual(report['reason'],'selected')
+
     def test_requires_two_full_bars_within_one_phrase_and_distinct_ending(self):
         self.assertTrue(self.plan().decisions)
         for change in (dict(end_seconds=3.9),dict(note_end_seconds=3.9),
@@ -75,6 +116,18 @@ class TwoBarTests(unittest.TestCase):
         for pitches in ((0,0,0,0),(0,4,0,4),(0,4,5,7)):
             self.audio,self.pulse = music(pitches)
             self.assertFalse(self.plan().decisions)
+
+    def test_same_donor_on_different_fit_partitions_has_distinct_transition_keys(self):
+        source = row('1382647341')
+        for i,event in enumerate(source['events']):
+            event['beat'] = str(Fraction(i,2))
+        def echo(clock):
+            return _variant(source,self.segment,LEFT_RIGHT,fixed_beats=tuple(map(Fraction,clock)))
+        a = echo([0,1,2,2.5,3,4,5,6,6.5,7])
+        b = echo([0,.5,1,2,3,4,4.5,5,6,7])
+        self.assertNotEqual(a['events'],b['events'])
+        self.assertNotEqual(a['id'],b['id'])
+        self.assertEqual(a['source_id'],b['source_id'])
 
     def test_fit_retains_source_times_and_ignores_its_lanes(self):
         text='&first=0\n&inote_5=(120){4}8,3,1,4,5,7,2,6,E\n'

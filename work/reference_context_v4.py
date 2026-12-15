@@ -1,4 +1,6 @@
 """Shared training/inference retrieval with explicit weak-label provenance."""
+from functools import lru_cache
+from pathlib import Path
 import hashlib
 import math
 from chart_schema_v3 import ALPHABET
@@ -11,6 +13,14 @@ TOUCH_IDS = frozenset(ALPHABET.index(c) + 3 for c in 'ABCDE')
 E_ZONE = ALPHABET.index('E') + 3
 FIRST_KEY = ALPHABET.index('1') + 3
 LAST_KEY = ALPHABET.index('8') + 3
+
+
+def chart_key_resolver():
+    """Return a bounded canonical-path cache for a single index scan."""
+    @lru_cache(maxsize=8192)
+    def resolve(name):
+        return str(Path(name).resolve()).casefold()
+    return resolve
 
 
 def has_touch_notes(tokens, policy=REFERENCE_POLICY):

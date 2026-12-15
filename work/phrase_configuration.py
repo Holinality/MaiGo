@@ -7,13 +7,13 @@ from when_what_where import geometry_key
 
 
 @lru_cache(maxsize=8192)
-def _motifs(events):
+def _motifs(events, min_attacks=4):
     timed_events = [(Fraction(beat), objects) for beat, objects in events]
     signatures = []
     for start in (0, 4):
         bar = [(beat - start, objects) for beat, objects in timed_events
                if start <= beat < start + 4]
-        if len(bar) < 4:
+        if len(bar) < min_attacks:
             # A sparse fragment and deliberate silence carry little style evidence.
             signatures.append(None)
             continue
@@ -23,11 +23,16 @@ def _motifs(events):
     return tuple(signatures)
 
 
-def phrase_motifs(row):
+def phrase_motifs(row, *, clock=None, min_attacks=4):
     if row is None:
         return None, None
-    return _motifs(tuple((event['beat'], tuple(event['objects']))
-                         for event in row['events']))
+    events = row['events']
+    if clock is None:
+        clock = tuple(event['beat'] for event in events)
+    if len(clock) != len(events):
+        return None, None
+    return _motifs(tuple((beat, tuple(event['objects']))
+                         for beat,event in zip(clock,events)), min_attacks)
 
 
 def configuration_reuse_cost(motifs, recent, reference):

@@ -164,6 +164,7 @@ class PhraseMemory:
         self.links = _links(profiles, self.clocks)
         self._motifs = {}
         self._comparisons = {}
+        self._bar_keys = {}
 
     def _shape(self, index, row):
         if 'id' in row:
@@ -192,6 +193,48 @@ class PhraseMemory:
             score, kind, delta = _compare(left, right)
             self._comparisons[key] = score, kind, delta * min(1., affinity + .18)
         return self._comparisons[key]
+
+    def _bars(self, index, row):
+        '''Compare gestures on their destination clock, ignoring global D8.'''
+        if not row:
+            return None, None
+        key = index, row.get('id', id(row))
+        if key not in self._bar_keys:
+            from phrase_configuration import phrase_motifs
+            clock = self.clocks[index]
+            if clock is None:
+                clock = tuple(Fraction(e['beat']) for e in row['events'])
+            if not clock or clock[0] < 0 or clock[-1] >= 8:
+                return None, None
+            keys = phrase_motifs(row, clock=clock, min_attacks=3 if self.clocks[index] is not None else 4)
+            self._bar_keys[key] = row, keys
+        return self._bar_keys[key][1]
+
+    def tiling_cost(self, index, path, row, *, wants_answer=False):
+        '''Separate a two-bar hook from a third or fourth identical bar.'''
+        first, second = self._bars(index,row)
+        if first is None:
+            return 0.
+        count = 1
+        if index and path and path[-1]:
+            a, b = self._bars(index-1,path[-1])
+            if b == first:
+                count += 1 + int(a == first)
+        count += int(second == first)
+        # When the music calls for a cadence, repeating a complete bar
+        # (even under D8) should not eclipse a viable distinct answer.
+        if count > 2:
+            return 3. * (count-2)
+        if first == second:
+            if wants_answer:
+                return 2.
+            # A repeated rhythmic figure can support a two-bar arc. Prefer
+            # a changed placement over pressing the same lanes a second time.
+            n = len(row['events'])//2
+            if any(sorted(x['objects']) != sorted(y['objects'])
+                   for x,y in zip(row['events'][:n],row['events'][n:])):
+                return -2.
+        return 0.
 
     def cost(self, index, path, row):
         if index not in self.links:
@@ -241,7 +284,7 @@ class PhraseMemory:
                 continue
             inserted=0
             for cost,row in ordered[:24]:
-                if (row.get('abac_style') or row.get('touch_sweep') or row.get('donor_blocks')
+                if (row.get('abac_style') or row.get('touch_sweep') or row.get('tap_route') or row.get('donor_blocks')
                         or is_fallback_mirror(row) or _crosses(list(zip(opening,row['events'][:n])),4,current,current_clock)):
                     continue
                 tail=row['events'][n:]
@@ -269,7 +312,15 @@ class PhraseMemory:
                 def mismatch(vec):
                     return float(np.mean(np.abs((vec[:11]-target[:11])/np.maximum(.05,composer.ys[:11]))))
                 delta=mismatch(y)-mismatch(row['y'])
-                results.append((cost+2.*delta-1.5*similarity,candidate))
+                # A repeated melody on the same attack grid can support a
+                # recognisable first bar. Reward it only when the second
+                # bar has a genuinely different shape or timing.
+                contrast = (here[n:] != there[n:] or
+                            geometry_key(tail) != geometry_key(source['events'][n:]))
+                overlap = self.links[index][2] or 0.
+                recall = (min(1., max(0., (similarity-.54)/.14)) * overlap
+                          if contrast and flow.selection_cost(index,current,candidate) < 2.5 else 0.)
+                results.append((cost+2.*delta-1.5*similarity-3.*recall,candidate))
                 inserted+=1
                 if inserted>=6:
                     break

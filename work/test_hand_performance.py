@@ -21,6 +21,33 @@ def performance(candidate, clock=None):
 
 
 class PerformanceTests(unittest.TestCase):
+    def test_carry_preview_finds_forced_jump_without_penalizing_easy_exits(self):
+        flow = HandFlow(performance=True)
+        first, second = segment(bpm=188), segment(start=8*60/188,bpm=188)
+        first['end_seconds'] = second['start_seconds']
+        held = row('held', (3,'5'), (4,'6h[4:7]'), (7,'C'))
+        short = row('short', (3,'5'), (4,'6h[4:3]'), (7,'C'))
+        jump = row('jump', *[(i/2,key) for i,key in enumerate('81231876')])
+        rest = row('late', (5,'8'), (6,'1'))
+        self.assertGreater(flow.carry_cost(0,first,held,second,[jump]),1.)
+        self.assertGreater(flow.phrase_pair_cost(1,[first,second],held,jump),2.)
+        self.assertEqual(flow.phrase_pair_cost(1,[first,second],short,jump),0.)
+        self.assertEqual(flow.carry_cost(0,first,short,second,[jump]),0.)
+        self.assertEqual(flow.carry_cost(0,first,held,second,[rest]),0.)
+        self.assertEqual(flow.carry_cost(0,first,held,second,[]),0.)
+        self.assertEqual(HandFlow().carry_cost(0,first,held,second,[jump]),0.)
+
+    def test_fit_prefers_clear_exits_to_stacked_reaches_and_occupied_hands(self):
+        clock = segment(bpm=188)
+        flow = HandFlow(performance=True)
+        easy = row('easy',(0,'1/5'),(.5,'2/6'),(1,'3/7'))
+        wide = row('wide',(0,'1/5'),(.5,'3/7'),(1,'1/5'))
+        busy = row('busy',(0,'1h[4:2]/5h[4:2]'),(.5,'8'),(1,'6'))
+        self.assertEqual(flow.fit_peak_penalty(0,clock,easy),0.)
+        self.assertGreater(flow.fit_peak_penalty(0,clock,wide),0.)
+        self.assertGreater(flow.fit_peak_penalty(0,clock,busy),flow.fit_peak_penalty(0,clock,wide))
+        self.assertEqual(HandFlow().fit_peak_penalty(0,clock,busy),0.)
+
     def test_wifi_occupies_two_hands_and_preserves_one_attack(self):
         wifi = row('wifi', (0, '1w5[4:3]'), (2, '7'))
         slide = row('line', (0, '1-5[4:3]'), (2, '7'))

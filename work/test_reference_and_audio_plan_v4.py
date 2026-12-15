@@ -77,6 +77,19 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual([r['chart'] for r in selected],[str(songs[2])])
             self.assertEqual(selected[0]['label_status'],'weak')
             self.assertEqual(references(ck,'dx',5,12.,audio_path=track),selected)
+            # Source appears only under a different slot and split, after the
+            # train duplicate. The duplicate must still be excluded by audio.
+            rows[0].update(difficulty=4,split='test')
+            (root/'index.jsonl').write_text('\n'.join(json.dumps(r) for r in reversed(rows)),encoding='utf-8')
+            self.assertEqual(references(ck,'dx',5,12.,songs[0]),selected)
+
+    def test_resolver_is_local_to_one_scan(self):
+        from reference_context_v4 import chart_key_resolver
+        resolve = chart_key_resolver()
+        self.assertEqual(resolve('note'), resolve('note'))
+        self.assertEqual(resolve.cache_info().misses, 1)
+        self.assertEqual(resolve.cache_info().hits, 1)
+        self.assertEqual(chart_key_resolver().cache_info().currsize, 0)
 
 
 class AudioPlanTests(unittest.TestCase):
