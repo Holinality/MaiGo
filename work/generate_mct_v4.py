@@ -4,7 +4,7 @@ import argparse
 from collections import Counter
 from fractions import Fraction as F
 from functools import partial
-from itertools import chain, groupby
+from itertools import chain
 import hashlib
 import json
 import math
@@ -24,6 +24,7 @@ from app_version import RELEASE_NAME
 from core_version import CORE_VERSION
 from chart_schema_v2 import field, read_text
 from chart_schema_v3 import parse_chart
+from fit_input import fit_segments, describe_fit_input, verify_fit_clock
 from dataset_v2 import extract_audio, SR, HOP
 from mct_v4_core import (FIELDS, SCHEMA, VERSION, adapt_object, atomic_json, audio_context, metrics, risk_features,
                          occupied_end, phrase_events, render_chart, section_hypotheses,
@@ -202,7 +203,9 @@ class Composer:
         if self.transformer:
             target = self.transformer.blend(target, start, end, bpm)
         expression = getattr(self, 'section_expression', None)
-        return expression.apply(target, start, end) if expression else target
+        target = expression.apply(target,start,end) if expression else target
+        music = getattr(self,'music_plan',None)
+        return music.target(target,start) if music is not None else target
 
     def shortlist(self,audio,start,end,bpm,*,count=None,banned=(),limit=24,audio_end=False,source_beats=None,
                   note_end_seconds=None,locked_beats=None,source_clock=None,tail_limit_beats=None):
@@ -216,6 +219,7 @@ class Composer:
         hand_ranking = getattr(self.transformer, 'hand_ranking', None)
         guard = getattr(self, 'tempo_guard', None)
         segment_index = guard.by_start[start] if guard is not None else None
+        music = getattr(self,'music_plan',None)
         def finish_choices(choices):
             dialogue = getattr(self, 'phrase_dialogue', None)
             if dialogue is not None:
@@ -226,6 +230,8 @@ class Composer:
                     choices = guard.sweep_choices(segment_index,choices,self.hand_flow,banned)
                     if getattr(self.hand_flow,'performance',False):
                         choices = guard.tap_choices(segment_index,choices,self,banned)
+            if music is not None:
+                choices = music.alternatives(segment_index,choices,self,banned)
             regular = [item for item in choices if not is_fallback_mirror(item[1])]
             reserve = [item for item in choices if is_fallback_mirror(item[1])]
             if hand_ranking is not None:
@@ -289,7 +295,8 @@ class Composer:
         # Fixed grids constrain each phrase's attack count. Family floors are
         # evaluated across the song, so a sparse phrase need not offer every family.
         near=tempo_compatible_candidates(self.rows,allowed,bpm,
-            required_families(self) if count is None and not audio_end and note_end_seconds is None else (),
+            required_families(self) if count is None and not audio_end and note_end_seconds is None
+            and not (guard is not None and 'note_start_seconds' in guard.segments[segment_index]) else (),
             minimum=min(8,len(allowed)))
         if not near:
             choices=high_choices(self,target,start,bpm,fixed_beats,
@@ -322,6 +329,8 @@ class Composer:
             chosen=[ordered[rank] for rank,_ in select_diverse_candidates(preliminary,required,pool_limit)]
         dialogue = getattr(self,'phrase_dialogue',None)
         reserved = dialogue.reserve(self.rows,ordered,start,composer=self) if dialogue else []
+        if music is not None:
+            reserved = list(dict.fromkeys([*reserved,*music.reserve(segment_index,self.rows,ordered)]))
         if reserved:
             chosen = list(dict.fromkeys([*chosen,*reserved]))
         def select(ranked, required, limit):
@@ -362,6 +371,8 @@ class Composer:
             score=float(distance[i])+phrase_rhythm_cost(rhythm,row)
             if accent is not None:
                 score+=accent.configuration_cost(row['events'])
+            if music is not None:
+                score+=.35*music.cost(segment_index,row)
             if workload is not None:
                 from difficulty_v041 import strain
                 key=(row['id'],bpm)
@@ -428,8 +439,10 @@ class TransformerProfile:
         if hasattr(self.model,'set_mert_features'):
             if audio_path is None:
                 raise ValueError('0.6 MERT 模型需要原始音频路径')
-            from mert_audio import extract_checkpoint_features
+            from mert_audio import extract_checkpoint_features, FEATURE_RATE
+            from music_labels import mert_changes
             local,global_features=extract_checkpoint_features(audio_path,str(self.device),self.provenance,mert_model)
+            self.mert_changes=mert_changes(local,FEATURE_RATE)
             self.model.set_mert_features(local,global_features)
         elif mert_model is not None:
             raise ValueError('--mert-model 需要 0.6 MERT 检查点')
@@ -1024,6 +1037,7 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
     hand_flow=getattr(composer,'hand_flow',None)
     guard=getattr(composer,'tempo_guard',None)
     memory=getattr(composer,'phrase_memory',None)
+    music=getattr(composer,'music_plan',None)
     families=required_families(composer)
     if composer.band:
         total_beats=sum(max(0,(s['end_seconds']-s['start_seconds'])*s['bpm']/60) for s in segments)
@@ -1105,6 +1119,8 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                            if hand_flow is not None else None)
                 cost+=fit_future_cost(row,target,next_choices,next_target,composer.ys,
                                       hand_join)
+            if music is not None:
+                cost+=.65*music.cost(index,row)
             row_costs[row['id']]=cost
         if 'when_beats' in segment:
             locked_choices[index]=[item for item in choices if not is_fallback_mirror(item[1])] or choices
@@ -1604,18 +1620,6 @@ def fit_profile_bias(harness,path,targets,band):
                  for issue in issues if issue['field'] in families)
 
 
-def fit_segments(source,difficulty,audio,*,cells=None):
-    if cells is None:
-        cells=parse_chart(source,difficulty)
-    segments=[]
-    for begin,items in groupby(cells,key=lambda c:8*(F(c['beat'])//8)):
-        group=list(items)
-        segments.append(dict(start_seconds=float(F(group[0]['start'])),end_seconds=float(F(group[-1]['end'])),
-                             bpm=group[0]['bpm'],begin_beat=begin,cells=group,
-                             source_events=[c for c in group if c['objects']]))
-    return segments
-
-
 def constrained_plan(composer,audio,segments,banned,attempt,locked=None,reference_slides=None):
     """Preserve a passing original plan; constrain only a rejected candidate.
 
@@ -2083,19 +2087,12 @@ def main():
         from generate_syntax_v3 import apply_fit_metadata
         source=apply_fit_metadata(read_text(a.source),a.difficulty,a.level,a.offset)
         cells=parse_chart(source,a.difficulty)
+        fit_origin=describe_fit_input(a.source,a.audio,a.difficulty,cells)
+        print(json.dumps(dict(stage='fit_input',**fit_origin),ensure_ascii=False),flush=True)
     audio=extract_audio(a.audio);duration=len(audio)*HOP/SR
-    from section_labels_v043 import adjacent, load, normalize
-    section_path=a.sections if a.sections is not None else adjacent(a.audio)
-    if section_path is not None:
-        structure_segments=load(section_path,duration)
-        structure_source=('provided_section_annotation' if a.sections is not None
-                          else 'adjacent_section_annotation')
-    else:
-        from structure_analyzer_v041 import analyze
-        structure_device='cpu' if a.device=='cpu' else ('cuda' if torch.cuda.is_available() else 'cpu')
-        structure=analyze(a.audio,Path(__file__).parents[1]/'output-mct-v4'/'structure-cache',device=structure_device)
-        structure_segments=structure['segments'];structure_source=structure['analyzer']
-    structure_segments=normalize(structure_segments,duration)
+    from label_music import evidence, write_labels
+    structure_device='cpu' if a.device=='cpu' else ('cuda' if torch.cuda.is_available() else 'cpu')
+    structure_segments,structure_source,digest,stem_tracks=evidence(a.audio,duration,a.sections,structure_device)
     atomic_json(a.output.parent/'section-labels-used.json',structure_segments)
     composer=Composer(a.checkpoint,a.level,a.difficulty,seed,a.transformer_checkpoint,a.chart_type,a.device,
                       game_version=a.game_version,planner_backend=a.planner_backend,
@@ -2112,7 +2109,7 @@ def main():
         segments=fit_segments(source,a.difficulty,audio,cells=cells)
         bpm=cells[0]['bpm'];offset=float(field(source,f'first_{a.difficulty}') or field(source,'first') or 0)
         contract=dict(event_times=[c['start'] for c in cells if c['objects']],audio_seconds=duration)
-        timing=dict(source='source_chart',bpm=bpm,offset=offset,manual_bpm_ignored=bool(a.bpm))
+        timing=dict(source='source_chart',bpm=bpm,offset=offset,manual_bpm_ignored=bool(a.bpm),fit_input=fit_origin)
         issue=fixed_density_issue(cells,composer.band)
         if issue:
             low,high=issue['reference_per_beat']
@@ -2139,6 +2136,10 @@ def main():
             # Keep genuine silence; don't force one attack per bar.
             seg['silence']=right<=left or seg['start_seconds']>=note_end or float(audio[left:right,77].max())<.03
             if not seg['silence'] and seg['end_seconds']>note_end:seg['note_end_seconds']=note_end
+        if not a.studio_when:
+            from audio_activity import bind_audio_edges
+            timing.update(bind_audio_edges(audio,composer.onset_evidence,segments,bpm,note_end,composer,
+                                           locked=a.planning_mode=='locked-when'))
         contract=dict(audio_seconds=duration)
     from structure_analyzer_v041 import dominant_role
     for seg in segments:
@@ -2155,6 +2156,11 @@ def main():
     if a.mode=='fit':
         composer.fit_audit_source=source;composer.fit_audit_cache={}
         composer.fit_audit_root=a.output.parent/'fit-candidate-audit'
+    from music_labels import MusicTimeline
+    from music_arrangement import MusicPlan
+    music=MusicTimeline(audio,composer.onset_evidence,SR/HOP,stems=stem_tracks,
+                        mert=getattr(composer.transformer,'mert_changes',None))
+    composer.music_plan=MusicPlan(music,segments,structure_segments,composer.level)
     when_plan_path = None
     if a.planning_mode in ('song-workload','locked-when'):
         from song_workload import build,coverage_mask
@@ -2176,7 +2182,7 @@ def main():
                 if a.level>=14.8 and a.game_version is None and len(counts)<8:
                     counts=range(1,33)
                 when = freeze(audio,segments,plan,counts,offset,bpm,a.when_recovery,
-                              evidence=composer.onset_evidence,max_attacks=32 if a.level>=15 else 18)
+                              evidence=composer.music_plan.when_evidence(),max_attacks=32 if a.level>=15 else 18)
             composer.locked_when_audit_root = a.output.parent/'locked-when-candidate-audit'
             when_plan_path = a.output.parent/'when_plan.json'
             atomic_json(when_plan_path,when)
@@ -2190,6 +2196,8 @@ def main():
     composer.tempo_guard = TempoGuard(segments, composer.level)
     from phrase_memory import PhraseMemory
     composer.phrase_memory = PhraseMemory(audio,segments,structure_segments,composer.onset_evidence,SR/HOP)
+    if a.planning_mode=='locked-when':composer.music_plan.bind_clocks()
+    label_info=write_labels(composer.music_plan,a.mode,digest,timing,structure_source,a.audio,a.output.parent)
     from planning_harness import CheckerPool,PlanningHarness
     if a.game_version is not None:
         from generate_syntax_v3 import set_maidata_field
@@ -2260,6 +2268,7 @@ def main():
             if state['passed']:
                 from chart_scoring import score_chart
                 scored_text = Path(state['output']).read_bytes().decode('utf-8')
+                if a.mode=='fit':verify_fit_clock(cells,scored_text,a.difficulty)
                 try:
                     chart_score = score_chart(scored_text, a.difficulty, manifest=composer.manifest,
                                               level=a.level, chart_type=a.chart_type, validation=state,
@@ -2324,6 +2333,7 @@ def main():
                            section_expression=composer.section_expression.report(),
                            phrase_dialogue=composer.phrase_dialogue.report(path),
                            phrase_memory=composer.phrase_memory.report(path),
+                           music_labels=label_info,music_alignment=composer.music_plan.report(path),
                            transformer=composer.transformer.provenance if composer.transformer else None,
                            risk_ranking=dict(weight=composer.risk_weight,validation=composer.risk_validation),
                            retrieval_diversity=retrieval_diversity(path),
@@ -2337,6 +2347,7 @@ def main():
                                           abac_transform=row.get('abac_transform') if row else None,
                                           touch_sweep=row.get('touch_sweep') if row else None,
                                           tap_route=row.get('tap_route') if row else None,
+                                          music_accent=row.get('music_accent') if row else None,
                                           bar_return=row.get('bar_return') if row else None,
                                           donor_geometry=row.get('geometry',dict(rotation=0,mirror=False)) if row else None,
                                           donor_source_id=row.get('source_id',row['id']) if row else None,

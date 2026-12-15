@@ -106,15 +106,17 @@ def build(composer, audio, segments, bpm):
     if not pool:
         raise ValueError('找不到该精确定数的八拍配置')
     loads = np.array([strain(r['events'],bpm) for r in pool])
-    widths = np.array([0 if s.get('silence') else max(0,min(s['end_seconds'],s.get('note_end_seconds',float('inf')))-s['start_seconds'])*bpm/60 for s in segments])
+    widths = np.array([0 if s.get('silence') else max(0,
+                       min(s['end_seconds'],s.get('note_end_seconds',float('inf'))) -
+                       s.get('note_start_seconds',s['start_seconds']))*bpm/60 for s in segments])
     active = widths>0
     if not active.any():raise ValueError('全曲负荷规划没有可用音频段')
     raw = np.array([composer.target(audio,s['start_seconds'],s['end_seconds'],bpm) for s in segments])
     activity = []
     onset_track = getattr(composer, 'onset_evidence', audio[:, 76])
     for seg in segments:
-        start = max(0, int(seg['start_seconds']*SR/HOP))
-        stop = max(start + 1, math.ceil(seg['end_seconds']*SR/HOP))
+        start = max(0, int(seg.get('note_start_seconds',seg['start_seconds'])*SR/HOP))
+        stop = max(start + 1, math.ceil(seg.get('note_end_seconds',seg['end_seconds'])*SR/HOP))
         frames = onset_track[start:stop]
         activity.append(float(np.quantile(frames,.85)) if len(frames) else 0.)
     onset = ranks(np.array(activity),active)
@@ -155,7 +157,10 @@ def build(composer, audio, segments, bpm):
         peak,motion=np.quantile(loads,.1+.8*q,axis=0)
         role=('silence' if not active[i] else 'recovery' if q<.2 else
               'late_peak' if q>=.8 and i>=.8*len(segments) else 'peak' if q>=.8 else 'body')
-        slots=pulse_slots(audio,s['start_seconds'],bpm,widths[i],onset_gate,evidence=onset_track) if attacks[i]>=8 and role!='recovery' else ()
+        # A clipped opening still uses the original phrase clock. Avoid
+        # requiring pulse coverage in the leading silent grid cells.
+        slots=pulse_slots(audio,s['start_seconds'],bpm,widths[i],onset_gate,evidence=onset_track) if (
+            attacks[i]>=8 and role!='recovery' and 'note_start_seconds' not in s) else ()
         slots=slots if len(slots)>=14 else ()
         targets[s['start_seconds']]=(t,peak,motion,slots)
         phrases.append(dict(start=s['start_seconds'],end=s['end_seconds'],music_label=roles[i],

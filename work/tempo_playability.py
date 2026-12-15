@@ -222,6 +222,13 @@ class TempoGuard:
 
     def fits(self, index, row, bpm):
         events = row['events']
+        # The same donor and tempo may also be legal in a different phrase.
+        # Check Audio's audible interval before consulting the shared cache.
+        segment = self.segments[index]
+        if 'note_start_seconds' in segment or 'audio_end_beat' in segment:
+            from audio_activity import fits_audio_edges
+            if not fits_audio_edges(segment, row):
+                return False
         if index in self.fixed:
             key = index, row['id']
             cached = self.fixed_ok.get(key)

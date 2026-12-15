@@ -63,6 +63,21 @@ def _local_model_sha256(folder):
     return digest.hexdigest()
 
 
+def _feature_path(audio_digest, local_digest=None):
+    if local_digest is None:
+        source = SCHEMA, MODEL_ID, MODEL_REVISION, audio_digest
+    else:
+        source = SCHEMA, 'local-model-v1', local_digest, audio_digest
+    identity = hashlib.sha256('\0'.join(source).encode('utf-8')).hexdigest()
+    return FEATURE_CACHE / (identity + '.npz')
+
+
+def cached_local_features(audio_digest):
+    '''Read only the pinned encoder cache, without loading weights.'''
+    cached = _load_cached_features(_feature_path(audio_digest))
+    return cached[0] if cached is not None else None
+
+
 def _load_cached_features(path):
     for attempt in range(7):
         try:
@@ -369,14 +384,8 @@ class MERTExtractor:
     def extract_file(self, path):
         path = Path(path).resolve()
         audio_digest = _file_sha256(path)
-        if self.local_model_sha256 is None:
-            # Keep the original key for official pinned model features.
-            source = SCHEMA, MODEL_ID, MODEL_REVISION, audio_digest
-        else:
-            source = SCHEMA, 'local-model-v1', self.local_model_sha256, audio_digest
-        identity = hashlib.sha256('\0'.join(source).encode('utf-8')).hexdigest()
         FEATURE_CACHE.mkdir(parents=True, exist_ok=True)
-        cache = FEATURE_CACHE / (identity + '.npz')
+        cache = _feature_path(audio_digest, self.local_model_sha256)
         cached = _load_cached_features(cache)
         if cached is not None:
             return cached

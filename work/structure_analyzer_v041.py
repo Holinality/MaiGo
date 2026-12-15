@@ -1,6 +1,6 @@
 """Functional structure inference with vendored All-In-One 1.1.0."""
 from __future__ import annotations
-import hashlib,json,math
+import hashlib,json,math,warnings
 from pathlib import Path
 import numpy as np
 
@@ -11,6 +11,8 @@ LABELS=('unknown','start','end','intro','outro','break','bridge','inst','solo','
 ROLE_INDEX={name:i for i,name in enumerate(LABELS)}
 _MODEL_CACHE={}
 _DEMUCS_CACHE={}
+_HTDEMUCS_FILE='955717e8-8726e21a.th'
+_HTDEMUCS_SHA256='8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4'
 
 
 def _sha256(path):
@@ -46,7 +48,27 @@ def _spectrogram_audio(audio,sr):
     return np.log1p(values@_filterbank()).astype(np.float32)
 
 
-def _demix_spectrograms(audio,device):
+def _offline_demucs():
+    """The optional cache upgrade must never start a model download."""
+    import torch
+    roots=(Path(torch.hub.get_dir()), VENDOR.parents[1]/'.runtime'/'torch'/'hub')
+    paths=(root/'checkpoints'/_HTDEMUCS_FILE for root in roots)
+    path=next((p for p in paths if p.is_file()),None)
+    if path is None:
+        raise FileNotFoundError(f'缺少本地 HTDemucs 权重 {_HTDEMUCS_FILE}')
+    # The pinned HTDemucs package contains its model class. Verify the full
+    # digest before deserializing the exact bytes, without invoking RemoteRepo.
+    import io
+    payload=path.read_bytes()
+    if hashlib.sha256(payload).hexdigest()!=_HTDEMUCS_SHA256:
+        raise ValueError('本地 HTDemucs 权重校验失败')
+    from demucs.apply import BagOfModels
+    from demucs.states import load_model
+    package=torch.load(io.BytesIO(payload),map_location='cpu',weights_only=False)
+    return BagOfModels([load_model(package)])
+
+
+def _demix_spectrograms(audio,device,*,offline=False):
     from structure_runtime import prepare_structure_runtime
     prepare_structure_runtime(VENDOR)
     import soundfile as sf
@@ -56,7 +78,8 @@ def _demix_spectrograms(audio,device):
     from demucs.apply import apply_model
     model=_DEMUCS_CACHE.get('htdemucs')
     if model is None:
-        model=get_model('htdemucs');model.eval().cpu();_DEMUCS_CACHE['htdemucs']=model
+        model=_offline_demucs() if offline else get_model('htdemucs')
+        model.eval().cpu();_DEMUCS_CACHE['htdemucs']=model
     wav,sr=sf.read(audio,dtype='float32',always_2d=True)
     if sr!=model.samplerate:
         divisor=math.gcd(sr,model.samplerate)
@@ -65,22 +88,50 @@ def _demix_spectrograms(audio,device):
     elif wav.shape[1]!=model.audio_channels:wav=wav[:,:model.audio_channels]
     mix=torch.from_numpy(wav.T.copy());ref=mix.mean(0)
     mean=ref.mean();std=ref.std().clamp_min(1e-8);mix=(mix-mean)/std
-    with torch.inference_mode():
-        sources=apply_model(model,mix[None],device=device,shifts=1,split=True,
-                            overlap=.25,progress=False,num_workers=0)[0].cpu()
-    sources=sources*std+mean;model.cpu()
-    if device=='cuda':torch.cuda.empty_cache()
+    try:
+        with torch.inference_mode():
+            sources=apply_model(model,mix[None],device=device,shifts=1,split=True,
+                                overlap=.25,progress=False,num_workers=0)[0].cpu()
+    finally:
+        model.cpu()
+        if device=='cuda':torch.cuda.empty_cache()
+    sources=sources*std+mean
     by_name={name:sources[i].mean(0).numpy() for i,name in enumerate(model.sources)}
     return np.stack([_spectrogram_audio(by_name[name],model.samplerate)
                      for name in ('bass','drums','other','vocals')])
 
 
-def analyze(audio,cache,device='cuda'):
+def _capture_stems(audio,cache,device,*,digest=None,spec=None):
+    """Optional evidence only. Keep manual and previously analyzed labels usable."""
+    try:
+        from music_labels import cached_stems
+        digest=digest or _sha256(audio)
+        if spec is None:
+            saved=cached_stems(cache,digest)
+            if saved is not None:
+                return saved
+            spec=_demix_spectrograms(audio,device,offline=True)
+        return cached_stems(cache,digest,spec)
+    except Exception as exc:
+        warnings.warn(f'分轨特征不可用，保留段落标注并仅使用混音证据（{type(exc).__name__}: {exc}）',
+                      RuntimeWarning,stacklevel=3)
+        return None
+
+
+def ensure_stems(audio,cache,device='cpu'):
+    """Read or backfill the 100 Hz envelopes without running the section model."""
+    return _capture_stems(Path(audio).resolve(),Path(cache),device)
+
+
+def analyze(audio,cache,device='cuda',*,capture_stems=False):
     audio=Path(audio).resolve();cache=Path(cache);cache.mkdir(parents=True,exist_ok=True)
     digest=_sha256(audio);output=cache/f'{digest}.structure.json'
     if output.is_file():
         value=json.loads(output.read_text(encoding='utf-8'))
-        if value.get('analyzer')==ANALYZER:return value
+        if value.get('analyzer')==ANALYZER:
+            if capture_stems:
+                _capture_stems(audio,cache,device,digest=digest)
+            return value
     from structure_runtime import prepare_structure_runtime
     prepare_structure_runtime(VENDOR)
     spec=_demix_spectrograms(audio,device)
@@ -100,6 +151,8 @@ def analyze(audio,cache,device='cuda'):
         raise RuntimeError('结构模型未产生可用音乐段落标签；拒绝伪造主副歌')
     value=dict(analyzer=ANALYZER,audio_sha256=digest,model=MODEL,segments=segments)
     temp=output.with_suffix('.tmp');temp.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8');temp.replace(output)
+    if capture_stems:
+        _capture_stems(audio,cache,device,digest=digest,spec=spec)
     return value
 
 

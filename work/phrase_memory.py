@@ -16,8 +16,10 @@ from chart_geometry_v4 import transform_text
 def _clock(segment):
     """Local attack positions. Preserve fractions, including pickups in Fit."""
     if 'source_events' in segment:
-        base = Fraction(segment['begin_beat'])
-        return tuple(Fraction(e['beat']) - base for e in segment['source_events'])
+        # A short lead-in rest can shift the whole song by a 64th. Use the
+        # same downbeat as the dialogue planner, never move the actual cells.
+        from phrase_dialogue import _fixed_beats
+        return tuple(_fixed_beats(segment))
     if 'when_beats' in segment:
         return tuple(map(Fraction, segment['when_beats']))
     return None
@@ -83,6 +85,14 @@ def _links(profiles, clocks):
                         and (affinity >= .53 or pulse >= .90))):
                 continue
             merit = affinity + .11 * continuing + .4 * (overlap or 0.)
+            if (j == i-1 and overlap is not None and overlap >= .85
+                    and affinity >= .58 and pulse >= .69):
+                # Two consecutive answers can both resemble the same earlier
+                # phrase. Keep the latest answer as the physical hand-off when
+                # the opening grid also matches, so its side can alternate.
+                opening = tuple(t for t in clocks[i] if t < 4)
+                if len(opening) >= 3 and opening == tuple(t for t in clocks[j] if t < 4):
+                    merit += .24
             if merit > best:
                 best = merit
                 links[i] = j, affinity, overlap
@@ -129,6 +139,34 @@ def _motif(row, clock):
     return result
 
 
+def _opening_pose(left, right):
+    '''Identify one shared transform on an entire attack-aligned opening.'''
+    from phrase_dialogue import LEFT_RIGHT, HALF_TURN, IDENTITY
+    beats = {beat for beat in left if beat < 4}
+    if len(beats) < 3 or beats != {beat for beat in right if beat < 4}:
+        return None, 0.
+    def bias(motif):
+        keys = [token[0] for beat in beats for token in motif[beat][0] if token[0].isdigit()]
+        if len(keys) < 3:
+            return 0
+        return sum(1 if key in '1234' else -1 for key in keys)/len(keys)
+    same_side = bias(left) * bias(right) >= .25
+    poses = {LEFT_RIGHT, HALF_TURN, IDENTITY}
+    for beat in beats:
+        poses.intersection_update(_placements(left[beat][0]).get(right[beat][0], ()))
+        if not poses:
+            break
+    # Symmetric EACH chords can satisfy several transforms. An identical
+    # layout must not earn a reflection bonus just by swapping object order.
+    if IDENTITY in poses:
+        return 'same', 1.8 if same_side else .35
+    if LEFT_RIGHT in poses:
+        return 'left_right', -1.25
+    if HALF_TURN in poses:
+        return 'rotation_180', -.22
+    return None, .85 if same_side else 0.
+
+
 def _compare(left, right):
     # Keep a recognisable opening and allow the cadence to answer differently.
     def weight(beat):
@@ -165,6 +203,7 @@ class PhraseMemory:
         self._motifs = {}
         self._comparisons = {}
         self._bar_keys = {}
+        self._bar_costs = {}
 
     def _shape(self, index, row):
         if 'id' in row:
@@ -191,7 +230,12 @@ class PhraseMemory:
             if min(len(left), len(right)) < 3:
                 return None
             score, kind, delta = _compare(left, right)
-            self._comparisons[key] = score, kind, delta * min(1., affinity + .18)
+            orientation, direction = _opening_pose(left,right)
+            # Keep a genuine cadence change stronger than transforming the
+            # entire phrase, even when that transform is a mirror.
+            if kind == 'transformed':
+                direction *= .4
+            self._comparisons[key] = score, kind, (delta + direction) * min(1., affinity + .18), orientation
         return self._comparisons[key]
 
     def _bars(self, index, row):
@@ -228,12 +272,16 @@ class PhraseMemory:
         if first == second:
             if wants_answer:
                 return 2.
-            # A repeated rhythmic figure can support a two-bar arc. Prefer
-            # a changed placement over pressing the same lanes a second time.
-            n = len(row['events'])//2
-            if any(sorted(x['objects']) != sorted(y['objects'])
-                   for x,y in zip(row['events'][:n],row['events'][n:])):
-                return -2.
+            # A different placement alone adds no new motif. Use the
+            # orientation as a small tie-breaker on this exact bar rhythm.
+            key = index, row.get('id', id(row))
+            if key not in self._bar_costs:
+                motif = self._shape(index,row)
+                answer = {beat-4:event for beat,event in motif.items() if beat>=4}
+                pose,_ = _opening_pose(motif,answer)
+                self._bar_costs[key] = {'same':0., 'left_right':-.24,
+                                        'rotation_180':-.17}.get(pose,-.12)
+            return self._bar_costs[key]
         return 0.
 
     def cost(self, index, path, row):
@@ -243,7 +291,7 @@ class PhraseMemory:
         return float(result[2]) if result else 0.
 
     def fit_returns(self, index, beam, choices, composer, target, banned):
-        """Carry a complete opening bar into a related phrase, with a new ending."""
+        """Offer intact generated gestures on a musically related Fit clock."""
         if index not in self.links or 'source_events' not in self.segments[index]:
             return []
         from phrase_dialogue import _crosses, _fixed_beats, is_fallback_mirror
@@ -271,59 +319,130 @@ class PhraseMemory:
             if len(seeds)>=2:
                 break
         results=[]
-        ordered=sorted(choices,key=lambda pair: pair[0]+flow.selection_cost(index,current,pair[1]))
-        from phrase_dialogue import _segment_clock_info
+        ordered=sorted((pair for pair in choices if not is_fallback_mirror(pair[1])),
+                       key=lambda pair: pair[0]+flow.selection_cost(index,current,pair[1]))
+        from phrase_dialogue import (LEFT_RIGHT, HALF_TURN, IDENTITY, _segment_clock_info,
+                                     _risk_delta, phrase_supported)
         prior_clock=_segment_clock_info(prior)
         current_clock=_segment_clock_info(current)
         actual=[(float(Fraction(e['start']))-current['start_seconds'])*current['bpm']/60
                 for e in current['source_events']]
-        for source in seeds.values():
-            first=source['events'][:n]
-            if (_crosses(list(zip(opening,first)),4,prior,prior_clock)
-                    or _crosses(list(zip(opening,first)),4,current,current_clock)):
-                continue
-            inserted=0
-            for cost,row in ordered[:24]:
-                if (row.get('abac_style') or row.get('touch_sweep') or row.get('tap_route') or row.get('donor_blocks')
-                        or is_fallback_mirror(row) or _crosses(list(zip(opening,row['events'][:n])),4,current,current_clock)):
+        def mismatch(vec):
+            return float(np.mean(np.abs((vec[:11]-target[:11])/np.maximum(.05,composer.ys[:11]))))
+        pose_names = {IDENTITY:'same', LEFT_RIGHT:'left_right', HALF_TURN:'rotation_180'}
+        version = getattr(composer,'game_version',None)
+        overlap = self.links[index][2] or 0.
+        seen = set(banned)
+        risk_pairs = []
+        # Match the source and destination using the same complete gestures.
+        # A slide crossing the barline may need a longer opening. Try a
+        # six-beat cut only on verified clocks, keeping the cadence separate.
+        complete = (current_clock is not None and prior_clock is not None and
+                    current_clock[1] is not None and prior_clock[1] is not None)
+        def boundaries(source):
+            for boundary in ((4,6) if complete else (4,)):
+                beats = tuple(b for b in here if b < boundary)
+                if (beats != tuple(b for b in there if b < boundary)
+                        or min(len(here),len(there)) <= len(beats)):
                     continue
-                tail=row['events'][n:]
-                if (here[n:]==there[n:] and [e['objects'] for e in tail]==
-                        [e['objects'] for e in source['events'][n:]]):
-                    continue
-                events=[dict(event,beat=str(beat)) for event,beat in zip(first+tail,here)]
-                motif=fingerprint([(e['beat'],e['objects'],e['bpm']) for e in events])
-                identity='return:'+fingerprint([reference,source['id'],row['id'],motif])
-                if identity in banned:
-                    continue
-                provenance=dict(segment=reference,source=source['id'],attacks=n,
-                                depth=1+source.get('bar_return',{}).get('depth',0))
-                candidate=dict(row,id=identity,source_id=row.get('source_id',row['id']),
-                               events=events,bar_return=provenance,motif=motif)
-                if (not guard.fits(index,candidate,current['bpm']) or
-                        not within(candidate,current['bpm'],composer.strain_limits,actual)):
-                    continue
-                if flow.selection_cost(index,current,candidate)>flow.selection_cost(index,current,row)+.5:
-                    continue
-                stats=metrics(events,8)
-                y=np.asarray(stats['vector'],dtype=np.float32)
-                candidate.update(stats=stats,y=y,where_geometry=geometry_key(events))
-                # Do not inherit the donor's full profile score for a changed bar.
-                def mismatch(vec):
-                    return float(np.mean(np.abs((vec[:11]-target[:11])/np.maximum(.05,composer.ys[:11]))))
-                delta=mismatch(y)-mismatch(row['y'])
-                # A repeated melody on the same attack grid can support a
-                # recognisable first bar. Reward it only when the second
-                # bar has a genuinely different shape or timing.
-                contrast = (here[n:] != there[n:] or
-                            geometry_key(tail) != geometry_key(source['events'][n:]))
-                overlap = self.links[index][2] or 0.
-                recall = (min(1., max(0., (similarity-.54)/.14)) * overlap
-                          if contrast and flow.selection_cost(index,current,candidate) < 2.5 else 0.)
-                results.append((cost+2.*delta-1.5*similarity-3.*recall,candidate))
-                inserted+=1
-                if inserted>=6:
+                group = list(zip(beats,source['events']))
+                if (not _crosses(group,boundary,prior,prior_clock)
+                        and not _crosses(group,boundary,current,current_clock)):
+                    yield boundary, beats
                     break
+            # A complete musical answer can preserve a gesture spanning
+            # either internal boundary. It must finish on both real clocks.
+            if (complete and here==there and index==reference+1 and similarity>=.60
+                    and not source.get('bar_return') and not source.get('abac_style')
+                    and not source.get('touch_sweep') and not source.get('tap_route')
+                    and not source.get('donor_blocks') and not is_fallback_mirror(source)):
+                group = list(zip(here,source['events']))
+                if (not _crosses(group,8,prior,prior_clock)
+                        and not _crosses(group,8,current,current_clock)):
+                    yield 8, tuple(here)
+
+        def offer(source, row, pose, layout, boundary, cost, contrast):
+            n = len(layout)
+            events=[dict(event,beat=str(beat)) for event,beat in zip(layout+row['events'][n:],here)]
+            motif=fingerprint([(e['beat'],e['objects'],e['bpm']) for e in events])
+            identity='return:'+fingerprint([reference,source['id'],row['id'],motif])
+            if identity in seen:
+                return False
+            provenance=dict(segment=reference,source=source['id'],attacks=n,beats=boundary,
+                            placement=pose_names[pose],
+                            depth=1+source.get('bar_return',{}).get('depth',0))
+            candidate=dict(row,id=identity,source_id=row.get('source_id',row['id']),
+                           events=events,bar_return=provenance,motif=motif)
+            candidate.pop('music_accent',None)
+            if (not guard.fits(index,candidate,current['bpm']) or
+                    not within(candidate,current['bpm'],composer.strain_limits,actual)
+                    or (version is not None and not phrase_supported(events,version))):
+                return False
+            effort=flow.selection_cost(index,current,candidate)
+            baseline=flow.selection_cost(index,current,row)
+            if effort>baseline+.5 or effort>=2.5:
+                return False
+            stats=metrics(events,8)
+            y=np.asarray(stats['vector'],dtype=np.float32)
+            candidate.update(stats=stats,y=y,where_geometry=geometry_key(events))
+            # Only a changed cadence earns a variation bonus. Whole mirrors
+            # retain their original donor identity and repetition penalties.
+            delta=mismatch(y)-mismatch(row['y'])
+            recall = min(1., max(0., (similarity-.54)/.14)) * overlap if contrast else 0.
+            reward = {IDENTITY:.25, LEFT_RIGHT:3., HALF_TURN:1.35}[pose]
+            credit = 1.5*similarity+reward*recall if contrast else 0.
+            results.append((cost+2.*delta-credit,candidate))
+            risk_pairs.append((row,candidate))
+            seen.add(identity)
+            return True
+
+        for source in seeds.values():
+            if len(source['events']) != len(there) or not ordered:
+                continue
+            for boundary, beats in boundaries(source):
+                n = len(beats)
+                first = source['events'][:n]
+                if sum(t[0] in 'ABCDE' for e in first for t in e['objects']) > 1:
+                    continue
+                # Transform generated actions, never the original Fit lanes.
+                layouts = {}
+                unique = set()
+                for pose in (IDENTITY,LEFT_RIGHT,HALF_TURN):
+                    layout = [dict(e,objects=[transform_text(t,*pose) for t in e['objects']])
+                              for e in first]
+                    key = tuple(tuple(sorted(e['objects'])) for e in layout)
+                    if key not in unique:
+                        unique.add(key)
+                        layouts[pose] = layout
+                if boundary==8:
+                    # The reprise borrows no tail from another donor. Use the
+                    # current shortlist only as a local cost reference.
+                    score,anchor = ordered[0]
+                    score += 2.*max(0.,mismatch(source['y'])-mismatch(anchor['y']))
+                    for pose,layout in layouts.items():
+                        if pose != IDENTITY:
+                            offer(source,source,pose,layout,boundary,score,False)
+                    continue
+                quotas = {IDENTITY:1, LEFT_RIGHT:4, HALF_TURN:2}
+                for cost,row in ordered[:24]:
+                    if (row.get('abac_style') or row.get('touch_sweep') or row.get('tap_route') or row.get('donor_blocks')
+                            or len(row['events'])!=len(here)
+                            or _crosses(list(zip(beats,row['events'])),boundary,current,current_clock)):
+                        continue
+                    tail = row['events'][n:]
+                    if (here[n:]==there[n:] and [e['objects'] for e in tail]==
+                            [e['objects'] for e in source['events'][n:]]):
+                        continue
+                    contrast = (here[n:] != there[n:] or
+                                geometry_key(tail) != geometry_key(source['events'][n:]))
+                    for pose,layout in layouts.items():
+                        if quotas[pose] and offer(source,row,pose,layout,boundary,cost,contrast):
+                            quotas[pose]-=1
+                    if not any(quotas[p] for p in layouts):
+                        break
+        if results and getattr(composer,'risk_weight',0.):
+            results=[(cost+max(0.,float(delta)),row)
+                     for (cost,row),delta in zip(results,_risk_delta(composer,risk_pairs))]
         return results
 
     def report(self, path):
@@ -332,12 +451,13 @@ class PhraseMemory:
             result = self._match(i, path, path[i]) if i < len(path) else None
             if result is None:
                 continue
-            score, kind, cost = result
+            score, kind, cost, orientation = result
             rows.append(dict(segment=i, reference=j,
                              start_seconds=float(self.segments[i]['start_seconds']),
                              reference_seconds=float(self.segments[j]['start_seconds']),
                              acoustic_similarity=round(affinity, 4),
                              locked_overlap=None if overlap is None else round(overlap, 4),
-                             motif_similarity=round(score, 4), kind=kind, cost=round(cost, 4)))
-        return dict(policy='phrase_memory_v1', links=len(rows), phrases=rows,
+                             motif_similarity=round(score, 4), kind=kind, opening_pose=orientation,
+                             cost=round(cost, 4)))
+        return dict(policy='phrase_memory_v2_mirror', links=len(rows), phrases=rows,
                     mean_similarity=round(sum(r['motif_similarity'] for r in rows) / max(1, len(rows)), 4))

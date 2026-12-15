@@ -19,9 +19,12 @@ _GRID = tuple(sorted({Fraction(tick, division) for division in (2, 3, 4, 6)
 _SUBDIVISION_COST = {1: 0., 2: .025, 3: .22, 4: .075, 6: .27}
 
 
-def select_positions(onset, start, seconds_per_beat, width, count, resting=False, *, gap_from_previous=None, quiet=None):
+def select_positions(onset, start, seconds_per_beat, width, count, resting=False, *,
+                     gap_from_previous=None, quiet=None, not_before=None):
     """Choose one coherent envelope rise time for the whole phrase."""
     grid = _position_grid(start, seconds_per_beat, width)
+    if not_before is not None:
+        grid = tuple(b for b in grid if start + float(b)*seconds_per_beat >= not_before-1e-8)
     if count <= 0 or len(grid) < count:
         return ()
     links = _position_links(grid, bool(resting))
@@ -113,15 +116,18 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
     for segment, quota in zip(segments, workload_plan['phrases']):
         start, end = segment['start_seconds'], segment['end_seconds']
         width = max(0., (min(end, segment.get('note_end_seconds', end)) - start) / seconds_per_beat)
+        first = segment.get('note_start_seconds', start)
+        audible = max(0., width - (first - start) / seconds_per_beat)
+        partial = first > start or ('audio_end_beat' in segment and width < 8-1e-7)
         marked = any(min(end,b) - max(start,a) >= (end-start)/2 - 1e-7 for a,b in recovery)
         resting = marked or quota['role'] == 'recovery' or segment.get('semantic_label') == 'break'
-        left = max(0, math.ceil(start * SR / HOP))
+        left = max(0, math.ceil(first * SR / HOP))
         right = min(len(quiet), math.ceil((start + width * seconds_per_beat) * SR / HOP))
         if segment.get('silence') or (right > left and quiet[left:right].all()):
             segment['silence'] = True
             requested = 0
         elif marked:
-            requested = max(1, round(width * .625))
+            requested = max(1, round(audible * .625))
         else:
             requested = max(1, quota['attacks'])
             # The workload is the upper-level intent. Resist filling it with
@@ -130,10 +136,12 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
             requested = min(requested, max(math.ceil(requested * .72), supported + 2))
         count = 0
         if requested:
-            capacity = math.ceil(max(0., width - 1e-7) * 6)
+            capacity = math.ceil(max(0., audible - 1e-7) * 6)
+            if partial:
+                capacity = min(capacity, math.ceil(audible * max_attacks / 8))
             limit = min(capacity, max_attacks if not resting else max(1,requested))
             counts = [n for n in available_counts if 0 < n <= limit]
-            if not counts:
+            if not counts and not partial:
                 raise ValueError(f'{start:.3f} 秒没有对应采音数的完整配置')
         begin = Fraction(segment['begin_beat'])
         gap = begin - absolute[-1] if absolute else None
@@ -141,10 +149,13 @@ def freeze(audio, segments, workload_plan, available_counts, offset, bpm, recove
         if requested:
             for count in sorted(counts, key=lambda n: (abs(n-requested), n)):
                 positions = select_positions(onset, start, seconds_per_beat, width, count, resting,
-                                             gap_from_previous=gap, quiet=quiet)
+                                             gap_from_previous=gap, quiet=quiet, not_before=first)
                 if positions:
                     break
-            if not positions:
+            if not positions and partial:
+                segment.update(silence=True, edge_rest_reason='no_complete_when')
+                requested = 0
+            elif not positions:
                 raise ValueError(f'{start:.3f} 秒没有能接续上一段且满足允许拍分的出音数量')
         segment['when_beats'] = tuple(map(str,positions))
         absolute.extend(begin + p for p in positions)

@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Property, QLockFile, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QLockFile, QProcess, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QIcon, QWindow
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
@@ -33,6 +33,40 @@ QML = WORK / "qml" / "MctDashboard.qml"
 ICON = WORK / "assets" / "maigo-wordmark.ico"
 API_ROOT = local_url(preferred_port())
 INSTANCE_NAME = "maigo-" + hashlib.sha256(os.path.normcase(str(ROOT)).encode()).hexdigest()[:16]
+
+
+def music_label_args(values: dict[str, Any]) -> tuple[list[str], Path]:
+    """Build an inspection-only job, independent of chart engine and weights."""
+    def field(name):
+        value = values.get(name)
+        return "" if value is None else str(value).strip()
+
+    def input_file(name, title):
+        path = Path(field(name)).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f"请选择有效的{title}文件")
+        return str(path)
+
+    mode = field("mode")
+    if mode not in ("audio", "fit"):
+        raise ValueError("请选择 Audio 或 Fit 打标模式")
+    args = ["-X", "utf8", "-u", str(WORK / "label_music.py"),
+            "--audio", input_file("audio", "音频"), "--difficulty", field("difficulty"),
+            "--level", field("level"), "--device", "auto"]
+    if mode == "fit":
+        # Fit always reads the source clock, including its offset and tempo map.
+        args.extend(["--source", input_file("source", "原谱")])
+    else:
+        for name in ("bpm", "offset"):
+            if field(name):
+                args.extend(["--" + name, field(name)])
+    if field("sections"):
+        args.extend(["--sections", input_file("sections", "段落标注")])
+    parent = (Path(field("output")).expanduser().resolve() if field("output")
+              else ROOT / "output-mct-v4" / "music-labels")
+    parent.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix=time.strftime(f"labels-{mode}-%Y%m%d-%H%M%S-"), dir=parent))
+    return args + ["--output", str(folder)], folder
 
 
 def ensure_api() -> str:
@@ -70,6 +104,7 @@ class DashboardBackend(QObject):
     systemChanged = Signal()
     connectedChanged = Signal()
     actionPendingChanged = Signal()
+    musicLabelsChanged = Signal()
     toast = Signal(str, bool)
     configSaved = Signal()
 
@@ -84,6 +119,10 @@ class DashboardBackend(QObject):
         self._system_pending = False
         self._action_pending = False
         self._identity_error = ""
+        self._label_process: QProcess | None = None
+        self._label_cancelled = False
+        self._label_report: Path | None = None
+        self._label_message = ""
 
         self.status_timer = QTimer(self)
         self.status_timer.setInterval(2000)
@@ -292,6 +331,80 @@ class DashboardBackend(QObject):
     def stopGenerate(self) -> None:
         self._submit_post("/api/generate/stop")
 
+    @Property(bool, notify=musicLabelsChanged)
+    def musicLabelsActive(self) -> bool:
+        return self._label_process is not None
+
+    @Property(bool, notify=musicLabelsChanged)
+    def musicLabelsReady(self) -> bool:
+        return self._label_report is not None
+
+    @Property(str, notify=musicLabelsChanged)
+    def musicLabelsMessage(self) -> str:
+        return self._label_message
+
+    @Slot("QVariantMap")
+    def startMusicLabels(self, values: dict[str, Any]) -> None:
+        if self.musicLabelsActive or not self._begin_action():
+            return
+        self._label_report = None
+        self._label_cancelled = False
+        try:
+            from runtime_python import python_executable
+            program = str(python_executable())
+            args, folder = music_label_args(values)
+            process = QProcess(self)
+            process.setWorkingDirectory(str(ROOT))
+            process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            process.setStandardOutputFile(str(folder / "labels.log"))
+            process.setStandardInputFile(QProcess.nullDevice())
+            process.finished.connect(lambda code, status: self._finish_labels(
+                process, folder, code == 0 and status == QProcess.ExitStatus.NormalExit))
+            process.errorOccurred.connect(lambda error: self._finish_labels(
+                process, folder, False, process.errorString()) if error == QProcess.ProcessError.FailedToStart else None)
+            self._label_process = process
+            self._label_message = "正在分析音乐与原谱采音，沿用原谱偏移和变速。" if values["mode"] == "fit" else "正在分析音乐与节拍。"
+            self.musicLabelsChanged.emit()
+            process.start(program, args)
+        except Exception as exc:
+            if self._label_process is not None:
+                self._label_process.deleteLater()
+                self._label_process = None
+            self._label_message = str(exc)
+            self.musicLabelsChanged.emit()
+            self._end_action()
+            self.toast.emit(str(exc), True)
+
+    def _finish_labels(self, process, folder, success, error="") -> None:
+        if self._label_process is not process:
+            return
+        self._label_process = None
+        process.deleteLater()
+        report = folder / "music-labels.html"
+        if self._label_cancelled:
+            self._label_message = "音乐打标已取消。"
+        elif success and report.is_file():
+            self._label_report = report
+            self._label_message = f"音乐打标已完成，报告保存在 {folder}"
+        else:
+            log = folder / "labels.log"
+            self._label_message = f"音乐打标失败，{error or '详见 ' + str(log)}"
+        self.musicLabelsChanged.emit()
+        self._end_action()
+        self.toast.emit(self._label_message, not self._label_cancelled and self._label_report is None)
+
+    @Slot()
+    def stopMusicLabels(self) -> None:
+        if self._label_process is not None and not self._label_cancelled:
+            self._label_cancelled = True
+            self._label_process.kill()
+
+    @Slot()
+    def openMusicLabels(self) -> None:
+        report = self._label_report
+        if not report or not report.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(report))):
+            self.toast.emit("无法打开音乐标签报告，请检查输出目录。", True)
+
     def _show_preview(self, dialog) -> None:
         def forget(_):
             if getattr(self, "_chart_preview", None) is dialog:
@@ -409,6 +522,10 @@ class DashboardBackend(QObject):
     def shutdown(self) -> None:
         self.status_timer.stop()
         self.system_timer.stop()
+        process = self._label_process
+        if process is not None:
+            self.stopMusicLabels()
+            process.waitForFinished(3000)
         dialog = getattr(self, '_chart_preview', None)
         if dialog is not None:
             dialog.close()

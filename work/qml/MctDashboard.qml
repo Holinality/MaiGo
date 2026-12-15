@@ -39,13 +39,15 @@ ApplicationWindow {
         if (!savedPair.album || generation.active) return
         const selected = genWeights.indexOfValue(savedPair.checkpoint)
         const engine = checkpointBox.indexOfValue("v5-transformer")
-        if (selected < 0 || engine < 0) return
-        generationEngineExplicit = true
-        generationCheckpointExplicit = true
-        checkpointBox.currentIndex = engine
-        genWeights.currentIndex = selected
-        audioField.text = savedPair.audio
-        chartField.text = savedPair.source
+        if (selected >= 0 && engine >= 0 && !savedPair.verified_input) {
+            generationEngineExplicit = true
+            generationCheckpointExplicit = true
+            checkpointBox.currentIndex = engine
+            genWeights.currentIndex = selected
+        }
+        const input = savedPair.verified_input || savedPair
+        audioField.text = input.audio
+        chartField.text = input.source
         outputField.text = ""
         sectionsField.text = ""
         chartTypeBox.currentIndex = 0
@@ -53,12 +55,21 @@ ApplicationWindow {
         difficultyBox.currentIndex = savedPair.difficulty - 2
         levelField.text = String(savedPair.level)
         bpmField.text = String(savedPair.bpm)
-        offsetField.text = String(savedPair.offset)
+        offsetField.text = savedPair.verified_input ? "" : String(savedPair.offset)
         seedField.text = String(savedPair.seed)
         gameVersionBox.currentIndex = 0
         planningBox.currentIndex = 0
         compareRequested = false
         root.page = 2
+    }
+    // An optional original input is separate from the historical preview.
+    // Switch defaults only while the corresponding fields are still untouched.
+    function syncComparisonOffset(mode) {
+        const input = savedPair && savedPair.verified_input
+        if (!input || !audioField || !chartField || !offsetField ||
+                audioField.text !== input.audio || chartField.text !== input.source) return
+        if (mode === 0 && !offsetField.text.trim()) offsetField.text = String(savedPair.offset)
+        else if (mode === 1 && offsetField.text.trim() === String(savedPair.offset)) offsetField.text = ""
     }
     property var tools: st.tools || ({})
     property bool stopArmed: false
@@ -156,6 +167,18 @@ ApplicationWindow {
             values.planning_mode=["accent-first","joint","when-what-where","song-workload","locked-when"][Math.max(0,planningBox.currentIndex)]
             values.seed=seedField.text.trim() || null
             if (gameVersionBox.currentIndex>0) values.game_version=gameVersionBox.currentIndex-1
+        }
+        return values
+    }
+    function musicLabelValues() {
+        const fit = modeBox.currentIndex === 1
+        const values = {mode: fit ? "fit" : "audio", audio: audioField.text, output: outputField.text,
+                        sections: sectionsField.text, difficulty: difficultyBox.currentIndex + 2,
+                        level: levelField.text}
+        if (fit) values.source = chartField.text
+        else {
+            values.bpm = bpmField.text
+            values.offset = offsetField.text
         }
         return values
     }
@@ -564,7 +587,7 @@ ApplicationWindow {
                                             Text {Layout.fillWidth:true; text:root.savedPair.title||""; textFormat:Text.PlainText; elide:Text.ElideRight; font.family:"Microsoft YaHei UI";font.pixelSize:17;font.bold:true;color:Theme.ink}
                                             Text {Layout.fillWidth:true; text:root.savedPair.description||""; textFormat:Text.PlainText; elide:Text.ElideRight; font.family:"Microsoft YaHei UI";font.pixelSize:12;color:Theme.secondary}
                                         }
-                                        FancyButton {text:"载入参数"; enabled:!generation.active&&!backend.actionPending;onClicked:root.loadComparison()}
+                                        FancyButton {text:root.savedPair.verified_input?"载入原包参数":"载入参数"; enabled:!generation.active&&!backend.actionPending;onClicked:root.loadComparison()}
                                         FancyButton {text:"MiaView · Fit"; objectName:"savedFit"; primary:true;enabled:backend.connected&&!backend.actionPending;onClicked:backend.openSavedPreview("Fit")}
                                         FancyButton {text:"MiaView · Audio"; objectName:"savedAudio"; primary:true;enabled:backend.connected&&!backend.actionPending;onClicked:backend.openSavedPreview("Audio")}
                                     }
@@ -575,6 +598,27 @@ ApplicationWindow {
                                 Flow {
                                     Layout.fillWidth: true
                                     spacing: 9
+                                    FancyButton {
+                                        objectName: "musicLabelsStart"
+                                        text: backend.musicLabelsActive ? "取消打标" : "音乐打标"
+                                        danger: backend.musicLabelsActive
+                                        enabled: backend.musicLabelsActive || (backend.connected && !backend.actionPending
+                                            && !root.legacyBusy && !v3.active && (!v5.active || (v5.progress || {}).state === "paused")
+                                            && audioField.text.trim().length > 0
+                                            && (modeBox.currentIndex === 0 || chartField.text.trim().length > 0))
+                                        disabledReason: !audioField.text.trim() ? "请选择音频" :
+                                            modeBox.currentIndex === 1 && !chartField.text.trim() ? "Fit 打标需要原谱" : "请等待当前任务结束"
+                                        onClicked: {
+                                            if (backend.musicLabelsActive) backend.stopMusicLabels()
+                                            else backend.startMusicLabels(root.musicLabelValues())
+                                        }
+                                    }
+                                    FancyButton {
+                                        objectName: "musicLabelsOpen"
+                                        visible: backend.musicLabelsReady
+                                        text: "查看标签报告"
+                                        onClicked: backend.openMusicLabels()
+                                    }
                                     FancyButton { objectName:"openChartPreview"; text:"MiaView 实时预览"; primary:true
                                         enabled: backend.connected && !backend.actionPending && !!generation.output_ready && (generation.result || ({})).playability === "passed"
                                         disabledReason:"谱面验收并导出后可预览"; onClicked:backend.openChartPreview() }
@@ -593,6 +637,14 @@ ApplicationWindow {
                                         text:"MiaView：本地 Web · " + ((tools.miaview||({})).available?"就绪":"不可用")
                                             + "\nMiaCode：" + ((tools.miacode||({})).path||"尚未配置")
                                     }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: !!backend.musicLabelsMessage
+                                    text: backend.musicLabelsMessage
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.family: "Microsoft YaHei UI"; font.pixelSize: 12; color: Theme.secondary
                                 }
                                 Text {
                                     Layout.fillWidth: true
@@ -620,7 +672,7 @@ ApplicationWindow {
                                             RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:outputField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:"输出目录（留空使用默认目录）"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换输出目录";onClicked:root.pick("output",outputField)}}
                                             RowLayout{Layout.fillWidth:true;spacing:10;SoftField{id:sectionsField;Layout.fillWidth:true;enabled:!generation.active;placeholderText:"段落标注 JSON / CSV / LAB（可选；留空自动识别）"} FancyButton{Layout.preferredWidth:88;text:"浏览";enabled:!generation.active;disabledReason:"生成期间不能更换段落标注";onClicked:root.pick("sections",sectionsField)}}
                                             RowLayout{Layout.fillWidth:true;spacing:9
-                                                SoftCombo{id:modeBox;objectName:"generationMode";Layout.fillWidth:true;model:["Audio · 根据音频自动写谱","Fit · 保留原谱采音"];enabled:!generation.active;currentIndex:1}
+                                                SoftCombo{id:modeBox;objectName:"generationMode";Layout.fillWidth:true;model:["Audio · 根据音频自动写谱","Fit · 保留原谱采音"];enabled:!generation.active;currentIndex:1;onCurrentIndexChanged:root.syncComparisonOffset(currentIndex)}
                                                 SoftCombo {
                                                     id: checkpointBox; objectName: "generationEngine"; Layout.fillWidth:true
                                                     model: []; textRole:"label"; valueRole:"kind"; enabled:!generation.active
