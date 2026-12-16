@@ -7,6 +7,19 @@ from musical_structure import summarize,PLAN_FIELDS
 from train_syntax_v3 import ModelConfig
 from musical_model import MusicalChartTransformer,musical_loss
 
+
+class LossMetricTests(unittest.TestCase):
+    def test_reports_detached_values_without_rounding_or_missing_literal_zeros(self):
+        from musical_model import loss_metric_rows
+        self.assertEqual(loss_metric_rows([]),[])
+        for device in ['cpu']+(['cuda'] if torch.cuda.is_available() else []):
+            x=torch.tensor(.123456789012,dtype=torch.float64,device=device)
+            y=torch.tensor(.3125,dtype=torch.float16,device=device)
+            rows=[dict(plan=x,rhythm=0.),dict(plan=y,extra=x*2)]
+            self.assertEqual(loss_metric_rows(rows),
+                             [dict(plan=float(x),rhythm=0.),dict(plan=float(y),extra=float(x*2))])
+            self.assertTrue(isinstance(rows[0]['plan'],torch.Tensor))
+
 class MusicalTests(unittest.TestCase):
     def test_bar_timing_and_supervision(self):
         cells=parse_chart('&first_5=0.5\n&inote_5=(120){4}1,2,3,4,(240)5/6,7,8,Cf,E',5)

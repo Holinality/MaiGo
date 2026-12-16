@@ -39,26 +39,59 @@ def validate_feedback(feedback):
     return feedback
 
 
-def collect_generation_feedback(root, *, architecture=None, limit=32):
+def _feedback_reports(root):
+    """Look in generated/job and generated/group/job, without following aliases."""
+    parents = [root]
+    for _ in range(2):
+        children = []
+        for parent in parents:
+            for folder in parent.glob('*'):
+                try:
+                    # resolve also detects Windows junctions on Python 3.11.
+                    if folder.is_symlink() or not folder.is_dir() or folder.resolve(strict=True) != folder:
+                        continue
+                    children.append(folder)
+                    path = folder / 'composition.json'
+                    if not path.is_symlink() and path.is_file() and path.resolve(strict=True) == path:
+                        yield path.stat().st_mtime_ns, path
+                except (OSError, RuntimeError):
+                    continue
+        parents = children
+
+
+def _local_publication(folder, root, held_out_audio):
+    """Check all paths used by the receipt before verifying its hashes."""
+    from generation_permits import verify_publication
+
+    output = folder / 'maidata.txt'
+    receipt = folder / 'publication-receipt.json'
+    try:
+        if any(p.is_symlink() or p.resolve(strict=True) != p for p in (output, receipt)):
+            return False
+        document = json.loads(receipt.read_bytes())
+        if document['audio_sha256'] in held_out_audio:
+            return False
+        for name in ('audio', 'validation_report'):
+            path = Path(document[name])
+            if not path.is_relative_to(root) or path.resolve(strict=True) != path:
+                return False
+        return verify_publication(output)
+    except (OSError, RuntimeError, KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def collect_generation_feedback(root, *, architecture=None, limit=32, held_out_audio=()):
     """Freeze facet deficits from recent published charts, bound to output bytes.
 
     The generated text supplies evaluation evidence only. Its notes never enter
     the supervised dataset. Total scores mix missing dimensions and playability
     caps, so only comparable measured facets participate.
     """
-    from generation_permits import verify_publication
-
     root = Path(root).resolve()
-    available = []
-    for path in root.glob('*/composition.json'):
-        try:
-            available.append((path.stat().st_mtime_ns, path.parent.name, path))
-        except FileNotFoundError:
-            continue
-    paths = [entry[-1] for entry in sorted(available, reverse=True)]
     observations = defaultdict(list)
     receipts = []
-    for path in paths:
+    seen = set()
+    for _, path in sorted(_feedback_reports(root), reverse=True):
         if len(receipts) >= limit:
             break
         try:
@@ -76,7 +109,7 @@ def collect_generation_feedback(root, *, architecture=None, limit=32):
         if not isinstance(report, dict) or report.get('schema') != 'mct-chart-score/2-human-calibrated':
             continue
         output = path.parent / 'maidata.txt'
-        if not verify_publication(output):
+        if not _local_publication(path.parent, root, held_out_audio):
             continue
         measured = report.get('dimensions') or {}
         if not isinstance(measured, dict):
@@ -94,6 +127,10 @@ def collect_generation_feedback(root, *, architecture=None, limit=32):
             output_digest = hashlib.sha256(output.read_bytes()).hexdigest()
         except OSError:
             continue
+        # Preview copies must not increase confidence or consume the limit.
+        if output_digest in seen:
+            continue
+        seen.add(output_digest)
         for name, score in facets.items():
             observations[name].append(score)
         receipts.append(dict(composition=str(path.relative_to(root)),

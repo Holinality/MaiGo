@@ -48,9 +48,14 @@ class ContextDataset(SyntaxDataset):
         labeled={(resolve_chart(r['chart']),r['difficulty']):r
                  for r in audit['charts'] if r['status'] in ('verified','weak')}
         self.records=[]; self.references=defaultdict(list); self._reference_cache={}; groups=defaultdict(list)
+        # A held-out song stays excluded from training feedback even if the
+        # export used a different folder, chart difficulty, or generation mode.
+        self.held_out_audio = set()
         with (self.cache/'index.jsonl').open(encoding='utf-8') as stream:
             for line in stream:
                 r=json.loads(line)
+                if r['split']!='train' and r.get('audio_sha256'):
+                    self.held_out_audio.add(r['audio_sha256'])
                 chart_key = resolve_chart(r['chart'])
                 match=labeled.get((chart_key,r['difficulty']))
                 if match is None:

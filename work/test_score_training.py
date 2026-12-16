@@ -1,8 +1,10 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -16,6 +18,89 @@ from quality_score_training import (
 
 
 class ScoreTrainingTests(unittest.TestCase):
+    @staticmethod
+    def _publish(folder, notes, hand, timestamp, track=b"audio fixture"):
+        folder.mkdir(parents=True)
+        output, audio, checked = (folder / n for n in ('maidata.txt', 'track.mp3', 'checked.json'))
+        output.write_text(f'&inote_5=(120){{4}}{notes},E', encoding='utf-8')
+        audio.write_bytes(track)
+        checked.write_text(json.dumps(dict(
+            engine='MaiMuriDX', passed=True, sha256=hashlib.sha256(output.read_bytes()).hexdigest(),
+            parse_errors=0, static_count=0, dynamic_count=0)), encoding='utf-8')
+        write_publication_receipt(output, audio, checked, {}, {}, mode='audio', chart_type='dx')
+        report = dict(schema='mct-chart-score/2-human-calibrated', dimensions=dict(
+            human_likeness=dict(dimensions=dict(hand_ergonomics=dict(score=hand)))))
+        path = folder / 'composition.json'
+        path.write_text(json.dumps(dict(passed=True, transformer=dict(architecture='mert'),
+                                        chart_score=report)), encoding='utf-8')
+        os.utime(path, (timestamp, timestamp))
+        return path
+
+    def test_nested_publications_share_limit_after_content_deduplication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            self._publish(root / 'too' / 'deep' / 'run', '1,5', 99, 106)
+            self._publish(root / 'group' / 'latest', '1,2', 90, 105)
+            self._publish(root / 'copy', '1,2', 10, 104)
+            self._publish(root / 'flat', '2,3', 70, 103)
+            self._publish(root / 'group' / 'older', '3,4', 20, 102)
+            feedback = collect_generation_feedback(root, architecture='mert', limit=2)
+            self.assertEqual([Path(r['composition']) for r in feedback['reports']],
+                             [Path('group/latest/composition.json'), Path('flat/composition.json')])
+            self.assertEqual(feedback['medians']['hand_ergonomics'], 80)
+            self.assertEqual(len(collect_generation_feedback(root)['reports']), 3)
+
+    def test_training_dataset_tracks_both_held_out_splits_before_catalog_filtering(self):
+        from chart_schema_v3 import ALPHABET, SCHEMA
+        from structure_analyzer_v041 import ANALYZER
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp)
+            (cache/'schema.json').write_text(json.dumps(dict(
+                schema=SCHEMA, alphabet=ALPHABET, complete=True, semantic_structure=ANALYZER)))
+            (cache/'audit.json').write_text('{"charts":[]}')
+            rows = [dict(chart=str(cache/f'{i}.txt'), difficulty=5,
+                         audio_sha256=str(i), split=split)
+                    for i,split in enumerate(('train','validation','test'))]
+            (cache/'index.jsonl').write_text('\n'.join(map(json.dumps,rows)),encoding='utf8')
+            data = ContextDataset(cache,'train',cache/'audit.json')
+            self.assertEqual(data.held_out_audio,{'1','2'})
+
+    def test_held_out_music_cannot_steer_training_or_consume_feedback_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            self._publish(root / 'group' / 'val', '1,2', 10, 105, b'val')
+            self._publish(root / 'test', '2,3', 90, 104, b'test')
+            self._publish(root / 'train', '3,4', 55, 103, b'train')
+            held_out = {hashlib.sha256(track).hexdigest() for track in (b'val',b'test')}
+            feedback = collect_generation_feedback(root, held_out_audio=held_out, limit=1)
+            self.assertEqual(feedback['medians']['hand_ergonomics'], 55)
+            self.assertEqual(len(feedback['reports']), 1)
+
+    def test_nested_rejected_publication_does_not_hide_valid_duplicate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            path = self._publish(root / 'group' / 'invalid', '1,2', 90, 105)
+            (path.parent / 'track.mp3').write_bytes(b'changed')
+            self._publish(root / 'flat', '1,2', 10, 104)
+            feedback = collect_generation_feedback(root, limit=1)
+            self.assertEqual(feedback['medians']['hand_ergonomics'], 10)
+
+    def test_redirected_directories_and_publication_files_are_ignored(self):
+        # Exercise resolve-based junction checks even without symlink privileges.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve() / 'generated'
+            folder = root / 'group' / 'run'
+            self._publish(folder, '1,2', 90, 105)
+            original = Path.resolve
+            for redirected in (folder.parent, folder, folder / 'composition.json', folder / 'maidata.txt',
+                               folder / 'publication-receipt.json', folder / 'checked.json', folder / 'track.mp3'):
+                def resolve(path, *args, **kwargs):
+                    if path == redirected:
+                        return root.parent / 'outside'
+                    return original(path, *args, **kwargs)
+                with self.subTest(redirected=redirected), patch.object(Path, 'resolve', resolve):
+                    self.assertEqual(collect_generation_feedback(root)['reports'], [])
+
     def test_feedback_uses_measured_facets_and_bound_publications(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

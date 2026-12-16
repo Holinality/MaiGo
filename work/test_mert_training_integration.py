@@ -164,6 +164,16 @@ class MERTTrainingIntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(resumed['next_epoch'], 3)
                 self.assertGreater(resumed['updates'], saved['updates'])
+                for folder, epoch in ((first, 1), (second, 2)):
+                    progress = json.loads((folder / 'progress.json').read_text(encoding='utf-8'))
+                    history = (folder / 'history.jsonl').read_text(encoding='utf-8').splitlines()
+                    row = json.loads(history[-1])
+                    self.assertEqual(row['epoch'], epoch)
+                    for key in ('validation_rhythm_loss', 'validation_mert_rhythm_loss',
+                                'validation_mert_plan_loss'):
+                        self.assertGreater(row[key], 0.)
+                        self.assertTrue(np.isfinite(row[key]))
+                        self.assertEqual(progress[key], row[key])
 
                 from generate_context_v4 import InferenceTransformer060, load_model
 

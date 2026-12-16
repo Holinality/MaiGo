@@ -9,7 +9,7 @@ from collections import defaultdict
 import math
 import torch
 from torch.nn import functional as F
-from musical_model import musical_loss
+from musical_model import musical_loss_tensors, loss_metric_rows
 from context_objective_version import (ARTICULATION_DISTRIBUTION_OBJECTIVES,
                                        ARTICULATION_OBJECTIVE_VERSION, OBJECTIVE_VERSION,
                                        HAND_FLOW_OBJECTIVES, HAND_REACH_OBJECTIVES, SAMPLEWISE_OBJECTIVES,
@@ -464,10 +464,11 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
     unpadded_single=(samplewise and len(target)==1
                      and (bar_lengths is None or bar_lengths[0]==plan_valid.shape[1]))
     if quality_weights is None and (not samplewise or unpadded_single):
-        return _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
+        loss,parts=_context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
             section_roles,bar_audio,counterfactual_plan,counterfactual_different,
             counterfactual_mert_plan,counterfactual_mert_different,objective_version,hand_flow_weights,hand_reach_pairs,
             tempo_examples)
+        return loss,loss_metric_rows([parts])[0]
 
     if samplewise:
         count=len(target)
@@ -489,7 +490,8 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
 
     logits=predictions['token']
     total=logits.flatten()[:1].float().sum()*0 if samplewise else logits.sum()*0
-    parts={}
+    rows=[]
+    scales=[]
     def at(value,index):return value[index:index+1] if value is not None else None
     for index,weight in enumerate(weights):
         if not weight:continue
@@ -504,7 +506,10 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
             bars(counterfactual_mert_plan),at(counterfactual_mert_different,index),
             objective_version,at(hand_flow_weights,index),at(hand_reach_pairs,index),at(tempo_examples,index))
         total=total+loss*weight
-        metric_weight=float(weight)
+        rows.append(detail)
+        scales.append(float(weight))
+    parts={}
+    for metric_weight,detail in zip(scales,loss_metric_rows(rows)):
         for key,value in detail.items():parts[key]=parts.get(key,0.)+value*metric_weight
     metric_denominator=float(denominator)
     return total/denominator,{key:value/metric_denominator for key,value in parts.items()}
@@ -517,7 +522,7 @@ def _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,
     # Full-chart hold occupancy and impossible slide endpoints are proven
     # negatives from the cache. Strengthen that signal in hand-flow training.
     constraint_weight = .22 if objective_version in HAND_FLOW_OBJECTIVES else .1
-    base,parts=musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
+    base,parts=musical_loss_tensors(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
                             constraint_weight=constraint_weight)
     transition,allocation,budget=structure_objectives(predictions['plan'],plan_target,plan_valid)
     family_budget,configuration_relation=configuration_objectives(predictions['plan'],plan_target,plan_valid)
@@ -542,16 +547,16 @@ def _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,
     counterfactual=(audio_counterfactual_loss(predictions['plan'],counterfactual_plan,plan_target,
                                               plan_valid,counterfactual_different)
                     if counterfactual_plan is not None else predictions['plan'].sum()*0)
-    parts.update(transition=float(transition.detach()),allocation=float(allocation.detach()),budget=float(budget.detach()))
-    parts.update(family_budget=float(family_budget.detach()),configuration_relation=float(configuration_relation.detach()))
-    parts['plan_domain']=float(domain.detach())
-    parts['section_contrast']=float(contrast.detach())
-    parts['semantic_role_contrast']=float(semantic.detach())
-    parts['mert_chart_alignment']=float(mert_chart.detach())
-    parts['mert_rhythm_alignment']=float(mert_rhythm.detach())
-    parts['mert_counterfactual']=float(mert_counterfactual.detach())
-    parts['audio_transition']=float(audio_transition.detach())
-    parts['audio_counterfactual']=float(counterfactual.detach())
+    parts.update(transition=transition.detach(),allocation=allocation.detach(),budget=budget.detach())
+    parts.update(family_budget=family_budget.detach(),configuration_relation=configuration_relation.detach())
+    parts['plan_domain']=domain.detach()
+    parts['section_contrast']=contrast.detach()
+    parts['semantic_role_contrast']=semantic.detach()
+    parts['mert_chart_alignment']=mert_chart.detach()
+    parts['mert_rhythm_alignment']=mert_rhythm.detach()
+    parts['mert_counterfactual']=mert_counterfactual.detach()
+    parts['audio_transition']=audio_transition.detach()
+    parts['audio_counterfactual']=counterfactual.detach()
     total=base+.1*transition+.05*allocation+.08*budget+.08*family_budget+.05*configuration_relation+.05*domain+.15*contrast+.25*semantic
     total=total+.16*mert_chart+.04*mert_rhythm
     if counterfactual_mert_plan is not None:
@@ -565,40 +570,40 @@ def _context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,
         distribution,variation=role_expression_loss(predictions['plan'],plan_target,section_roles,plan_valid)
         configuration=configuration_token_loss(predictions['token'],target,
                                               distinguish_touch_end=objective_version in TOUCH_ZONE_OBJECTIVES)
-        parts.update(role_distribution=float(distribution.detach()),role_variation=float(variation.detach()),
-                     configuration_tokens=float(configuration.detach()))
+        parts.update(role_distribution=distribution.detach(),role_variation=variation.detach(),
+                     configuration_tokens=configuration.detach())
         total=total+.2*distribution+.08*variation+.08*configuration
     if objective_version in (ARTICULATION_OBJECTIVE_VERSION,*HAND_FLOW_OBJECTIVES):
         articulation = phrase_articulation_loss(predictions['plan'], plan_target, section_roles, plan_valid)
-        parts['phrase_articulation'] = float(articulation.detach())
+        parts['phrase_articulation'] = articulation.detach()
         total = total + .18 * articulation
     if objective_version in HAND_FLOW_OBJECTIVES:
         flow, geometry = hand_flow_losses(predictions['plan'], plan_target, plan_valid,
                                           predictions['token'], target, hand_flow_weights)
-        parts.update(hand_flow=float(flow.detach()), hand_geometry=float(geometry.detach()))
+        parts.update(hand_flow=flow.detach(), hand_geometry=geometry.detach())
         total = total + .15 * flow + .10 * geometry
     if objective_version in HAND_REACH_OBJECTIVES:
         parts['hand_reach']=0.
         if hand_reach_pairs is not None:
             reach=hand_reach_loss(predictions['token'],target,hand_reach_pairs)
-            parts['hand_reach']=float(reach.detach())
+            parts['hand_reach']=reach.detach()
             total=total+.12*reach
     if objective_version == TEMPO_HAND_OBJECTIVE and tempo_examples is not None:
         recovery = tempo_hand_loss(predictions['token'],target,tempo_examples)
-        parts['tempo_hand']=float(recovery.detach())
+        parts['tempo_hand']=recovery.detach()
         total=total+.14*recovery
     if objective_version in ARTICULATION_DISTRIBUTION_OBJECTIVES:
         allocation, transition, contrast = articulation_distribution_loss(
             predictions['plan'], plan_target, section_roles, plan_valid)
-        parts.update(articulation_allocation=float(allocation.detach()),
-                     articulation_transition=float(transition.detach()),
-                     articulation_role_contrast=float(contrast.detach()))
+        parts.update(articulation_allocation=allocation.detach(),
+                     articulation_transition=transition.detach(),
+                     articulation_role_contrast=contrast.detach())
         total = total + .10 * allocation + .10 * transition + .15 * contrast
         if 'mert_plan' in predictions:
             allocation, transition, contrast = articulation_distribution_loss(
                 predictions['mert_plan'], plan_target, section_roles, plan_valid)
-            parts.update(mert_articulation_allocation=float(allocation.detach()),
-                         mert_articulation_transition=float(transition.detach()),
-                         mert_articulation_role_contrast=float(contrast.detach()))
+            parts.update(mert_articulation_allocation=allocation.detach(),
+                         mert_articulation_transition=transition.detach(),
+                         mert_articulation_role_contrast=contrast.detach())
             total = total + .05 * allocation + .05 * transition + .075 * contrast
     return total,parts

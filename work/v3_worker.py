@@ -413,7 +413,8 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
         from quality_score_training import collect_generation_feedback
         feedback=(restored_score_feedback if restored_score_feedback is not None else
                   collect_generation_feedback(Path(__file__).parents[1]/'output-mct-v4'/'generated',
-                                              architecture=checkpoint_schema))
+                                              architecture=checkpoint_schema,
+                                              held_out_audio=getattr(train_data,'held_out_audio',())))
         def score_progress(completed,total):
             report.update(stage='load_features',
                           message=f'训练评分已处理 {completed}/{total} 张谱面')
@@ -706,6 +707,7 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
                 epoch_checkpoint=save(epoch+1,0,pending_validation=dict(
                     epoch=epoch,batches=training_batches,loss_sum=total,tokens=tokens_total))
             model.eval();vtotal=vcount=vtoken=vplan=vconfiguration=0
+            vrhythm=vmert_rhythm=vmert_plan=0.
             val_hand_reach_sum=val_hand_reach_windows=0
             val_hand_reach_pairs=val_hand_reach_wins=0
             val_tempo_sum=val_tempo_windows=0
@@ -787,6 +789,10 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
                     vcount+=count;vtotal+=float(loss)*count
                     vtoken+=float(validation_parts.get('token',0.))*count
                     vplan+=float(validation_parts.get('plan',0.))*count
+                    vrhythm+=float(validation_parts['rhythm'])*count
+                    if mert_mode:
+                        vmert_rhythm+=float(validation_parts['mert_rhythm_alignment'])*count
+                        vmert_plan+=float(validation_parts['mert_chart_alignment'])*count
                     vconfiguration+=float(validation_parts.get('configuration_tokens',0.))*count
                     val_hand_reach_sum+=validation_parts.get('hand_reach',0.)*count
                     val_tempo_sum+=validation_parts.get('tempo_hand',0.)*count
@@ -799,6 +805,12 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
             validation_loss=vtotal/max(vcount,1)
             validation_token_loss=vtoken/max(vcount,1)
             validation_plan_loss=vplan/max(vcount,1)
+            # Report the fused rhythm and MERT probes separately. They share
+            # the plan loss denominator and do not alter checkpoint selection.
+            head_metrics=dict(
+                validation_rhythm_loss=vrhythm/vcount if vcount else None,
+                validation_mert_rhythm_loss=vmert_rhythm/vcount if mert_mode and vcount else None,
+                validation_mert_plan_loss=vmert_plan/vcount if mert_mode and vcount else None)
             validation_configuration_loss=vconfiguration/max(vcount,1)
             validation_hand_reach_loss=(val_hand_reach_sum/val_hand_reach_windows if val_hand_reach_windows else None)
             validation_tempo_loss=val_tempo_sum/val_tempo_windows if val_tempo_windows else None
@@ -833,7 +845,7 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
                 save(epoch+1,0)
             report.update(validation_loss=validation_loss,
                           validation_token_loss=validation_token_loss,
-                          validation_plan_loss=validation_plan_loss,
+                          validation_plan_loss=validation_plan_loss,**head_metrics,
                           validation_configuration_loss=validation_configuration_loss,
                           validation_hand_reach_loss=validation_hand_reach_loss,
                           validation_tempo_loss=validation_tempo_loss,
@@ -845,7 +857,7 @@ def train(config,cache,output,report,benchmark=False,*,cache_audit=None):
             with (output/'history.jsonl').open('a',encoding='utf-8') as log:
                 log.write(json.dumps(dict(epoch=epoch,train_loss=total/max(loss_count,1),loss_basis=loss_basis,
                     validation_loss=validation_loss,validation_token_loss=validation_token_loss,
-                    validation_plan_loss=validation_plan_loss,
+                    validation_plan_loss=validation_plan_loss,**head_metrics,
                     validation_configuration_loss=validation_configuration_loss,
                     validation_hand_reach_loss=validation_hand_reach_loss,
                     validation_tempo_loss=validation_tempo_loss,

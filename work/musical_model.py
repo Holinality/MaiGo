@@ -61,11 +61,32 @@ def constraint_loss(logits,forbidden_tokens):
     mass=(probabilities*forbidden_tokens[active]).sum(-1)
     return -torch.log1p(-mass.clamp(max=1-1e-6)).mean()
 
+def loss_metric_rows(rows):
+    """Convert detached scalar logs to Python numbers in one device transfer.
+
+    Keep the original Python weighting order and precision on the host. A
+    missing loss can have a literal 0. instead of a tensor (e.g. empty bar).
+    """
+    tensors = [v for row in rows for v in row.values() if isinstance(v, torch.Tensor)]
+    if tensors and tensors[0].is_cuda:
+        numbers = iter(torch.stack(tensors).tolist())
+    else:
+        numbers = map(float, tensors)
+    return [{k:next(numbers) if isinstance(v,torch.Tensor) else v
+             for k,v in row.items()} for row in rows]
+
+
 def musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens=None,*,constraint_weight=.1):
+    loss,parts=musical_loss_tensors(predictions,target,plan_target,rhythm_target,plan_valid,
+                                    forbidden_tokens,constraint_weight=constraint_weight)
+    return loss,loss_metric_rows([parts])[0]
+
+
+def musical_loss_tensors(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens=None,*,constraint_weight=.1):
     token=F.cross_entropy(predictions['token'].flatten(0,1),target.flatten(),ignore_index=0)
     constraint=constraint_loss(predictions['token'],forbidden_tokens)
     valid=plan_valid.bool()
-    if not valid.any():return token+constraint_weight*constraint,dict(token=float(token.detach()),plan=0.,rhythm=0.,joint=0.,constraint=float(constraint.detach()))
+    if not valid.any():return token+constraint_weight*constraint,dict(token=token.detach(),plan=0.,rhythm=0.,joint=0.,constraint=constraint.detach())
     predicted=predictions['plan'][valid].float();expected=plan_target[valid].float()
     plan=F.smooth_l1_loss(predicted,expected)
     rhythm_valid=valid & (rhythm_target.sum(-1)>0)
@@ -74,4 +95,4 @@ def musical_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
     centered_p=predicted-predicted.mean(0);centered_t=expected-expected.mean(0)
     joint=F.mse_loss(centered_p.T@centered_p/max(1,len(predicted)),centered_t.T@centered_t/max(1,len(expected)))
     total=token+.2*plan+.1*rhythm+.05*joint+constraint_weight*constraint
-    return total,dict(token=float(token.detach()),plan=float(plan.detach()),rhythm=float(rhythm.detach()),joint=float(joint.detach()),constraint=float(constraint.detach()))
+    return total,dict(token=token.detach(),plan=plan.detach(),rhythm=rhythm.detach(),joint=joint.detach(),constraint=constraint.detach())
