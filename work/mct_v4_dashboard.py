@@ -10,6 +10,7 @@ import zipfile
 import psutil
 from app_version import APP_NAME, VERSION
 from core_version import BASELINE_ENGINE, CORE_VERSION, TRANSFORMER_ENGINE
+from model_registry import is_generation_only, require_training_checkpoint
 from runtime_python import python_executable
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -51,17 +52,19 @@ def atomic(path,value):
     write_atomic(Path(path),value)
 
 
-def audit_training_source(source, catalog_dir):
+def audit_training_source(source, catalog_dir, *, local_levels=False):
     """Pin exact matches and separately label usable community charts.
 
     Local display levels are approximate. Missing SD/DX tags remain unknown;
     they are never represented as verified constants or guessed DX charts.
     """
     from chart_catalog import audit as build_audit
+    if type(local_levels) is not bool or (local_levels and catalog_dir is not None):
+        raise ValueError('本地等级模式不能同时使用定数目录')
     if catalog_dir is None:
-        if Path(source).resolve() != (ROOT/'examples'/'training-demo').resolve():
-            raise ValueError('缺少标准/DX 与真实定数核对报告，请按 docs/INSTALLATION.md 准备训练定数目录')
-        # The bundled, synthetic demo has no official chart identities.
+        if not local_levels and Path(source).resolve() != (ROOT/'examples'/'training-demo').resolve():
+            raise ValueError('缺少标准/DX 与真实定数核对报告。可勾选“使用本地等级”或按 docs/INSTALLATION.md 准备训练定数目录')
+        # The synthetic demo and explicit offline mode have no verified identities.
         # Resolve nothing as verified, and retain only explicit local labels.
         snapshot=dict(charts=[],retrieved_at=None)
     else:
@@ -71,7 +74,7 @@ def audit_training_source(source, catalog_dir):
         snapshot=json.loads(snapshot_file.read_text(encoding='utf-8'))
     report=build_audit(source,snapshot)
     if catalog_dir is None:
-        report['local_demo_only']=True
+        report['local_levels_only' if local_levels else 'local_demo_only']=True
     if not report['charts']:
         raise ValueError('训练目录中没有可识别的谱面，未开始切片')
     weak=0
@@ -139,6 +142,7 @@ def status():
     bank,ready=artifacts();rec=read(RECORD);folder=Path(rec['folder']) if rec.get('folder') else None
     checkpoints=transformer_checkpoints()
     generation_checkpoints=[item for item in checkpoints if generation_ready(item)]
+    training_checkpoints=[item for item in checkpoints if not is_generation_only(item)]
     from model_import import external_engine_item
     imported=external_engine_item((TRANSFORMER_SCHEMA,))
     if imported and generation_ready(imported):
@@ -193,7 +197,7 @@ def status():
                 progress_stalled=progress_stalled,bank=bank,checkpoint=ready.get('checkpoint'),
                 view=view(state,evaluation),job_folder=str(folder) if folder else '',
                 ready=ready,overview=overview(BASE),config=saved,log=log,
-                evaluation=evaluation,transformer_checkpoints=checkpoints,transformer_schema=TRANSFORMER_SCHEMA,
+                evaluation=evaluation,transformer_checkpoints=training_checkpoints,transformer_schema=TRANSFORMER_SCHEMA,
                 generation_checkpoints=generation_checkpoints,
                 generation_engines=engines,
                 default_generation_checkpoint=default_generation_checkpoint,
@@ -270,6 +274,9 @@ def describe_generation_modes(item):
     item['capabilities']=(permit.get('capabilities',[]) if permit else
         [f'{kind}:{mode}:d{difficulty}' for kind in ('standard','dx')
          for mode in ('audio','fit') for difficulty in range(1,8)])
+    if item.get('song_planner_schema'):
+        allowed={f'dx:{mode}:d{d}' for mode in ('audio','fit') for d in range(2,7)}
+        item['capabilities']=[cap for cap in item['capabilities'] if cap in allowed]
 
 
 def transformer_checkpoints(certified_only=False, *, generation_only=False):
@@ -316,7 +323,11 @@ def transformer_checkpoints(certified_only=False, *, generation_only=False):
             mechanism=('MERT + 原生双流' if item['schema']==TRANSFORMER_SCHEMA else
                        '强化规划/长音' if item.get('learning_profile')=='plan-sustain-v1' else '基础机制')
             best_mark=' · 验证最佳' if item.get('is_best') else ''
-            item['label']=f"{CORE_VERSION} · {version} · {mechanism} · {folder.name} · 第 {item['next_epoch']} 轮 / Batch {item['next_batch']} · {item['updates']} 次更新{best_mark} · {state}"
+            if is_generation_only(item):
+                head=' + 全曲规划' if item.get('song_planner_schema') is not None else ''
+                item['label']=f"{CORE_VERSION} · {version} · {mechanism}{head} · 仅生成 · {folder.name} · {state}"
+            else:
+                item['label']=f"{CORE_VERSION} · {version} · {mechanism} · {folder.name} · 第 {item['next_epoch']} 轮 / Batch {item['next_batch']} · {item['updates']} 次更新{best_mark} · {state}"
             items.append(item)
     return decorate_checkpoints(ROOT,sorted(items,key=lambda x:(x['updates'],x.get('saved_at',0)),reverse=True))
 
@@ -350,7 +361,11 @@ def add_newer_external_checkpoint(checkpoints, imported):
 def select_finetune_checkpoint(candidates,requested='',source=None):
     if requested:
         wanted=str(Path(requested).resolve()).casefold()
-        return next((item for item in candidates if str(Path(item['path']).resolve()).casefold()==wanted),None)
+        selected=next((item for item in candidates if str(Path(item['path']).resolve()).casefold()==wanted),None)
+        if selected:
+            require_training_checkpoint(selected)
+        return selected
+    candidates=[item for item in candidates if not is_generation_only(item)]
     # Updates restart at zero on finetune. Sorting by updates alone hides a
     # completed adaptation behind its older pretraining checkpoint.
     completed=[]
@@ -378,6 +393,11 @@ def action(name,data):
     if name=='transformer-upgrade':raise ValueError('0.6 MERT 需要重新切片并提取双流缓存')
     if name not in ('build','train','both','save','transformer','transformer-both','transformer-upgrade','transformer-resume','transformer-finetune'):raise ValueError('未知 MCT 操作')
     data=dict(data)
+    # Opt in per launch. Do not persist this override in saved defaults or
+    # change the pinned source audit of an existing training checkpoint.
+    local_levels=data.pop('local_levels',False)
+    if type(local_levels) is not bool or (local_levels and name not in ('transformer','transformer-both','transformer-finetune')):
+        raise ValueError('本地等级选项只适用于双流新训和微调')
     selected=None
     init_checkpoint=None
     if name=='transformer-finetune':
@@ -389,6 +409,7 @@ def action(name,data):
         requested=str(Path(data.pop('checkpoint','')).resolve()).casefold()
         selected=next((item for item in transformer_checkpoints() if item['path'].casefold()==requested),None)
         if not selected:raise ValueError('请选择完整的 Transformer 检查点；不会回退到从头训练')
+        require_training_checkpoint(selected)
         from context_objective_version import SUPPORTED_OBJECTIVES
         if selected.get('objective_version') not in (*SUPPORTED_OBJECTIVES,None):
             raise ValueError('未知检查点训练目标，不能续训')
@@ -453,8 +474,11 @@ def action(name,data):
             if not audit.is_file():raise ValueError('续训所需原定数核对快照缺失')
             if config['epochs']<selected['next_epoch']:raise ValueError('所填总轮数已完成，请增加总轮数')
         else:
-            audits=sorted(BASE.glob('catalog-*/audit.json'),key=lambda p:p.stat().st_mtime,reverse=True)
-            source_audit=audit_training_source(config['source'],audits[0].parent if audits else None)
+            if local_levels:
+                source_audit=audit_training_source(config['source'],None,local_levels=True)
+            else:
+                audits=sorted(BASE.glob('catalog-*/audit.json'),key=lambda p:p.stat().st_mtime,reverse=True)
+                source_audit=audit_training_source(config['source'],audits[0].parent if audits else None)
         stamp=time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%1000000)
         folder=BASE/stamp
         previous_cache=config.get('cache','')
@@ -519,6 +543,8 @@ def action(name,data):
             f'已开始 {VERSION} 多尺度重切片，校验通过后自动训练 Transformer' if name=='transformer-both' else
             f'已开始升级缓存，校验通过后自动训练 {VERSION} Transformer' if name=='transformer-upgrade'
             else f'已从零启动 {VERSION} Transformer 训练')
+        if source_audit and source_audit.get('local_levels_only'):
+            message+='（使用谱面本地近似等级，未核对官方定数）'
         if source_audit and source_audit.get('local_demo_only'):
             message+='（合成示例仅使用本地难度弱标签）'
         return dict(ok=True,pid=child.pid,folder=str(folder),cache=config['cache'],message=message)

@@ -11,6 +11,22 @@ from training_fixed_clock import _kernel, annotate
 
 
 class FixedClockTrainingTests(unittest.TestCase):
+    def test_standalone_worker_requires_installed_checker(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import training_fixed_clock as clock
+        with TemporaryDirectory() as tmp, patch.object(clock, '__file__', str(Path(tmp)/'training_fixed_clock.py')), \
+                patch.object(clock, 'NativeStateKernel') as ctor:
+            with self.assertRaisesRegex(FileNotFoundError,'fetch_checker'):
+                clock._kernel.__wrapped__()
+            engine = Path(tmp)/'checker'
+            engine.mkdir()
+            (engine/'UPSTREAM.json').write_text('{}')
+            (engine/'judge.py').touch()
+            clock._kernel.__wrapped__()
+            ctor.assert_called_once_with(engine, difficulty=5)
+
     def test_slide_from_earlier_window_supervises_fixed_attack(self):
         body = '(120){16}1-5[4:1]' + ',' * 9 + '3,E'
         cells = parse_chart('&inote_5=' + body, 5)

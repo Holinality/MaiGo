@@ -69,10 +69,11 @@ class ContextChartTransformer(MusicalChartTransformer):
 
     def encode_context(self, audio, audio_lengths, global_audio, metadata, bar_audio,
                        bar_lengths, chart_type, prior_phrase, reference_phrase, section_roles,
-                       sustain_state=None,sustain_lengths=None,plan_target=None,plan_valid=None,plan_teacher_mix=0.):
-        if chart_type.dtype != torch.long or chart_type.ndim != 1 or torch.any((chart_type < 0) | (chart_type > 2)):
+                       sustain_state=None,sustain_lengths=None,plan_target=None,plan_valid=None,plan_teacher_mix=0.,
+                       _host_checked=False):
+        if not _host_checked and (chart_type.dtype != torch.long or chart_type.ndim != 1 or torch.any((chart_type < 0) | (chart_type > 2))):
             raise ValueError('chart_type must be 0=standard, 1=DX or 2=unknown for weak-label training')
-        if section_roles.dtype != torch.long or section_roles.shape!=bar_audio.shape[:2] or torch.any((section_roles<0)|(section_roles>=11)):
+        if not _host_checked and (section_roles.dtype != torch.long or section_roles.shape!=bar_audio.shape[:2] or torch.any((section_roles<0)|(section_roles>=11))):
             raise ValueError('section_roles must be one semantic role per musical bar')
         memory, padding, _ = self.encode_multiscale_memory(
             audio, audio_lengths, global_audio, metadata, bar_audio, bar_lengths)

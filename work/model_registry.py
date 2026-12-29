@@ -22,6 +22,17 @@ NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,63}\Z')
 REVISION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z')
 
 
+def is_generation_only(item):
+    """Shared by catalog metadata and the actual training checkpoint loader."""
+    return (bool(item.get('generation_only')) or item.get('song_planner_schema') is not None
+            or item.get('song_planner') is not None)
+
+
+def require_training_checkpoint(item):
+    if is_generation_only(item):
+        raise ValueError('该模型仅用于生成，续训或后训练请选择原始训练检查点')
+
+
 def registry_path(root):
     return Path(root) / 'models' / 'registry.json'
 

@@ -84,6 +84,29 @@ class ChartTransformerV2(nn.Module):
                                              norm=nn.LayerNorm(d))
         self.heads = nn.ModuleDict({name: nn.Linear(d, size) for name, size in FIELD_SIZES.items()})
         self.register_buffer("_causal_mask", None, persistent=False)
+        self._training_causal_hint = False
+
+    def training_causal_padding(self, previous, previous_padding, target):
+        """Check a token minibatch on the host before its nonblocking transfer.
+
+        A real query cannot attend to a suffix of PAD keys under a causal
+        mask. Dropping that redundant mask may change ignored PAD outputs.
+        The labels alone cannot certify this: a supervised suffix may follow
+        a real teacher-forced prefix whose labels were deliberately zeroed.
+        """
+        tokens = previous.get("token")
+        if (not self.training or tokens is None or previous_padding is None
+                or any(t.device.type != "cpu" for t in (tokens, target, previous_padding))
+                or previous_padding.dtype != torch.bool or tokens.ndim != 2
+                or tokens.size(1) == 0 or tokens.shape != target.shape
+                or tokens.shape != previous_padding.shape):
+            return previous_padding
+        pad = previous_padding
+        if (not torch.equal(pad, tokens.eq(0)) or pad[:, 0].any()
+                or (pad[:, :-1] & ~pad[:, 1:]).any() or (pad & target.ne(0)).any()):
+            return previous_padding
+        self._training_causal_hint = True
+        return None
 
     def encode_audio(self, audio: torch.Tensor, audio_lengths: torch.Tensor,
                      global_audio: torch.Tensor, metadata: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -122,9 +145,16 @@ class ChartTransformerV2(nn.Module):
                 mask = nn.Transformer.generate_square_subsequent_mask(capacity, device=target.device)
             self._causal_mask = mask
         causal = mask[:length, :length]
-        decoded = self.decoder(target, memory, tgt_mask=causal,
-                               tgt_key_padding_mask=previous_padding,
-                               memory_key_padding_mask=memory_padding)
+        if self.training and self._training_causal_hint and previous_padding is None:
+            # Keep the real triangular mask for MHA versions that require
+            # one. The explicit hint bypasses the decoder's device-side
+            # mask comparison. The memory is never assumed causal or dense.
+            decoded = self.decoder(target, memory, tgt_mask=causal, tgt_is_causal=True,
+                                   memory_key_padding_mask=memory_padding)
+        else:
+            decoded = self.decoder(target, memory, tgt_mask=causal,
+                                   tgt_key_padding_mask=previous_padding,
+                                   memory_key_padding_mask=memory_padding)
         return {name: head(decoded) for name, head in self.heads.items()}
 
 

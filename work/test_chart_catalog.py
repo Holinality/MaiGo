@@ -30,6 +30,27 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'snapshot.json'):
                 audit_training_source(demo,Path(tmp)/'broken-catalog')
 
+    def test_explicit_local_levels_keep_approximate_provenance(self):
+        with TemporaryDirectory() as tmp:
+            src=Path(tmp)
+            song=src/'[DX] Local'
+            song.mkdir()
+            (song/'maidata.txt').write_text('&title=Local\n&lv_5=13+\n&inote_5=(120){4}1,E\n',encoding='utf8')
+            report=audit_training_source(src,None,local_levels=True)
+            self.assertTrue(report['local_levels_only'])
+            self.assertNotIn('local_demo_only',report)
+            self.assertEqual(report['counts'],{'weak':1})
+            chart=report['charts'][0]
+            self.assertEqual((chart['constant'],chart['chart_type']),(13.5,'dx'))
+            self.assertEqual(chart['level_source'],'local_display_approximation')
+            for bad in ('false',1,None):
+                with self.assertRaises(ValueError):
+                    audit_training_source(src,None,local_levels=bad)
+            with self.assertRaises(ValueError):
+                audit_training_source(src,src,local_levels=True)
+            with self.assertRaisesRegex(ValueError,'核对报告'):
+                audit_training_source(src,None)
+
     def test_selected_source_is_audited_before_training(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp); catalog=root/'catalog'

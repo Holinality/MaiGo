@@ -104,6 +104,9 @@ def check_qml():
         system = Property("QVariantMap", lambda _: {}, notify=systemChanged)
         connected = Property(bool, lambda _: False, notify=connectedChanged)
         actionPending = Property(bool, lambda _: False, notify=actionPendingChanged)
+        musicLabelsActive = Property(bool, lambda _: False, constant=True)
+        musicLabelsReady = Property(bool, lambda _: False, constant=True)
+        musicLabelsMessage = Property(str, lambda _: "", constant=True)
 
         @Slot()
         def start(self):

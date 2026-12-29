@@ -355,6 +355,7 @@ class PhraseMemory:
             if (complete and here==there and index==reference+1 and similarity>=.60
                     and not source.get('bar_return') and not source.get('abac_style')
                     and not source.get('touch_sweep') and not source.get('tap_route')
+                    and not source.get('accent_motion')
                     and not source.get('donor_blocks') and not is_fallback_mirror(source)):
                 group = list(zip(here,source['events']))
                 if (not _crosses(group,8,prior,prior_clock)
@@ -425,7 +426,8 @@ class PhraseMemory:
                     continue
                 quotas = {IDENTITY:1, LEFT_RIGHT:4, HALF_TURN:2}
                 for cost,row in ordered[:24]:
-                    if (row.get('abac_style') or row.get('touch_sweep') or row.get('tap_route') or row.get('donor_blocks')
+                    if (row.get('abac_style') or row.get('touch_sweep') or row.get('tap_route')
+                            or row.get('accent_motion') or row.get('donor_blocks')
                             or len(row['events'])!=len(here)
                             or _crosses(list(zip(beats,row['events'])),boundary,current,current_clock)):
                         continue

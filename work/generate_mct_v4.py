@@ -39,6 +39,12 @@ from hand_flow import HandFlow
 from tempo_playability import TempoGuard, report as tempo_report
 from phrase_configuration import configuration_reuse_cost, phrase_motifs
 from phrase_dialogue import PhraseDialogue, is_fallback_mirror
+from touch_spacing import prepare_spacing, touch_targets
+from phrase_continuity import prepare_join, pulse_costs
+from section_planner import build_plan
+from passage_search import PassageSearch, held_context
+from section_echo import planned_echoes
+from accent_motion import motion_choices
 from section_expression import anchor_section_repeats, build_section_expression
 from mct_game_versions import GAME_VERSIONS, parse_game_version, phrase_supported, validate_version_type
 
@@ -183,6 +189,9 @@ class Composer:
         return self.transition_cache[key]
 
     def target(self, audio, start, end, bpm):
+        plan=getattr(self,'section_plan',None)
+        if self._target_audio is audio and plan is not None and start in plan.targets:
+            return plan.targets[start].copy()
         if self._target_audio is not audio:
             self._target_audio=audio
             self._base_targets.clear()
@@ -205,7 +214,12 @@ class Composer:
         expression = getattr(self, 'section_expression', None)
         target = expression.apply(target,start,end) if expression else target
         music = getattr(self,'music_plan',None)
-        return music.target(target,start) if music is not None else target
+        if music is not None:
+            target = music.target(target,start)
+        spacing = getattr(self,'touch_targets',{}).get(start)
+        if spacing:
+            target[4] = min(target[4],spacing['target'])
+        return target
 
     def shortlist(self,audio,start,end,bpm,*,count=None,banned=(),limit=24,audio_end=False,source_beats=None,
                   note_end_seconds=None,locked_beats=None,source_clock=None,tail_limit_beats=None):
@@ -232,6 +246,7 @@ class Composer:
                         choices = guard.tap_choices(segment_index,choices,self,banned)
             if music is not None:
                 choices = music.alternatives(segment_index,choices,self,banned)
+                choices = motion_choices(segment_index,choices,self,banned,target)
             regular = [item for item in choices if not is_fallback_mirror(item[1])]
             reserve = [item for item in choices if is_fallback_mirror(item[1])]
             if hand_ranking is not None:
@@ -453,8 +468,11 @@ class TransformerProfile:
         if music_plan is None:
             self.load_semantics(audio_path,mert_model)
         intervals=self.bar_intervals or [(offset+i*4*60/bpm,offset+(i+1)*4*60/bpm) for i in range(len(bars))]
-        from local_audio_plan_v4 import local_plan_windows
-        windows=local_plan_windows(intervals,duration)
+        from local_audio_plan_v4 import local_plan_windows, window_contributions
+        whole=hasattr(self.model,'song_planner')
+        windows=[] if whole else local_plan_windows(intervals,duration)
+        margin=2.
+        mix=[] if whole else window_contributions(intervals,windows,structure_segments,margin)
         if hasattr(self.model,'set_mert_bar_features'):
             self.model.set_mert_bar_features(intervals)
         common=dict(global_audio=torch.tensor(global_audio_plan(audio)[None],device=self.device),
@@ -467,22 +485,34 @@ class TransformerProfile:
         if music_plan is not None and hasattr(self.model,'prepare_song_heads'):
             from music_fusion import DualMusic
             fusion = DualMusic(music_plan,intervals,source_cells)
-            rhythm_logits = np.empty((len(bars),16),np.float32)
+            rhythm_logits = np.zeros((len(bars),16),np.float32)
             bias = dict(bar_guidance=torch.as_tensor(fusion.plan_bias,device=self.device),
                         rhythm_guidance=torch.as_tensor(fusion.rhythm_bias,device=self.device))
         amp=torch.autocast('cuda',dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if self.device.type=='cuda' and torch.cuda.get_device_capability()[0]>=7 else __import__('contextlib').nullcontext()
-        with torch.inference_mode(),amp:
+        if whole:
+            # One chart-independent pass. No local prediction is stitched or
+            # used as a prior. Acoustic edit biases are applied only afterwards.
+            plan,rhythm=self.model.predict_whole_song(audio,bars,intervals,self.level,
+                                                       self.difficulty,source_cells)
+            assembled=plan[0].float().cpu().numpy().copy()
             if fusion is not None:
+                assembled+=fusion.plan_bias[0]
+                rhythm_logits=rhythm[0].float().cpu().numpy()+fusion.rhythm_bias[0]
+            print(json.dumps(dict(stage='transformer_song_plan',bars=len(bars),passes=1)),flush=True)
+        with torch.inference_mode(),amp:
+            if not whole and fusion is not None:
                 heads = self.model.prepare_song_heads(len(bars))
             else:
                 mert_plan = (self.model.prepare_song_plan(len(bars))
-                             if hasattr(self.model, 'prepare_song_plan') else None)
+                             if not whole and hasattr(self.model, 'prepare_song_plan') else None)
             for number,(start,end,indices) in enumerate(windows,1):
                 local_bpm=bpm
                 if source_cells:
                     eligible=[c for c in source_cells if float(F(c['start']))<=start]
                     local_bpm=float((eligible[-1] if eligible else source_cells[0])['bpm'])
-                left=max(0,int((start-2)*SR/HOP));right=min(len(audio),int((end+2)*SR/HOP)+1)
+                left=max(0,int((start-margin)*SR/HOP));right=min(len(audio),int((end+margin)*SR/HOP)+1)
+                active=[i for i,_ in mix[number-1]]
+                weights=np.asarray([w for _,w in mix[number-1]],np.float32)[:,None]
                 sample=audio[left:right]
                 if len(sample)<4:raise ValueError('局部音频规划窗口不足，检查音频与偏移')
                 self.model.set_phrase_context(dict(start=str(start),bpm=local_bpm),[])
@@ -492,13 +522,14 @@ class TransformerProfile:
                     metadata=torch.tensor([metadata_vector(dict(bpm=local_bpm,level=self.level,difficulty=self.difficulty),start/duration)],device=self.device))
                 if fusion is not None:
                     plan,rhythm = self.model.predict_heads(heads,**bias,**inputs)
-                    rhythm_logits[indices] = rhythm[0,indices].float().cpu().numpy()
+                    rhythm_logits[active] += weights*rhythm[0,active].float().cpu().numpy()
                 elif mert_plan is None:
                     _,_,plan,_=self.model.encode_context(**inputs)
                 else:
                     plan=self.model.predict_plan(mert_plan,**inputs)
-                assembled[indices]=plan[0,indices].float().cpu().numpy()
-                selected.append(dict(start=start,end=end,bars=indices,reference=getattr(self.model,'last_reference',None)))
+                assembled[active]+=weights*plan[0,active].float().cpu().numpy()
+                shared=[dict(bar=i,weight=round(w,6)) for i,w in mix[number-1] if w<1.]
+                selected.append(dict(start=start,end=end,bars=indices,shared=shared,reference=getattr(self.model,'last_reference',None)))
                 print(json.dumps(dict(stage='transformer_local_plan',window=number,windows=len(windows),start=start,end=end),ensure_ascii=False),flush=True)
         if not np.isfinite(assembled).all():raise ValueError('Transformer 音频规划包含非有限结果')
         if fusion is not None:
@@ -510,7 +541,8 @@ class TransformerProfile:
                 changed_plan_bars=int(np.any(fusion.plan_bias!=0,axis=-1).sum()),
                 changed_rhythm_bins=int(np.count_nonzero(fusion.rhythm_bias))))
         self.plan=assembled;self.song_mean=self.plan.mean(0)
-        self.provenance.update(audio_planning='time-aligned-local-windows-v1',local_plan_windows=selected)
+        self.provenance.update(audio_planning='whole-song-v1' if whole else 'shared-bar-context-v2',
+                               local_plan_windows=selected)
         if (self.provenance.get('hand_reach_validation') or {}).get('enabled'):
             from decoder_hand_ranking import DecoderHandRanking
             self.hand_ranking=DecoderHandRanking(self.model,audio,common,self.device,
@@ -1076,6 +1108,10 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
     if composer.band and segments and not locked and all(
             'source_events' not in s and 'when_beats' not in s for s in segments):
         audio_candidates,count_limits=audio_count_budgets(composer,audio,segments,banned)
+    plan=getattr(composer,'section_plan',None)
+    passage=None
+    if plan and plan.parts and audio_candidates:
+        passage=PassageSearch(plan,segments,audio_candidates,composer)
     index=0;frontiers={}
     while index<len(segments):
         segment=segments[index]
@@ -1100,8 +1136,13 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                                               source_beats=[float(F(c['beat'])-segment['begin_beat']) for c in segment['source_events']] if 'source_events' in segment else None,
                                               **frozen)
         targets.append(target.tolist());next_beam=[]
-        if (memory is not None and count and not (locked and index in locked)
-                and not any(row.get('abac_style') for _,row in choices)):
+        if passage and index in plan.answers:
+            answer=plan.answers[index]
+            echoes=planned_echoes(index,answer,beam,choices,composer,target,banned.get(index,set()))
+            passage.register_echoes(index,segment,echoes,composer.music_plan)
+            choices=choices+echoes
+        # A proposed ABAC may lose. Keep eligible cross-phrase answers in the same beam.
+        if memory is not None and count and not (locked and index in locked):
             choices=choices+memory.fit_returns(index,beam,choices,composer,target,banned.get(index,set()))
         if guard is not None:
             choices=[(cost,row) for cost,row in choices if guard.fits(index,row,segment['bpm'])]
@@ -1121,6 +1162,7 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
             section_goal = np.asarray([targets[j] for j in section_history])[:, fields].sum(axis=0)
             section_deltas = {id(row): np.clip((np.asarray(row['y'])[fields] - target[fields]) / units, -3., 3.)
                               for _, row in choices}
+        pulse=pulse_costs(music,index,segment,choices)
         row_costs={}
         pressure_by_choice={}
         following=future.get(index)
@@ -1137,6 +1179,12 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 cost=hand_flow.selection_cost(index,segment,row)+pressure.local_cost(float(target[5]))
                 if count and getattr(hand_flow,'performance',False):
                     cost += hand_flow.fit_peak_penalty(index,segment,row)
+                elif index in audio_candidates and getattr(hand_flow,'performance',False):
+                    # Keep one wide reach from being bought by a succession
+                    # of small musical credits. Ordinary motion stays linear.
+                    peak=hand_flow.peak_costs.get((index,row['id']),0.)
+                    if peak>=2.5:
+                        cost+=min(6.,1.5*peak)
             if carry_openings:
                 cost+=hand_flow.carry_cost(index,segment,row,segments[index+1],carry_openings)
             if guard is not None:
@@ -1148,7 +1196,7 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                                       hand_join)
             if music is not None:
                 cost+=.65*music.cost(index,row)
-            row_costs[row['id']]=cost
+            row_costs[row['id']]=cost+pulse.get(row['id'],0.)
         if 'when_beats' in segment:
             locked_choices[index]=[item for item in choices if not is_fallback_mirror(item[1])] or choices
         ending=bool(composer.band) and index==last_active
@@ -1170,6 +1218,8 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
         score_motifs=count is None
         choice_motifs={id(row):phrase_motifs(row) for _,row in choices} if score_motifs else {}
         repeat = _repeat_reference(segments, index, memory)
+        spacing=prepare_spacing(index,segments,section_keys,targets,choices,composer)
+        continuity=prepare_join(music,index,segments,choices)
         choice_donors={id(row):donor_id(row) for _,row in choices}
         transition_costs={}
         check_bars = hasattr(memory,'tiling_cost') and 'when_beats' not in segment
@@ -1181,8 +1231,11 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
             donor_counts=Counter(donor_id(row) for row in path if row is not None)
             where_counts=Counter(old['where_geometry'] for old in path if old and 'where_geometry' in old)
             recent_pressure=()
+            context=()
             if hand_flow is not None:
                 carried_contacts,_=hand_flow.frontier(segments,path,index)
+                if passage:
+                    context=held_context(segments,path,index,hand_flow,carried_contacts)
                 recent_pressure=tuple(
                     hand_flow.pressure(j,segments[j],path[j]) if path[j] is not None else None
                     for j in range(len(path)-1,max(-1,len(path)-4),-1))
@@ -1201,7 +1254,13 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 section_actual = np.asarray([path[j]['y'] for j in section_history])[:, fields].sum(axis=0)
                 section_error = (section_actual - section_goal) / units
                 current_error = np.abs(section_error).mean()
+            touch_costs=spacing(path) if spacing else {}
+            continuity_costs=continuity(path[-1]) if continuity else {}
             for local,row in choices:
+                echo=row.get('section_echo')
+                if echo and ((path[-1] and path[-1].get('section_echo')) or
+                             not path[echo['segment']] or path[echo['segment']]['id']!=echo['source']):
+                    continue
                 callback=row.get('bar_return')
                 if callback and (not has_reference or path[repeat]['id']!=callback['source']):
                     continue
@@ -1217,6 +1276,10 @@ def sequence_plan(composer,audio,segments,banned,attempt,locked=None,reference_s
                 occurrences=donor_counts[choice_donors[id(row)]]
                 cost+=2.*occurrences*occurrences
                 cost+=row_costs[row['id']]+join_cost
+                if passage:
+                    cost+=passage.cost(index,path[-1] if path else None,row)
+                    cost+=passage.prefix_cost(index,path,row,context,hand_flow,segment)
+                cost+=touch_costs.get(row['id'],0.)+continuity_costs.get(row['id'],0.)
                 if memory is not None:
                     cost+=memory.cost(index,path,row)
                     if check_bars:
@@ -1481,9 +1544,10 @@ def audio_profile_alternatives(states, candidates, segments, composer):
         if not deficits:
             continue
         used=Counter(donor_id(r) for r in path if r)
+        sources={r['section_echo']['segment'] for r in path if r and r.get('section_echo')}
         for index,(choices,_) in candidates.items():
             old=path[index]
-            if not old or old.get('abac_style'):
+            if not old or old.get('abac_style') or index in sources or old.get('section_echo'):
                 continue
             prior=profile_counts([old],families)
             clock=tuple(F(e['beat']) for e in old['events'])
@@ -2191,6 +2255,14 @@ def main():
     if composer.transformer:
         composer.transformer.prepare(audio,bpm,offset,structure_segments,cells if a.mode=='fit' else None,
                                      music_plan=composer.music_plan)
+    composer.touch_targets = (touch_targets(segments,composer.music_plan.dual,composer.band,
+                                            composer.music_plan.phrasing) if a.chart_type=='dx' else {})
+    # Decide the full musical form before either local retrieval or workload allocation.
+    composer.section_plan=build_plan(composer,audio,segments)
+    score_plan=composer.section_plan.report()
+    atomic_json(a.output.parent/'section-plan.json',score_plan)
+    print(json.dumps(dict(stage='section_plan',sections=len(score_plan['sections']),
+                          lines=len(score_plan['lines']),answers=len(composer.section_plan.answers))),flush=True)
     when_plan_path = None
     if a.planning_mode in ('song-workload','locked-when'):
         from song_workload import build,coverage_mask
@@ -2353,7 +2425,7 @@ def main():
                            mode=a.mode,chart_type=a.chart_type,difficulty=a.difficulty,level=a.level,
                            publication_receipt=str(receipt_path),
                            planner=composer.provenance,
-                           generation_type='transformer_planned_training_phrase_retrieval' if composer.transformer else 'audio_conditioned_phrase_retrieval',copied_geometry=not any(r and (r.get("abac_transform") or r.get("touch_sweep") or r.get("tap_route") or r.get("bar_return")) for r in path),
+                           generation_type='transformer_planned_training_phrase_retrieval' if composer.transformer else 'audio_conditioned_phrase_retrieval',copied_geometry=not any(r and (r.get("abac_transform") or r.get("touch_sweep") or r.get("tap_route") or r.get("bar_return") or r.get("accent_motion") or r.get("section_echo")) for r in path),
                            original_composition=False,quality=review,chart_score=chart_score,
                            chart_score_human=chart_score.get('human_score'),
                            chart_score_technical=chart_score.get('technical_score'),
@@ -2361,6 +2433,7 @@ def main():
                            hand_flow=hand_flow_report,
                            background=str(background) if background else None,
                            section_expression=composer.section_expression.report(),
+                           section_plan=score_plan,
                            phrase_dialogue=composer.phrase_dialogue.report(path),
                            phrase_memory=composer.phrase_memory.report(path),
                            music_labels=label_info,music_alignment=composer.music_plan.report(path),
@@ -2379,7 +2452,10 @@ def main():
                                           touch_sweep=row.get('touch_sweep') if row else None,
                                           tap_route=row.get('tap_route') if row else None,
                                           music_accent=row.get('music_accent') if row else None,
+                                          accent_motion=row.get('accent_motion') if row else None,
+                                          touch_context=composer.touch_targets.get(seg['start_seconds']),
                                           bar_return=row.get('bar_return') if row else None,
+                                          section_echo=row.get('section_echo') if row else None,
                                           donor_geometry=row.get('geometry',dict(rotation=0,mirror=False)) if row else None,
                                           donor_source_id=row.get('source_id',row['id']) if row else None,
                                           predicted_profile=target) for seg,row,target in zip(segments,path,targets)],

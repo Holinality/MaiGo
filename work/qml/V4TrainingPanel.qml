@@ -33,6 +33,11 @@ GlassCard {
     })
     readonly property string taskStatus: active ? (p.state==="paused" ? "已暂停" : status.progress_stalled ? "进度未更新" : "运行中")
                                                : ({complete:"已完成",failed:"失败",stopped:"已停止",interrupted:"异常中断"})[p.state] || "未运行"
+    function trainingPreset(size) {
+        if (active || pending || ![2,4,8].includes(size)) return
+        batch.text=String(size)
+        accum.text=String(24/size)
+    }
     function restoreConfig() {
         const c=status.config||{}
         if(c.epochs===undefined)return
@@ -77,6 +82,8 @@ GlassCard {
         if(["build","train","both","save"].indexOf(action)>=0)data.audit_samples=numberValue(audit)
         if(action==="save"||action==="transformer-both")data.mert_model=mertModel.text.trim()
         if(status.learning_profiles)data.learning_profile=learningValue()
+        if(localLevels.checked && ["transformer","transformer-both","transformer-finetune"].includes(action))
+            data.local_levels=true
         return data
     }
     function run(action) { if(pending)return;const data=["build","train","both","save","transformer","transformer-both","transformer-upgrade","transformer-resume","transformer-finetune"].indexOf(action)>=0?values(action):({});if(action==="transformer-resume"||action==="transformer-finetune")data.checkpoint=selectedCheckpoint;settling=true; releasePending.restart(); controller.v4Action(action,data) }
@@ -118,6 +125,14 @@ GlassCard {
             ParamField {id:accum;Layout.fillWidth:true;enabled:!panel.active;text:"8";label:"梯度累积";integerOnly:true;minimum:1;maximum:64;helpText:"累计多个批次再更新，等效 Batch = Batch × 梯度累积。";largeEffect:"更新频率降低，等效批量增加。";smallEffect:"更新更频繁，梯度波动更大。"}
             ParamField {id:workers;Layout.fillWidth:true;enabled:!panel.active;text:"2";label:"加载进程";integerOnly:true;minimum:0;maximum:8;helpText:"读取音频缓存的进程数，0 表示由训练进程读取。";largeEffect:"可能减少等数据的时间，也增加系统内存。";smallEffect:"内存更少，可能降低吞吐。"}
         }
+        RowLayout {Layout.fillWidth:true;spacing:8
+            enabled:!panel.active && !panel.pending
+            FancyButton {objectName:"speedBatch8";text:"高速 8 × 3";onClicked:panel.trainingPreset(8)}
+            FancyButton {objectName:"balancedBatch4";text:"均衡 4 × 6";onClicked:panel.trainingPreset(4)}
+            FancyButton {objectName:"compactBatch2";text:"省显存 2 × 12";onClicked:panel.trainingPreset(2)}
+            Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.secondary;font.pixelSize:12
+                  text:"新训与微调每次更新使用 "+(Number(batch.text)*Number(accum.text)||0)+" 个窗口。高速档需要更多空闲显存，断点续训沿用原设置。"}
+        }
         RowLayout {Layout.fillWidth:true;spacing:10
             ParamField {id:patience;Layout.fillWidth:true;enabled:!panel.active;text:"5";label:"早停耐心";integerOnly:true;minimum:1;maximum:50;helpText:"连续多少轮验证集指标没有改善后停止。";largeEffect:"给模型更多恢复机会。";smallEffect:"更早停止，节省训练时间。"}
             ParamField {id:warmup;Layout.fillWidth:true;enabled:!panel.active;text:"0.05";label:"Warmup 比例";minimum:0;maximum:0.5;helpText:"前段更新线性升到基础学习率，避免后训练首步震荡。";largeEffect:"启动更平稳，但前期学习更慢。";smallEffect:"更快进入主学习率。"}
@@ -131,6 +146,11 @@ GlassCard {
             text:!panel.cacheInputsEdited && panel.cachedSlice.window_seconds!==undefined && panel.cachedSlice.max_tokens!==undefined
                  ? "复用时使用缓存记录的 "+panel.cachedSlice.window_seconds+" 秒 / "+panel.cachedSlice.max_tokens+" tokens。上方设置用于重切片。"
                  : "复用时使用现有切片的长度与 token 上限。上方设置用于重切片。"}
+        RowLayout {Layout.fillWidth:true;spacing:10
+            SoftToggle {id:localLevels;objectName:"transformerLocalLevels";text:"使用本地等级";checked:false;enabled:!panel.active&&!panel.pending}
+            Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.secondary;font.pixelSize:12
+                text:"没有定数库时可开启。新训或微调仅按谱面标注的近似等级学习，续训沿用原记录。"}
+        }
         Flow {Layout.fillWidth:true;spacing:9
             SoftToggle {id:enhanced;text:"强化配置规划与长音记忆 · 下次训练生效";checked:((panel.status.config||{}).learning_profile||"plan-sustain-v1")==="plan-sustain-v1";enabled:!panel.active&&!!panel.status.learning_profiles;disabledReason:"训练期间不能修改；旧服务需加载新链路"}
             FancyButton {objectName:"transformerRebuildTrain";text:"重切片并训练 "+panel.trainingVersion;primary:true;enabled:!panel.active&&!panel.otherBusy&&!panel.pending;onClicked:panel.run("transformer-both")}
@@ -191,6 +211,15 @@ GlassCard {
                 Text {Layout.fillWidth:true;wrapMode:Text.Wrap;visible:!!text;text:panel.details.progress_note??("当前阶段进度 · "+Math.round((panel.details.batch||0)*100)+"% · "+(panel.details.stage||"等待"));color:Theme.secondary}
                 Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.secondary;visible:!!panel.p.training_version;text:"任务训练目标 · "+(panel.p.training_version||"")}
             }
+        }
+        Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.secondary
+            readonly property var phase:panel.p.phase_timing || null
+            visible:!!phase && panel.transformerProgress
+            text:!phase ? "" : (phase.resumed_batch ? "最近完成的续训段" : "最近完成的一轮")
+                 +" · 训练 "+Number(phase.train_seconds).toFixed(1)+" 秒"
+                 +" · 验证 "+Number(phase.validation_seconds).toFixed(1)+" 秒"
+                 +" · 保存 "+Number(phase.checkpoint_seconds).toFixed(1)+" 秒"
+                 +" · 合计 "+Number(phase.epoch_seconds).toFixed(1)+" 秒"
         }
         Text {Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.secondary;text:"音乐结构由 All-In-One 语义段落识别提供 intro / verse / chorus 等角色；低置信度不会伪造主副歌。通过无理检查也不等于官谱质量。"}
         Text {Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;color:Theme.secondary;text:"Transformer 检查点（含旧版可选）："+(((panel.status.transformer_checkpoints||[])[0]||{}).path||"尚未训练")+"\n兼容规划器检查点："+(panel.status.checkpoint||"尚未就绪")+"\n当前任务："+(panel.status.job_folder||"—")+"\n运行方式：BF16/FP16 AMP · TF32 · Fused AdamW；损失下降不等于整谱质量通过。"}

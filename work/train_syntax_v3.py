@@ -264,18 +264,63 @@ def build_cache(source, cache, max_songs=0, max_tokens=2048, window_seconds=12,
         mert_extractor.close()
     return summary
 
+def _open_audio_map(path):
+    """Read the NPY header and map the same file handle on a cold cache miss."""
+    fmt = np.lib.format
+    with path.open('rb') as stream:
+        version = fmt.read_magic(stream)
+        if version in ((1, 0), (2, 0)):
+            header = fmt.read_array_header_1_0 if version == (1, 0) else fmt.read_array_header_2_0
+            shape, fortran, dtype = header(stream)
+            if dtype.hasobject or dtype.kind != 'f' or len(shape) != 2 or min(shape) <= 0:
+                raise ValueError(f'Invalid local audio features: {path.name}')
+            return np.memmap(stream, dtype=dtype, mode='r', offset=stream.tell(),
+                             shape=shape, order='F' if fortran else 'C')
+    # Let NumPy handle any later header versions without private APIs.
+    return np.load(path, mmap_mode='r', allow_pickle=False)
+
+
 class SyntaxDataset(Dataset):
+    # Worker-local limits. A song normally uses two maps, one for each stream.
+    fast_io = False
+    _MAP_LIMIT = 64
+    _GLOBAL_LIMIT = 64 * 1024 * 1024
+
     def __init__(self, cache, split, *, load_index=True):
         self.cache=cache
         self._plans=OrderedDict()
         self._plan_bytes=0
         self._globals=OrderedDict()
+        self._maps = OrderedDict()
+        self._global_bytes = 0
         self.schema=schema=json.loads((cache/'schema.json').read_text(encoding='utf-8'))
         if schema.get('schema') != SCHEMA or schema.get('alphabet') != ALPHABET or not schema.get('complete'):
             raise ValueError('Incomplete or incompatible cache; v2 cannot be used')
         if load_index:
             with (cache/'index.jsonl').open(encoding='utf-8') as stream:
                 self.records=[r for line in stream if (r:=json.loads(line))['split']==split]
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        if self.fast_io or state.get('_maps'):
+            # Spawn must never pickle an entire mapped song into a Windows worker.
+            state.update(_maps=OrderedDict(), _globals=OrderedDict(), _global_bytes=0,
+                         _plans=OrderedDict(), _plan_bytes=0)
+        return state
+
+    def _local_audio(self, name):
+        if not self.fast_io:
+            return np.load(self.cache/name, mmap_mode='r', allow_pickle=False)
+        if name in self._maps:
+            self._maps.move_to_end(name)
+            return self._maps[name]
+        if len(self._maps) >= self._MAP_LIMIT:
+            # A MERT slice in the current batch can still own a view. Never
+            # close an evicted map by hand while a caller may be reading it.
+            self._maps.popitem(last=False)
+        array = _open_audio_map(self.cache/name)
+        self._maps[name] = array
+        return array
 
     def _chart_plan(self, name):
         # Neighboring windows share the whole chart. Keep a small per-loader
@@ -289,26 +334,36 @@ class SyntaxDataset(Dataset):
             size = sum(value.nbytes for value in arrays.values())
             limit = 128 * 1024 * 1024
             if size <= limit:
-                while self._plans and (self._plan_bytes + size > limit or len(self._plans) >= 128):
+                capacity = 512 if self.fast_io else 128
+                while self._plans and (self._plan_bytes + size > limit or len(self._plans) >= capacity):
                     _, (_, evicted) = self._plans.popitem(last=False)
                     self._plan_bytes -= evicted
                 self._plans[name] = arrays, size
                 self._plan_bytes += size
         return {key: value.copy() for key,value in arrays.items()}
-    def _global_audio(self, name):
+    def _global_audio(self, name, *, readonly=False):
         if name in self._globals:
             self._globals.move_to_end(name)
-            return self._globals[name].copy()
+            return self._globals[name].view() if readonly else self._globals[name].copy()
         array=np.load(self.cache/name,allow_pickle=False)
-        while len(self._globals)>=256:
-            self._globals.popitem(last=False)
-        self._globals[name]=array
-        return array.copy()
+        # Whole-song summaries are small (MERT 32 x 1024). Keep these in
+        # bounded RAM instead of holding one additional file per song open.
+        if readonly:
+            array.setflags(write=False)
+        capacity = 2048 if self.fast_io else 256
+        if not self.fast_io or array.nbytes <= self._GLOBAL_LIMIT:
+            while self._globals and (len(self._globals) >= capacity or
+                                     (self.fast_io and self._global_bytes + array.nbytes > self._GLOBAL_LIMIT)):
+                _, evicted = self._globals.popitem(last=False)
+                self._global_bytes -= evicted.nbytes
+            self._globals[name] = array
+            self._global_bytes += array.nbytes
+        return array.view() if readonly else array.copy()
     def __len__(self): return len(self.records)
     def __getitem__(self,index):
         r=self.records[index]
         start,end=float(Fraction(r['start'])),float(Fraction(r['end']))
-        audio=np.load(self.cache/r['audio_file'],mmap_mode='r',allow_pickle=False)
+        audio=self._local_audio(r['audio_file'])
         global_audio=self._global_audio(r['audio_sha256']+'.global.npy')
         plan=self._chart_plan(r['plan_file'])
         left=max(0,int((start-2)*SR/HOP));right=min(len(audio),int((end+2)*SR/HOP)+1)

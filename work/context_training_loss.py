@@ -448,7 +448,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
                  section_roles=None,bar_audio=None,counterfactual_plan=None,counterfactual_different=None,
                  counterfactual_mert_plan=None,counterfactual_mert_different=None,
                  objective_version=OBJECTIVE_VERSION,quality_weights=None,hand_flow_weights=None,*,
-                 bar_lengths=None,hand_reach_pairs=None,tempo_examples=None):
+                 bar_lengths=None,hand_reach_pairs=None,tempo_examples=None,batched=False,defer_metrics=False):
     """Scale each chart window's loss by its quality, then average the windows.
 
     The window count stays independent of quality and of microbatch size.
@@ -463,7 +463,7 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
             raise ValueError('训练片段的小节长度无效')
     unpadded_single=(samplewise and len(target)==1
                      and (bar_lengths is None or bar_lengths[0]==plan_valid.shape[1]))
-    if quality_weights is None and (not samplewise or unpadded_single):
+    if quality_weights is None and (not samplewise or (unpadded_single and not batched)):
         loss,parts=_context_batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
             section_roles,bar_audio,counterfactual_plan,counterfactual_different,
             counterfactual_mert_plan,counterfactual_mert_different,objective_version,hand_flow_weights,hand_reach_pairs,
@@ -481,6 +481,14 @@ def context_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidd
             if any(not math.isfinite(weight) or not 0<=weight<=4 for weight in weights):
                 raise ValueError('训练质量权重无效')
         denominator=count
+        # New jobs may opt into fixed-shape reductions. The original graph
+        # remains the default for resumes and for omitted zero-weight rows.
+        if batched and all(weights):
+            from batched_context_loss import batch_loss
+            return batch_loss(predictions,target,plan_target,rhythm_target,plan_valid,forbidden_tokens,
+                              section_roles,bar_audio,counterfactual_plan,counterfactual_different,
+                              counterfactual_mert_plan,counterfactual_mert_different,objective_version,
+                              weights,hand_flow_weights,bar_lengths,hand_reach_pairs,tempo_examples,defer_metrics)
     else:
         weights=quality_weights.detach().float()
         if weights.shape!=(len(target),) or not torch.isfinite(weights).all() or torch.any((weights<0)|(weights>4)):

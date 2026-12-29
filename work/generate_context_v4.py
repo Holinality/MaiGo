@@ -100,6 +100,27 @@ class InferenceTransformer043(InferenceTransformer,ContextChartTransformer043):
 class InferenceTransformer060(InferenceTransformer,ContextChartTransformer060):
     """Dual-stream inference with song-local MERT and native audio."""
 
+    @torch.inference_mode()
+    def predict_whole_song(self, audio, bars, intervals, level, difficulty, cells=None):
+        from song_features import song_features, bar_metadata, meter_audio
+        from dataset_v2 import SR, HOP
+        device=next(self.parameters()).device
+        times=np.asarray(intervals,dtype=np.float64)
+        left=np.maximum(0,np.rint(times[:,0]*SR/HOP))
+        right=np.minimum(len(audio),np.rint(times[:,1]*SR/HOP))
+        def batch(value):
+            return torch.as_tensor(value,device=device)[None]
+        valid=batch(right>left)
+        if not valid.any():
+            raise ValueError('全曲规划没有可用音频小节')
+        if len(self.section_roles)!=len(bars) or len(times)!=len(bars):
+            raise ValueError('全曲段落与音频小节不匹配')
+        x=song_features(self,batch(bars),self.mert_bar_inputs(len(bars))['mert_bar'],
+                        batch(bar_metadata(times,level,difficulty)),
+                        batch(meter_audio(audio,times,cells)),valid)
+        # Match the compact training feature representation at inference.
+        return self.song_planner.predict(x.half(),batch(self.section_roles),valid)
+
     def set_mert_features(self, local, global_features):
         import numpy as np
         self.mert_local=np.asarray(local,dtype=np.float16)
@@ -223,7 +244,13 @@ def load_model(path,kind,difficulty,level,device,source=None,*,audio_path=None):
         model=InferenceTransformer(ModelConfig(**ck['model_config']),profile,audio_policy,plan_policy)
     model.load_state_dict(ck['model'],strict=True)
     if not all(torch.isfinite(t).all() for t in model.state_dict().values()):raise ValueError('模型存在非有限权重')
-    refs=references(ck,kind,difficulty,level,source,audio_path=audio_path)
+    from song_checkpoint import load_song_head
+    song_head=load_song_head(ck,kind,difficulty)
+    if song_head is not None:
+        if architecture!=ContextChartTransformer060.architecture:
+            raise ValueError('全曲规划需要 MERT 双流底座')
+        model.song_planner=song_head
+    refs=[] if song_head is not None else references(ck,kind,difficulty,level,source,audio_path=audio_path)
     model.configure(kind,refs)
     model.reference_difficulty=difficulty;model.reference_level=level
     model.reference_policy=ck.get('reference_policy','verified-only-v1')
@@ -244,6 +271,10 @@ def load_model(path,kind,difficulty,level,device,source=None,*,audio_path=None):
     provenance.update(mert_contract)
     from checkpoint_store import hand_reach_validation
     provenance['hand_reach_validation']=hand_reach_validation(path,ck)
+    if song_head is not None:
+        head=ck['song_planner']
+        provenance['song_planner']={k:head[k] for k in ('schema','epoch','updates','base_sha256','objective')}
+        provenance['hand_reach_validation']=ck.get('frozen_decoder_hand_validation',{})
     del ck
     return model.to(device).eval(),provenance
 
@@ -278,6 +309,8 @@ def main():
         from structure_analyzer_v041 import align
         roles=align(structure['segments'],[(offset+i*4*60/bpm,offset+(i+1)*4*60/bpm) for i in range(bar_count)])
     model,provenance=load_model(a.checkpoint,a.chart_type,a.difficulty,a.level,device,a.source,audio_path=a.audio)
+    if hasattr(model,'song_planner'):
+        p.error('该模型使用全曲规划头，请用 MaiGo 主界面或 generate_mct_v4.py 生成')
     if isinstance(model,InferenceTransformer060):
         from mert_audio import extract_checkpoint_features
         mert_local,mert_global=extract_checkpoint_features(a.audio,str(device),provenance,a.mert_model)

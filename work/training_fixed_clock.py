@@ -21,7 +21,14 @@ _TICK_GUARD = 1e-5
 @lru_cache(maxsize=1)
 def _kernel():
     checked = Path(__file__).with_name('muri-checker.json')
-    engine = json.loads(checked.read_text(encoding='utf-8'))['engine']
+    if checked.is_file():
+        engine = json.loads(checked.read_text(encoding='utf-8'))['engine']
+    else:
+        # The desktop initializes its local paths on startup. Standalone
+        # workers may be launched before the first desktop session.
+        engine = checked.with_name('checker')
+        if not (engine / 'UPSTREAM.json').is_file() or not (engine / 'judge.py').is_file():
+            raise FileNotFoundError('缺少 MaiMuriDX 检查器，请先运行一键配置环境或 tools/fetch_checker.py')
     return NativeStateKernel(engine, difficulty=5)
 
 

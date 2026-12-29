@@ -273,9 +273,9 @@ class MERTContextDataset(ContextDataset):
             raise ValueError('MERT cache identity is missing; rebuild the semantic cache')
         if 'mert_bar_audio' not in item:
             raise ValueError('MERT chart-bar association is missing; rebuild the semantic cache')
-        local = np.load(self.cache / record['mert_file'], mmap_mode='r', allow_pickle=False)
-        global_features = np.load(
-            self.cache / record['mert_global_file'], mmap_mode='r', allow_pickle=False)
+        local = self._local_audio(record['mert_file'])
+        global_features = (self._global_audio(record['mert_global_file'], readonly=True)
+                           if self.fast_io else self._local_audio(record['mert_global_file']))
         from mert_audio import window
         item['mert_audio'], item['global_mert'] = window(
             local, global_features, float(Fraction(record['start'])),
