@@ -28,7 +28,22 @@ class MiaViewIntegrationTests(unittest.TestCase):
                 self.assertEqual(len(payload), item['byteSize'])
                 self.assertEqual(hashlib.sha256(payload).hexdigest(), item['sha256'])
         wasm = self.player / 'renderer' / 'miacode-preview.wasm'
-        self.assertGreater(wasm.stat().st_size, 50_000_000)
+        # Upstream split preview and analysis into separate WASM modules.
+        # Validate the actual modules against the renderer's manifest.
+        manifest = json.loads((self.player / 'renderer/artifact-manifest.json').read_text(encoding='utf-8'))
+        modules = [r for r in manifest['files'] if r['path'].endswith('.wasm')]
+        self.assertIn(wasm.name, [r['path'] for r in modules])
+        for item in modules:
+            path = self.player / 'renderer' / item['path']
+            payload = path.read_bytes()
+            self.assertEqual(payload[:8], b'\x00asm\x01\x00\x00\x00')
+            self.assertEqual(len(payload), item['byteSize'])
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), item['sha256'])
+            if item.get('url'):
+                relative = 'renderer/' + item['url']
+                resolved = training_dashboard.miaview_asset(relative)
+                self.assertIsNotNone(resolved)
+                self.assertEqual(resolved.read_bytes(), payload)
 
     def test_local_asset_route_rejects_traversal(self):
         self.assertTrue(training_dashboard.miaview_available())

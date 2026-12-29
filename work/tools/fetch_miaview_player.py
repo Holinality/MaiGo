@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import time
 import urllib.request
 
@@ -59,6 +61,58 @@ def download(relative: str, destination: Path) -> tuple[int, str]:
     raise RuntimeError(f"Could not download {relative}: {last_error}") from last_error
 
 
+def renderer_source(item: dict) -> str:
+    """Accept legacy renderer paths or the exact same-site hashed WASM URL."""
+    name = item['path']
+    if (not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', name)
+            or any(part in ('.', '..') for part in name.split('/'))):
+        raise ValueError(f"Unsafe manifest path: {name}")
+    url = item.get('url')
+    if not url or url == name or url == './' + name:
+        return 'renderer/' + name
+    digest = item['sha256']
+    if (name.endswith('.wasm') and re.fullmatch(r'[0-9a-f]{64}', digest)
+            and url == f'../wasm/{digest}.wasm'):
+        return f'wasm/{digest}.wasm'
+    raise ValueError(f"Unexpected renderer URL for {name}")
+
+
+def install_renderer_file(item: dict, root: Path) -> list[dict]:
+    """Keep local SDK lookups and the upstream manifest's URLs both valid."""
+    source = renderer_source(item)
+    local = 'renderer/' + item['path']
+    root = root.resolve()
+    for key in (source, local):
+        if root not in (root / key).resolve().parents:
+            raise ValueError(f"Unsafe manifest path: {key}")
+    target = root / source
+    # Check bytes before replacing a previously working runtime.
+    stage = target.with_name(target.name + '.pending')
+    try:
+        size, digest = download(source, stage)
+        if size != item['byteSize'] or digest != item['sha256']:
+            raise ValueError(f"Renderer identity mismatch: {item['path']}")
+        os.replace(stage, target)
+    finally:
+        stage.unlink(missing_ok=True)
+    paths = [source]
+    if local != source:
+        alias = root / local
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        tmp = alias.with_name(alias.name + '.pending')
+        try:
+            tmp.unlink(missing_ok=True)
+            try:
+                os.link(target, tmp)
+            except OSError:
+                shutil.copyfile(target, tmp)
+            os.replace(tmp, alias)
+        finally:
+            tmp.unlink(missing_ok=True)
+        paths.append(local)
+    return [{"path": path, "byteSize": size, "sha256": digest} for path in paths]
+
+
 def main() -> None:
     DEST.mkdir(parents=True, exist_ok=True)
     manifest_name = "renderer/artifact-manifest.json"
@@ -71,13 +125,7 @@ def main() -> None:
         name = item.get("path")
         if not isinstance(name, str) or name.endswith((".br", ".gz")):
             continue
-        target = (DEST / "renderer" / name).resolve()
-        if DEST.resolve() not in target.parents:
-            raise ValueError(f"Unsafe manifest path: {name}")
-        size, digest = download(f"renderer/{name}", target)
-        if size != item["byteSize"] or digest != item["sha256"]:
-            raise ValueError(f"Renderer identity mismatch: {name}")
-        entries.append({"path": f"renderer/{name}", "byteSize": size, "sha256": digest})
+        entries.extend(install_renderer_file(item, DEST))
 
     for name in (*SDK_FILES, *EXTRA_FILES):
         target = DEST / name
