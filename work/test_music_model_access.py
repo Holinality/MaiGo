@@ -14,7 +14,9 @@ class ModelAccessTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Windows runners may give TEMP an 8.3 alias. Mirror the desktop's
+        # resolved ROOT so requests use the actual registered absolute path.
+        self.root = Path(tmp.name).resolve(strict=True)
         self.base = self.root / 'output-mct-v4'
         for context in (patch.object(access.dashboard, 'ROOT', self.root),
                         patch.object(access.dashboard, 'BASE', self.base),

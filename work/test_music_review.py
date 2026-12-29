@@ -15,7 +15,9 @@ class MusicReviewTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        # find_report canonicalizes its candidates. A Windows TEMP alias
+        # such as RUNNER~1 must not change the expected report location.
+        self.root = Path(temp.name).resolve(strict=True)
         storage = patch.object(music_guidance, '_ROOT', self.root/'instructions')
         storage.start()
         self.addCleanup(storage.stop)
